@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">TriGlobe</string>
+    <string name="app_tagline">Global Intelligence Across Time, Sky, and Story.</string>
+    <string name="auth_headline">Global Intelligence Across Time, Sky, and Story.</string>
+    <string name="auth_subtitle">Offline-first intelligence synced securely across all your devices with Google Sign-In and hardware biometrics.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="nav_pulse">Pulse</string>
+    <string name="nav_explore">Explore</string>
+    <string name="nav_saved">Saved</string>
+    <string name="nav_ai_lab">AI Lab</string>
+    <string name="nav_control">Control</string>
+    <string name="offline_mode_badge">Offline Cache Active</string>
+    <string name="cloud_synced_badge">Cloud Synced</string>
+    <string name="search_placeholder">Search stories, tags, or topics…</string>
+    <string name="biometric_unlock_title">Unlock Secure Control Panel</string>
+    <string name="biometric_unlock_subtitle">Verify with fingerprint, face, or device credential to manage security, notifications, and analytics.</string>
+    <string name="biometric_unlock_button">Verify Identity</string>
+</resources>

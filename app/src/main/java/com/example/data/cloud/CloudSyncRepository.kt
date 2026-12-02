@@ -1,0 +1,431 @@
+package com.example.data.cloud
+
+import android.content.Context
+import com.example.R
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryInfo
+import com.example.data.local.UserSettingsState
+import com.example.firebase.OperationType
+import com.example.firebase.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.Locale
+
+class CloudSyncRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        val uid = auth.currentUser?.uid
+        check(!uid.isNullOrBlank()) {
+            "User must be signed in with Google before accessing Firestore."
+        }
+        return uid
+    }
+
+    private fun sanitizeDocId(raw: String): String {
+        val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+        return cleaned.ifBlank { "doc_${System.currentTimeMillis()}" }
+    }
+
+    fun observeProfile(userId: String): Flow<UserProfile?> = flow {
+        if (userId.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureAndSyncProfile(
+        settings: UserSettingsState,
+        displayNameOverride: String? = null
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            docPath = "users/$uid"
+            val docRef = db.collection("users").document(uid)
+            val existingSnap = docRef.get().await()
+
+            val safeName = (displayNameOverride ?: auth.currentUser?.displayName ?: "Meridian Reader")
+                .trim()
+                .ifBlank { "Meridian Reader" }
+                .take(80)
+            val safeEmail = auth.currentUser?.email?.trim()?.take(160)?.takeIf { it.isNotBlank() }
+            val safeCountry = settings.preferredCountry.uppercase(Locale.US).take(2).padEnd(2, 'U')
+            val safeLang = settings.languageCode.lowercase(Locale.US).take(10).ifBlank { "en" }
+            val safeTheme = settings.themeMode.uppercase(Locale.US).takeIf {
+                it in setOf("SYSTEM", "LIGHT", "DARK")
+            } ?: "SYSTEM"
+            val safeUnit = settings.temperatureUnit.uppercase(Locale.US).takeIf {
+                it in setOf("C", "F")
+            } ?: "C"
+
+            if (!existingSnap.exists()) {
+                val createMap = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "email" to safeEmail,
+                    "preferredCountry" to safeCountry,
+                    "languageCode" to safeLang,
+                    "themeMode" to safeTheme,
+                    "biometricLockEnabled" to settings.biometricLockEnabled,
+                    "severeWeatherAlerts" to settings.severeWeatherAlerts,
+                    "breakingNewsAlerts" to settings.breakingNewsAlerts,
+                    "dataSaverMode" to settings.dataSaverMode,
+                    "temperatureUnit" to safeUnit,
+                    "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
+                    "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(createMap).await()
+            } else {
+                val updateMap = mapOf(
+                    "displayName" to safeName,
+                    "email" to safeEmail,
+                    "preferredCountry" to safeCountry,
+                    "languageCode" to safeLang,
+                    "themeMode" to safeTheme,
+                    "biometricLockEnabled" to settings.biometricLockEnabled,
+                    "severeWeatherAlerts" to settings.severeWeatherAlerts,
+                    "breakingNewsAlerts" to settings.breakingNewsAlerts,
+                    "dataSaverMode" to settings.dataSaverMode,
+                    "temperatureUnit" to safeUnit,
+                    "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
+                    "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.update(updateMap).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeBookmarks(userId: String): Flow<List<CloudBookmark>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/bookmarks"
+        emitAll(
+            db.collection("users").document(userId).collection("bookmarks")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudBookmark::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveBookmark(article: CachedArticleEntity): Result<Unit> {
+        var docPath = "users/unauthenticated/bookmarks"
+        return try {
+            val uid = requireUserId()
+            val docId = sanitizeDocId(article.id)
+            docPath = "users/$uid/bookmarks/$docId"
+            val docRef = db.collection("users").document(uid)
+                .collection("bookmarks").document(docId)
+            val existing = docRef.get().await()
+
+            val safeTags = article.tagList().take(10)
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "articleId" to docId,
+                    "title" to article.title.trim().ifBlank { "Untitled Story" }.take(300),
+                    "summary" to article.summary.trim().ifBlank { article.title }.take(2000),
+                    "offlineBody" to article.offlineBody.take(25000).takeIf { it.isNotBlank() },
+                    "category" to article.category.trim().ifBlank { "World" }.take(60),
+                    "countryCode" to article.countryCode.uppercase(Locale.US).take(2).padEnd(2, 'U'),
+                    "sourceName" to article.sourceName.trim().ifBlank { "Global Desk" }.take(120),
+                    "imageUrl" to article.imageUrl?.take(1000)?.takeIf { it.isNotBlank() },
+                    "videoUrl" to article.videoUrl?.take(1000)?.takeIf { it.isNotBlank() },
+                    "sourceUrl" to article.sourceUrl?.take(1000)?.takeIf { it.isNotBlank() },
+                    "tags" to safeTags,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(payload).await()
+            } else {
+                val updatePayload = mapOf(
+                    "title" to article.title.trim().ifBlank { "Untitled Story" }.take(300),
+                    "summary" to article.summary.trim().ifBlank { article.title }.take(2000),
+                    "offlineBody" to article.offlineBody.take(25000).takeIf { it.isNotBlank() },
+                    "category" to article.category.trim().ifBlank { "World" }.take(60),
+                    "tags" to safeTags,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.update(updatePayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeBookmark(articleId: String): Result<Unit> {
+        var docPath = "users/unauthenticated/bookmarks"
+        return try {
+            val uid = requireUserId()
+            val docId = sanitizeDocId(articleId)
+            docPath = "users/$uid/bookmarks/$docId"
+            db.collection("users").document(uid)
+                .collection("bookmarks").document(docId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSavedLocations(userId: String): Flow<List<SavedLocation>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/saved_locations"
+        emitAll(
+            db.collection("users").document(userId).collection("saved_locations")
+                .orderBy("displayOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SavedLocation::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveLocation(country: CountryInfo, order: Int): Result<Unit> {
+        var docPath = "users/unauthenticated/saved_locations"
+        return try {
+            val uid = requireUserId()
+            val docId = sanitizeDocId("loc_${country.code.lowercase(Locale.US)}")
+            docPath = "users/$uid/saved_locations/$docId"
+            val docRef = db.collection("users").document(uid)
+                .collection("saved_locations").document(docId)
+            val existing = docRef.get().await()
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "countryCode" to country.code.uppercase(Locale.US).take(2),
+                    "countryName" to country.name.take(80),
+                    "cityName" to country.capitalCity.take(80),
+                    "zoneId" to country.zoneId.take(64),
+                    "latitude" to country.latitude,
+                    "longitude" to country.longitude,
+                    "displayOrder" to order.coerceIn(0, 1000),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "cityName" to country.capitalCity.take(80),
+                        "displayOrder" to order.coerceIn(0, 1000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeLocation(countryCode: String): Result<Unit> {
+        var docPath = "users/unauthenticated/saved_locations"
+        return try {
+            val uid = requireUserId()
+            val docId = sanitizeDocId("loc_${countryCode.lowercase(Locale.US)}")
+            docPath = "users/$uid/saved_locations/$docId"
+            db.collection("users").document(uid)
+                .collection("saved_locations").document(docId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAnalytics(userId: String): Flow<List<AnalyticsEvent>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/analytics_events"
+        emitAll(
+            db.collection("users").document(userId).collection("analytics_events")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(100)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AnalyticsEvent::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun logAnalyticsEvent(
+        eventType: String,
+        category: String,
+        countryCode: String,
+        durationSeconds: Int = 5,
+        detailLabel: String? = null
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated/analytics_events"
+        return try {
+            val uid = requireUserId()
+            val allowedTypes = setOf(
+                "ARTICLE_READ", "BOOKMARK_SAVED", "WEATHER_CHECK", "AI_QUERY",
+                "VIDEO_ANALYSIS", "AUDIO_TRANSCRIBE", "IMAGE_GEN", "REPORT_EXPORT", "ALERT_OPENED"
+            )
+            val safeType = if (eventType in allowedTypes) eventType else "ARTICLE_READ"
+            val docRef = db.collection("users").document(uid)
+                .collection("analytics_events").document()
+            docPath = docRef.path
+            val payload = mapOf(
+                "userId" to uid,
+                "eventType" to safeType,
+                "category" to category.trim().ifBlank { "World" }.take(60),
+                "countryCode" to countryCode.uppercase(Locale.US).take(2).padEnd(2, 'U'),
+                "durationSeconds" to durationSeconds.coerceIn(0, 86400),
+                "detailLabel" to detailLabel?.trim()?.take(160)?.takeIf { it.isNotBlank() },
+                "createdAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkIsAdmin(): Boolean {
+        return try {
+            val user = auth.currentUser ?: return false
+            if (user.email.equals("niharbhuyan@gmail.com", ignoreCase = true) && user.isEmailVerified) {
+                return true
+            }
+            val snap = db.collection("admins").document(user.uid).get().await()
+            snap.exists()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun fetchAdminUserCount(): Int {
+        return try {
+            val snap = db.collection("users").limit(100).get().await()
+            snap.size()
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users")
+            1
+        }
+    }
+}

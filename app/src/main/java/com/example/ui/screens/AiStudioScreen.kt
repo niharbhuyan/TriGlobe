@@ -1,0 +1,679 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.data.ai.AspectRatioOption
+import com.example.ui.viewmodel.AiTextUiState
+import com.example.ui.viewmodel.ChatEngineMode
+import com.example.ui.viewmodel.ChatMessageItem
+import com.example.ui.viewmodel.ImageGenUiState
+import com.example.util.AudioRecorderHelper
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AiStudioScreen(
+    countryCode: String,
+    languageCode: String,
+    chatMessages: List<ChatMessageItem>,
+    chatMode: ChatEngineMode,
+    chatBusy: Boolean,
+    chatError: String?,
+    audioState: AiTextUiState,
+    videoState: AiTextUiState,
+    selectedAspectRatio: AspectRatioOption,
+    imageGenState: ImageGenUiState,
+    onSelectChatMode: (ChatEngineMode) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onResetChat: () -> Unit,
+    onTranscribeAudio: (ByteArray) -> Unit,
+    onAnalyzeVideo: (android.net.Uri, String) -> Unit,
+    onSelectAspectRatio: (AspectRatioOption) -> Unit,
+    onGenerateImage: (String) -> Unit
+) {
+    var activeTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("Analyst Chat", "Voice & Video", "Visuals")
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Gemini Intelligence Lab",
+                        style = MaterialTheme.typography.headlineLarge
+                    )
+                    Text(
+                        text = "Multi-model chat, voice, video & aspect-ratio visuals",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (activeTab == 0) {
+                IconButton(
+                    onClick = onResetChat,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("ai_chat_reset_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Reset chat conversation")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ai_studio_tabs")
+        ) {
+            tabs.forEachIndexed { index, label ->
+                SegmentedButton(
+                    selected = activeTab == index,
+                    onClick = { activeTab = index },
+                    shape = SegmentedButtonDefaults.itemShape(index, tabs.size),
+                    label = { Text(label, maxLines = 1) },
+                    modifier = Modifier.testTag("ai_tab_$index")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        when (activeTab) {
+            0 -> AnalystChatPane(
+                messages = chatMessages,
+                mode = chatMode,
+                busy = chatBusy,
+                error = chatError,
+                onSelectMode = onSelectChatMode,
+                onSend = onSendMessage
+            )
+
+            1 -> VoiceAndVideoPane(
+                audioState = audioState,
+                videoState = videoState,
+                onTranscribeAudio = onTranscribeAudio,
+                onAnalyzeVideo = onAnalyzeVideo
+            )
+
+            else -> VisualStudioPane(
+                selectedRatio = selectedAspectRatio,
+                imageState = imageGenState,
+                onSelectRatio = onSelectAspectRatio,
+                onGenerate = onGenerateImage
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnalystChatPane(
+    messages: List<ChatMessageItem>,
+    mode: ChatEngineMode,
+    busy: Boolean,
+    error: String?,
+    onSelectMode: (ChatEngineMode) -> Unit,
+    onSend: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(bottom = 8.dp)
+        ) {
+            items(ChatEngineMode.entries) { engine ->
+                FilterChip(
+                    selected = mode == engine,
+                    onClick = { onSelectMode(engine) },
+                    label = { Text(engine.label) },
+                    modifier = Modifier.testTag("chat_mode_${engine.name}")
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(messages, key = { it.id }) { msg ->
+                val alignment = if (msg.fromUser) Alignment.CenterEnd else Alignment.CenterStart
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = alignment) {
+                    Surface(
+                        color = if (msg.fromUser) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(0.88f)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            if (!msg.fromUser && msg.modeLabel.isNotBlank()) {
+                                Text(
+                                    text = msg.modeLabel.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            if (msg.streaming && msg.text.isBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Thinking…", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            } else {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (msg.fromUser) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!error.isNullOrBlank()) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                placeholder = { Text("Ask about global news or weather…") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ai_chat_input")
+            )
+            Button(
+                onClick = {
+                    val toSend = input.trim()
+                    if (toSend.isNotEmpty()) {
+                        input = ""
+                        onSend(toSend)
+                    }
+                },
+                enabled = !busy && input.isNotBlank(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .height(54.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("ai_chat_send_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send prompt")
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAndVideoPane(
+    audioState: AiTextUiState,
+    videoState: AiTextUiState,
+    onTranscribeAudio: (ByteArray) -> Unit,
+    onAnalyzeVideo: (android.net.Uri, String) -> Unit
+) {
+    val context = LocalContext.current
+    val recorder = remember(context) { AudioRecorderHelper(context) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recorderError by remember { mutableStateOf<String?>(null) }
+    var videoQuestion by remember {
+        mutableStateOf("Summarize key news events, weather conditions, and visual highlights in this clip.")
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { recorder.stopAndCleanup() }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            recorder.startRecording().onSuccess {
+                isRecording = true
+                recorderError = null
+            }.onFailure { err ->
+                recorderError = err.localizedMessage ?: "Unable to start microphone."
+            }
+        } else {
+            recorderError = "Microphone permission is required for audio transcription."
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onAnalyzeVideo(uri, videoQuestion)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. Audio Transcription Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = "Audio Transcription",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Voice Note & Query Transcription", style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    text = "Record live audio via your microphone and transcribe verbatim with Gemini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = {
+                        if (isRecording) {
+                            isRecording = false
+                            recorder.stopAndReadBytes().onSuccess { bytes ->
+                                onTranscribeAudio(bytes)
+                            }.onFailure { err ->
+                                recorderError = err.localizedMessage ?: "Failed to read audio."
+                            }
+                        } else {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic) {
+                                recorder.startRecording().onSuccess {
+                                    isRecording = true
+                                    recorderError = null
+                                }.onFailure { err ->
+                                    recorderError = err.localizedMessage ?: "Unable to start recording."
+                                }
+                            } else {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                    colors = if (isRecording) {
+                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("audio_record_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = if (isRecording) "Stop and transcribe" else "Start recording"
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isRecording) "Stop & Transcribe Audio" else "Record Voice Clip")
+                }
+
+                if (!recorderError.isNullOrBlank()) {
+                    Text(recorderError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                RenderAiResultBox(audioState, "Transcribing audio with Gemini…")
+            }
+        }
+
+        // 2. Video Content Analysis Card (Android Photo Picker — Zero Storage Permissions)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.VideoFile,
+                        contentDescription = "Video Understanding",
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Video News & Weather Analyzer", style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    text = "Select any news or weather video clip (< 18 MB) via the zero-permission Android Photo Picker for multimodal analysis.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = videoQuestion,
+                    onValueChange = { videoQuestion = it },
+                    label = { Text("Analysis Focus") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("video_prompt_input")
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        videoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("pick_video_button")
+                ) {
+                    Icon(Icons.Filled.VideoFile, contentDescription = "Pick video")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Select Video & Analyze")
+                }
+
+                RenderAiResultBox(videoState, "Analyzing video frames & audio with Gemini…")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VisualStudioPane(
+    selectedRatio: AspectRatioOption,
+    imageState: ImageGenUiState,
+    onSelectRatio: (AspectRatioOption) -> Unit,
+    onGenerate: (String) -> Unit
+) {
+    var prompt by remember {
+        mutableStateOf("Editorial illustration of a dramatic Pacific coastal storm front meeting city skyline lights at twilight")
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Image, contentDescription = "Editorial Visual Studio", tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Aspect-Ratio Visual Studio", style = MaterialTheme.typography.titleMedium)
+                }
+
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    label = { Text("Editorial Visual Prompt") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("image_gen_prompt_input")
+                )
+
+                Text(
+                    text = "Aspect Ratio",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AspectRatioOption.entries.forEach { option ->
+                        FilterChip(
+                            selected = selectedRatio == option,
+                            onClick = { onSelectRatio(option) },
+                            label = { Text(option.label) },
+                            modifier = Modifier.testTag("aspect_ratio_${option.label}")
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { onGenerate(prompt) },
+                    enabled = imageState !is ImageGenUiState.Loading && prompt.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("generate_visual_button")
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = "Generate visual")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generate ${selectedRatio.label} Visual")
+                }
+            }
+        }
+
+        when (imageState) {
+            ImageGenUiState.Idle -> {
+                Text(
+                    text = "Choose an aspect ratio (1:1 through 21:9) and generate custom newsroom visuals powered by Gemini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            ImageGenUiState.Loading -> {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "Synthesizing ${selectedRatio.label} artwork (30–60s)…",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+
+            is ImageGenUiState.Success -> {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Image(
+                            bitmap = imageState.bitmap.asImageBitmap(),
+                            contentDescription = "Generated editorial visual (${imageState.aspectRatio.label})",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clip(RoundedCornerShape(20.dp))
+                        )
+                        Text(
+                            text = "Generated • Aspect ${imageState.aspectRatio.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            is ImageGenUiState.Error -> {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = imageState.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderAiResultBox(state: AiTextUiState, loadingLabel: String) {
+    when (state) {
+        AiTextUiState.Idle -> Unit
+        AiTextUiState.Loading -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(loadingLabel, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        is AiTextUiState.Streaming -> {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(state.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+            }
+        }
+        is AiTextUiState.Success -> {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(state.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+            }
+        }
+        is AiTextUiState.Error -> {
+            Text(
+                text = state.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}

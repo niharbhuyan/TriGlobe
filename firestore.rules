@@ -1,0 +1,282 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email == 'niharbhuyan@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+             data.preferredCountry is string && data.preferredCountry.size() == 2 &&
+             data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 10 &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             data.biometricLockEnabled is bool &&
+             data.severeWeatherAlerts is bool &&
+             data.breakingNewsAlerts is bool &&
+             data.dataSaverMode is bool &&
+             data.temperatureUnit in ['C', 'F'] &&
+             (!('quietHoursStart' in data) || data.quietHoursStart == null || (data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23)) &&
+             (!('quietHoursEnd' in data) || data.quietHoursEnd == null || (data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudBookmark(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.articleId is string && data.articleId.size() >= 1 && data.articleId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000 &&
+             (!('offlineBody' in data) || data.offlineBody == null || (data.offlineBody is string && data.offlineBody.size() <= 25000)) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.countryCode is string && data.countryCode.size() == 2 &&
+             data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 120 &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+             (!('videoUrl' in data) || data.videoUrl == null || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
+             (!('sourceUrl' in data) || data.sourceUrl == null || (data.sourceUrl is string && data.sourceUrl.size() <= 1000)) &&
+             (!('tags' in data) || data.tags == null || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string))) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSavedLocation(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.countryCode is string && data.countryCode.size() == 2 &&
+             data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 80 &&
+             data.cityName is string && data.cityName.size() >= 1 && data.cityName.size() <= 80 &&
+             data.zoneId is string && data.zoneId.size() >= 1 && data.zoneId.size() <= 64 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnalyticsEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.eventType in [
+               'ARTICLE_READ',
+               'BOOKMARK_SAVED',
+               'WEATHER_CHECK',
+               'AI_QUERY',
+               'VIDEO_ANALYSIS',
+               'AUDIO_TRANSCRIBE',
+               'IMAGE_GEN',
+               'REPORT_EXPORT',
+               'ALERT_OPENED'
+             ] &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.countryCode is string && data.countryCode.size() == 2 &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+             (!('detailLabel' in data) || data.detailLabel == null || (data.detailLabel is string && data.detailLabel.size() <= 160)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdminRecord(data) {
+      return data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 160 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'preferredCountry', 'languageCode',
+                         'themeMode', 'biometricLockEnabled', 'severeWeatherAlerts',
+                         'breakingNewsAlerts', 'dataSaverMode', 'temperatureUnit',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'preferredCountry', 'languageCode',
+                         'themeMode', 'biometricLockEnabled', 'severeWeatherAlerts',
+                         'breakingNewsAlerts', 'dataSaverMode', 'temperatureUnit',
+                         'quietHoursStart', 'quietHoursEnd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'email', 'preferredCountry', 'languageCode',
+                             'themeMode', 'biometricLockEnabled', 'severeWeatherAlerts',
+                             'breakingNewsAlerts', 'dataSaverMode', 'temperatureUnit',
+                             'quietHoursStart', 'quietHoursEnd', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // --- Subcollection: /users/{userId}/bookmarks/{bookmarkId} ---
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(bookmarkId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'articleId', 'title', 'summary', 'category',
+                           'countryCode', 'sourceName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'articleId', 'title', 'summary', 'offlineBody',
+                           'category', 'countryCode', 'sourceName', 'imageUrl',
+                           'videoUrl', 'sourceUrl', 'tags', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudBookmark(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(bookmarkId) &&
+                         isValidCloudBookmark(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().articleId == existing().articleId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isAdmin() ||
+                           (
+                             isOwner(userId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'title', 'summary', 'offlineBody', 'category', 'tags', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+      }
+
+      // --- Subcollection: /users/{userId}/saved_locations/{locationId} ---
+      match /saved_locations/{locationId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(locationId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(locationId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'countryCode', 'countryName', 'cityName', 'zoneId',
+                           'latitude', 'longitude', 'displayOrder', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'countryCode', 'countryName', 'cityName', 'zoneId',
+                           'latitude', 'longitude', 'displayOrder', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedLocation(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(locationId) &&
+                         isValidSavedLocation(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().countryCode == existing().countryCode &&
+                         incoming().zoneId == existing().zoneId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isAdmin() ||
+                           (
+                             isOwner(userId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'cityName', 'displayOrder', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(locationId) && (isOwner(userId) || isAdmin());
+      }
+
+      // --- Subcollection: /users/{userId}/analytics_events/{eventId} ---
+      match /analytics_events/{eventId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(eventId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'eventType', 'category', 'countryCode',
+                           'durationSeconds', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'eventType', 'category', 'countryCode',
+                           'durationSeconds', 'detailLabel', 'createdAt'
+                         ]) &&
+                         isValidAnalyticsEvent(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // --- Collection: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(adminUid) &&
+                       incoming().keys().hasAll(['grantedBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['grantedBy', 'createdAt']) &&
+                       isValidAdminRecord(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}

@@ -1,0 +1,568 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.CountryCatalog
+import com.example.data.local.CountryInfo
+import com.example.data.local.WeatherCacheEntity
+import com.example.data.local.WorldClockEntity
+import com.example.ui.components.SolarPhaseBadge
+import com.example.ui.components.TriGlobeInlineWatermark
+import com.example.ui.components.TriGlobeLogoBadge
+import com.example.ui.components.TriGlobeSkyCyan
+import com.example.ui.components.isDaylightHour
+import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.theme.MeridianGoldAccent
+import com.example.ui.viewmodel.AiTextUiState
+import com.example.util.LocalizedUiCopy
+import com.example.util.WorldClockFormatter
+
+@Composable
+fun ExploreClocksScreen(
+    selectedCountryCode: String,
+    selectedStateName: String,
+    copy: LocalizedUiCopy,
+    nowMillis: Long,
+    tempUnit: String,
+    pinnedClocks: List<WorldClockEntity>,
+    allWeather: List<WeatherCacheEntity>,
+    mapsInsightState: AiTextUiState,
+    onSelectCountry: (String) -> Unit,
+    onSelectState: (String) -> Unit,
+    onAutoDetectLocation: () -> Unit,
+    onTogglePin: (CountryInfo, Boolean) -> Unit,
+    onRefreshAllWeather: () -> Unit,
+    onFetchMapsInsight: (CountryInfo) -> Unit
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var solarFilter by remember { mutableStateOf("ALL") } // ALL, PINNED, DAY, NIGHT
+
+    val activeCountry = CountryCatalog.resolveRegionTarget(selectedCountryCode, selectedStateName)
+    val (activeTime, activeDate, activeOffset) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
+    val statesForSelectedCountry = remember(selectedCountryCode) {
+        CountryCatalog.statesForCountry(selectedCountryCode)
+    }
+    val pinnedZones = pinnedClocks.map { it.zoneId }.toSet()
+    val weatherByCode = allWeather.associateBy { it.countryCode }
+
+    val filteredCountries = remember(searchQuery, solarFilter, pinnedZones, nowMillis / 60_000L) {
+        val q = searchQuery.trim()
+        CountryCatalog.countries.filter { country ->
+            val matchesQuery = q.isEmpty() ||
+                country.name.contains(q, ignoreCase = true) ||
+                country.code.contains(q, ignoreCase = true) ||
+                country.capitalCity.contains(q, ignoreCase = true)
+            if (!matchesQuery) return@filter false
+
+            val (timeStr, _, _) = WorldClockFormatter.formatClock(country.zoneId, nowMillis)
+            when (solarFilter) {
+                "PINNED" -> country.zoneId in pinnedZones
+                "DAY" -> isDaylightHour(timeStr)
+                "NIGHT" -> !isDaylightHour(timeStr)
+                else -> true
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("explore_clocks_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TriGlobeLogoBadge(size = 44.dp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = copy.worldClocksTitle,
+                            style = MaterialTheme.typography.headlineLarge
+                        )
+                        Text(
+                            text = "Deterministic offline world clocks & Google Maps insights",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefreshAllWeather,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("explore_refresh_weather_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh world weather")
+                }
+            }
+        }
+
+        // World Radar & Google Maps Grounding Hero Card
+        item {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                MeridianGoldAccent.copy(alpha = 0.45f),
+                                TriGlobeSkyCyan.copy(alpha = 0.45f),
+                                MeridianEmeraldAccent.copy(alpha = 0.45f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(24.dp)
+                    )
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(184.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_world_radar_bg_1796167949021),
+                            contentDescription = "Global weather and meridian radar map",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_triglobe_official_logo),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(12.dp)
+                                .size(62.dp)
+                                .alpha(0.35f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0x22091020), Color(0xEE091020))
+                                    )
+                                )
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomStart)
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                SolarPhaseBadge(timeHhMmSs = activeTime)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "${activeCountry.flagEmoji} ${activeCountry.capitalCity}, ${activeCountry.name}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "LAT %.2f • LON %.2f • %s".format(
+                                        activeCountry.latitude,
+                                        activeCountry.longitude,
+                                        activeCountry.zoneId
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MeridianGoldAccent
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = activeTime,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "$activeDate • $activeOffset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TriGlobeSkyCyan
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onFetchMapsInsight(activeCountry) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("maps_grounding_button")
+                            ) {
+                                Icon(Icons.Filled.LocationOn, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Maps Insight")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val geoUri = Uri.parse(
+                                        "geo:${activeCountry.latitude},${activeCountry.longitude}?q=${Uri.encode("${activeCountry.capitalCity}, ${activeCountry.name}")}"
+                                    )
+                                    val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
+                                    try {
+                                        context.startActivity(mapIntent)
+                                    } catch (_: Exception) {
+                                        val webIntent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://maps.google.com/?q=${activeCountry.latitude},${activeCountry.longitude}")
+                                        )
+                                        context.startActivity(webIntent)
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("open_google_maps_button")
+                            ) {
+                                Icon(Icons.Filled.Map, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Maps")
+                            }
+                        }
+
+                        when (mapsInsightState) {
+                            AiTextUiState.Idle -> {
+                                Text(
+                                    text = "Tap Maps Insight for real-time Gemini grounded local landmarks, transit advisories, and weather impact for ${activeCountry.capitalCity}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            AiTextUiState.Loading -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Fetching grounded regional brief…", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            is AiTextUiState.Streaming -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(mapsInsightState.text, style = MaterialTheme.typography.bodyMedium)
+                                    TriGlobeInlineWatermark(subtitle = "Google Maps Grounded Regional Brief")
+                                }
+                            }
+                            is AiTextUiState.Success -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(mapsInsightState.text, style = MaterialTheme.typography.bodyMedium)
+                                    TriGlobeInlineWatermark(subtitle = "Google Maps Grounded Regional Brief")
+                                }
+                            }
+                            is AiTextUiState.Error -> Text(
+                                text = mapsInsightState.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Interactive Google Maps Platform & Geospatial Pin Canvas
+        item {
+            com.example.ui.components.InteractiveGoogleMapsPlatformCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                onSelectCountry = onSelectCountry,
+                onRequestMapsGroundedBrief = onFetchMapsInsight
+            )
+        }
+
+        // Cross-Border Global Meeting Planner & Side-by-Side Region Comparator
+        item {
+            com.example.ui.components.GlobalMeetingPlannerAndComparatorCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                allWeather = allWeather,
+                tempUnit = tempUnit,
+                nowMillis = nowMillis
+            )
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "States & Provinces of ${CountryCatalog.byCode(selectedCountryCode).name}",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    AssistChip(
+                        onClick = onAutoDetectLocation,
+                        leadingIcon = { Icon(Icons.Filled.MyLocation, null, Modifier.size(15.dp)) },
+                        label = { Text("Auto-Detect") },
+                        modifier = Modifier.testTag("explore_auto_detect_chip")
+                    )
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedStateName.isBlank(),
+                            onClick = { onSelectState("") },
+                            leadingIcon = { Icon(Icons.Filled.LocationCity, null, Modifier.size(15.dp)) },
+                            label = { Text("National Capital") }
+                        )
+                    }
+                    items(statesForSelectedCountry, key = { "${it.countryCode}_${it.code}" }) { state ->
+                        val (stateTime, _, stateOff) = WorldClockFormatter.formatClock(state.zoneId, nowMillis)
+                        FilterChip(
+                            selected = state.name.equals(selectedStateName, ignoreCase = true),
+                            onClick = { onSelectState(state.name) },
+                            label = { Text("${state.name} • ${stateTime.take(5)} ($stateOff)") }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search all ${CountryCatalog.countries.size} countries or capitals…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search world clocks") },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("explore_country_search_input")
+                )
+
+                // Solar Phase & Pinned Filter Strip
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = solarFilter == "ALL",
+                            onClick = { solarFilter = "ALL" },
+                            label = { Text("All Clocks (${CountryCatalog.countries.size})") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = solarFilter == "PINNED",
+                            onClick = { solarFilter = "PINNED" },
+                            leadingIcon = { Icon(Icons.Filled.PushPin, null, Modifier.size(15.dp)) },
+                            label = { Text("Pinned (${pinnedClocks.size})") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = solarFilter == "DAY",
+                            onClick = { solarFilter = "DAY" },
+                            leadingIcon = { Icon(Icons.Filled.WbSunny, null, Modifier.size(15.dp)) },
+                            label = { Text("Daylight Now") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = solarFilter == "NIGHT",
+                            onClick = { solarFilter = "NIGHT" },
+                            leadingIcon = { Icon(Icons.Filled.NightsStay, null, Modifier.size(15.dp)) },
+                            label = { Text("Nighttime Now") }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Global Clocks & Regional Telemetry (${filteredCountries.size} Countries)",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+
+        items(filteredCountries, key = { it.code }) { country ->
+            val (liveTime, liveDate, offset) = WorldClockFormatter.formatClock(country.zoneId, nowMillis)
+            val isPinned = country.zoneId in pinnedZones
+            val cachedWeather = weatherByCode[country.code]
+            val isSelected = country.code == selectedCountryCode
+
+            Card(
+                onClick = { onSelectCountry(country.code) },
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.dp else 1.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isSelected) {
+                            Modifier.border(
+                                width = 1.dp,
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(MeridianGoldAccent, TriGlobeSkyCyan, MeridianEmeraldAccent)
+                                ),
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("world_clock_card_${country.code}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${country.flagEmoji} ${country.capitalCity}",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            SolarPhaseBadge(timeHhMmSs = liveTime)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${country.name} • $liveDate ($offset)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        cachedWeather?.let { w ->
+                            Spacer(Modifier.height(5.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "${WorldClockFormatter.formatTemperature(w.tempCelsius, tempUnit)} • ${w.conditionLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = liveTime,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(
+                            onClick = { onTogglePin(country, isPinned) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("pin_clock_${country.code}")
+                        ) {
+                            Icon(
+                                imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                contentDescription = if (isPinned) "Unpin clock from dashboard" else "Pin clock to dashboard",
+                                tint = if (isPinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

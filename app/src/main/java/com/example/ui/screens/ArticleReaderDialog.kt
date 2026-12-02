@@ -1,0 +1,445 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.data.local.CachedArticleEntity
+import com.example.ui.components.TriGlobeInlineWatermark
+import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.viewmodel.AiTextUiState
+import com.example.util.WorldClockFormatter
+import com.example.util.rememberAudioBriefingRadio
+
+fun shareArticleExternally(context: Context, article: CachedArticleEntity) {
+    val shareText = buildString {
+        appendLine(article.title)
+        appendLine()
+        appendLine(article.summary)
+        article.sourceUrl?.let {
+            appendLine()
+            append(it)
+        }
+        append("\n\nShared via TriGlobe")
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, article.title)
+        putExtra(Intent.EXTRA_TEXT, shareText)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share Story"))
+}
+
+@Composable
+fun ArticleReaderDialog(
+    article: CachedArticleEntity,
+    aiState: AiTextUiState,
+    dataSaverMode: Boolean,
+    onDismiss: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onSummarize: () -> Unit,
+    onTranslate: () -> Unit,
+    onPerspectiveMatrix: () -> Unit = {}
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 24.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp
+        ) {
+            ArticleReaderContent(
+                article = article,
+                aiState = aiState,
+                dataSaverMode = dataSaverMode,
+                showCloseButton = true,
+                onDismiss = onDismiss,
+                onToggleBookmark = onToggleBookmark,
+                onSummarize = onSummarize,
+                onTranslate = onTranslate,
+                onPerspectiveMatrix = onPerspectiveMatrix
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ArticleReaderContent(
+    article: CachedArticleEntity,
+    aiState: AiTextUiState,
+    dataSaverMode: Boolean,
+    showCloseButton: Boolean,
+    onDismiss: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onSummarize: () -> Unit,
+    onTranslate: () -> Unit,
+    onPerspectiveMatrix: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val audioRadio = rememberAudioBriefingRadio(context)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = MeridianEmeraldAccent.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.OfflinePin,
+                            contentDescription = "Offline snapshot ready",
+                            tint = MeridianEmeraldAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (article.bookmarked) "OFFLINE PINNED" else "CACHED SNAPSHOT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MeridianEmeraldAccent
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = article.category.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onToggleBookmark,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reader_bookmark_button")
+                ) {
+                    Icon(
+                        imageVector = if (article.bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        contentDescription = if (article.bookmarked) "Remove bookmark" else "Save for offline reading",
+                        tint = if (article.bookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { shareArticleExternally(context, article) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reader_share_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Share article"
+                    )
+                }
+                if (showCloseButton) {
+                    IconButton(
+                        onClick = {
+                            audioRadio.stop()
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("reader_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close reader"
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = article.title,
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = "${article.sourceName} • ${article.countryCode} • ${WorldClockFormatter.relativeTime(article.publishedAtMillis)}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+            Spacer(modifier = Modifier.height(14.dp))
+            AsyncImage(
+                model = article.imageUrl,
+                contentDescription = article.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onSummarize,
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_ai_summary_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = "AI Summary",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("AI Summary")
+            }
+            OutlinedButton(
+                onClick = onTranslate,
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_ai_translate_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Translate,
+                    contentDescription = "Translate",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Translate")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onPerspectiveMatrix,
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_perspective_matrix_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Hub,
+                    contentDescription = "360 Perspective Matrix",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("360° Fact Matrix")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (audioRadio.isPlaying) {
+                        audioRadio.stop()
+                    } else {
+                        val aiText = when (aiState) {
+                            is AiTextUiState.Success -> aiState.text
+                            is AiTextUiState.Streaming -> aiState.text
+                            else -> ""
+                        }
+                        val script = buildString {
+                            append("${article.title}. ")
+                            append("Reported by ${article.sourceName}. ")
+                            if (aiText.isNotBlank()) {
+                                append("TriGlobe Briefing: $aiText. ")
+                            } else {
+                                append(article.offlineBody)
+                            }
+                        }
+                        audioRadio.playSingleScript(article.title, script)
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_audio_tts_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = if (audioRadio.isPlaying) Icons.Filled.StopCircle else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Listen Aloud",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (audioRadio.isPlaying) "Stop Audio" else "Listen Aloud")
+            }
+        }
+
+        if (aiState !is AiTextUiState.Idle) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "TRIGLOBE GEMINI INTELLIGENCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    when (aiState) {
+                        AiTextUiState.Loading -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Synthesizing multi-perspective analysis…", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        is AiTextUiState.Streaming -> Text(aiState.text, style = MaterialTheme.typography.bodyMedium)
+                        is AiTextUiState.Success -> Text(aiState.text, style = MaterialTheme.typography.bodyMedium)
+                        is AiTextUiState.Error -> Text(
+                            text = aiState.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        AiTextUiState.Idle -> Unit
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = article.offlineBody,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        val tags = article.tagList()
+        if (tags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tags.forEach { tag ->
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+
+        if (!article.sourceUrl.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            OutlinedButton(
+                onClick = {
+                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
+                    context.startActivity(viewIntent)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_open_source_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Open publisher link",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open Original Source")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+        TriGlobeInlineWatermark(
+            subtitle = "Global Intelligence Across Time, Sky, and Story."
+        )
+    }
+}

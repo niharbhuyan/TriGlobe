@@ -1,0 +1,168 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cloud-synced user preferences, theme, language, notification, and biometric lock configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "Optional user email address." },
+        "preferredCountry": { "type": "string", "description": "ISO 2-letter country code." },
+        "languageCode": { "type": "string", "description": "ISO language code for UI and AI briefings." },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"], "description": "Theme preference." },
+        "biometricLockEnabled": { "type": "boolean", "description": "Whether BiometricPrompt protects sensitive panels." },
+        "severeWeatherAlerts": { "type": "boolean", "description": "Enable urgent severe weather notifications." },
+        "breakingNewsAlerts": { "type": "boolean", "description": "Enable breaking news notifications." },
+        "dataSaverMode": { "type": "boolean", "description": "Optimize payloads and image sizes for low bandwidth." },
+        "temperatureUnit": { "type": "string", "enum": ["C", "F"], "description": "Celsius or Fahrenheit." },
+        "quietHoursStart": { "type": "integer", "description": "Quiet hours start hour (0-23)." },
+        "quietHoursEnd": { "type": "integer", "description": "Quiet hours end hour (0-23)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredCountry",
+        "languageCode",
+        "themeMode",
+        "biometricLockEnabled",
+        "severeWeatherAlerts",
+        "breakingNewsAlerts",
+        "dataSaverMode",
+        "temperatureUnit",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "Cloud-synced saved news article for cross-device offline reading.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "articleId": { "type": "string", "description": "Stable article identifier." },
+        "title": { "type": "string", "description": "Headline of the saved article." },
+        "summary": { "type": "string", "description": "Concise article summary." },
+        "offlineBody": { "type": "string", "description": "Full text snapshot for offline reading." },
+        "category": { "type": "string", "description": "News category." },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code." },
+        "sourceName": { "type": "string", "description": "Publisher name." },
+        "imageUrl": { "type": "string", "description": "Optional hero image URL." },
+        "videoUrl": { "type": "string", "description": "Optional video URL." },
+        "sourceUrl": { "type": "string", "description": "Optional canonical article URL." },
+        "tags": { "type": "array", "description": "Bounded list of up to 10 article tags." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "articleId",
+        "title",
+        "summary",
+        "category",
+        "countryCode",
+        "sourceName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedLocation": {
+      "title": "SavedLocation",
+      "description": "Pinned world clock and weather location synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code." },
+        "countryName": { "type": "string", "description": "Display country name." },
+        "cityName": { "type": "string", "description": "Display city name." },
+        "zoneId": { "type": "string", "description": "IANA timezone identifier." },
+        "latitude": { "type": "number", "description": "Latitude in degrees." },
+        "longitude": { "type": "number", "description": "Longitude in degrees." },
+        "displayOrder": { "type": "integer", "description": "Display sort order." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "countryCode",
+        "countryName",
+        "cityName",
+        "zoneId",
+        "latitude",
+        "longitude",
+        "displayOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnalyticsEvent": {
+      "title": "AnalyticsEvent",
+      "description": "Real-time user engagement telemetry event for personal and administrative dashboards.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "ARTICLE_READ",
+            "BOOKMARK_SAVED",
+            "WEATHER_CHECK",
+            "AI_QUERY",
+            "VIDEO_ANALYSIS",
+            "AUDIO_TRANSCRIBE",
+            "IMAGE_GEN",
+            "REPORT_EXPORT",
+            "ALERT_OPENED"
+          ]
+        },
+        "category": { "type": "string", "description": "Content category or feature area." },
+        "countryCode": { "type": "string", "description": "Country code context." },
+        "durationSeconds": { "type": "integer", "description": "Engagement duration in seconds." },
+        "detailLabel": { "type": "string", "description": "Optional short label." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "eventType",
+        "category",
+        "countryCode",
+        "durationSeconds",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrative role grant verified by Firestore security rules.",
+      "type": "object",
+      "properties": {
+        "grantedBy": { "type": "string", "description": "UID or email of granting admin." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["grantedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private cloud-synced profile and preferences for each authenticated user."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/CloudBookmark" },
+      "description": "User-owned saved news articles synced across devices."
+    },
+    "/users/{userId}/saved_locations/{locationId}": {
+      "schema": { "$ref": "#/entities/SavedLocation" },
+      "description": "User-owned pinned countries and world clock locations."
+    },
+    "/users/{userId}/analytics_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AnalyticsEvent" },
+      "description": "User-owned real-time engagement telemetry events."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-trusted RBAC admin directory."
+    }
+  }
+}

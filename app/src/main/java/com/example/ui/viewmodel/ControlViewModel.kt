@@ -1,0 +1,304 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.work.WorkInfo
+import com.example.data.cloud.AnalyticsEvent
+import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.UserSettingsState
+import com.example.sync.AlertNotificationManager
+import com.example.sync.AutoSyncWorker
+import com.example.util.ReportExporter
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+private const val CTRL_TAG = "ControlVM"
+
+data class AnalyticsSummary(
+    val totalEvents: Int = 0,
+    val totalActiveMinutes: Int = 0,
+    val categoryBreakdown: List<Pair<String, Int>> = emptyList(),
+    val countryBreakdown: List<Pair<String, Int>> = emptyList(),
+    val recentEvents: List<AnalyticsEvent> = emptyList()
+)
+
+class ControlViewModel(
+    private val appContext: Context,
+    private val prefsRepo: PreferencesRepository,
+    private val cloudSync: CloudSyncRepository,
+    private val currentUserId: String
+) : ViewModel() {
+
+    private val isSignedIn: Boolean
+        get() = currentUserId.isNotBlank()
+
+    val settings: StateFlow<UserSettingsState> = prefsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserSettingsState())
+
+    val backgroundSyncStateLabel: StateFlow<String> = AutoSyncWorker.observeWorkState(appContext)
+        .map { info ->
+            when (info?.state) {
+                WorkInfo.State.ENQUEUED -> "Scheduled (Background Ready)"
+                WorkInfo.State.RUNNING -> "Syncing Offline Cache…"
+                WorkInfo.State.SUCCEEDED -> "Synced"
+                WorkInfo.State.BLOCKED -> "Waiting for Network"
+                WorkInfo.State.CANCELLED -> "Paused"
+                WorkInfo.State.FAILED -> "Retry Queued"
+                null -> "Not Scheduled"
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "Scheduled (Background Ready)")
+
+    private val _isAdmin = MutableStateFlow(false)
+    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+
+    private val _adminMonitoredUsers = MutableStateFlow(1)
+    val adminMonitoredUsers: StateFlow<Int> = _adminMonitoredUsers.asStateFlow()
+
+    private val _biometricUnlocked = MutableStateFlow(false)
+    val biometricUnlocked: StateFlow<Boolean> = _biometricUnlocked.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _analyticsEvents = MutableStateFlow<List<AnalyticsEvent>>(emptyList())
+    val analyticsEvents: StateFlow<List<AnalyticsEvent>> = _analyticsEvents.asStateFlow()
+
+    val analyticsSummary: StateFlow<AnalyticsSummary> = _analyticsEvents
+        .let { flow ->
+            MutableStateFlow(AnalyticsSummary()).also { summaryFlow ->
+                viewModelScope.launch {
+                    flow.collect { events ->
+                        val catCounts = events.groupingBy { it.category }.eachCount()
+                            .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
+                        val countryCounts = events.groupingBy { it.countryCode }.eachCount()
+                            .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
+                        summaryFlow.value = AnalyticsSummary(
+                            totalEvents = events.size,
+                            totalActiveMinutes = (events.sumOf { it.durationSeconds } / 60L).toInt(),
+                            categoryBreakdown = catCounts,
+                            countryBreakdown = countryCounts,
+                            recentEvents = events.take(15)
+                        )
+                    }
+                }
+            }
+        }
+
+    init {
+        if (isSignedIn) {
+            syncInitialProfileFromCloud()
+            observeAnalyticsStream()
+            verifyAdminRole()
+        }
+    }
+
+    private fun syncInitialProfileFromCloud() {
+        viewModelScope.launch {
+            val local = prefsRepo.settingsFlow.first()
+            cloudSync.ensureAndSyncProfile(local)
+
+            cloudSync.observeProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(CTRL_TAG, "Profile sync stream warning", firestoreError ?: error)
+                }
+                .collect { remoteProfile ->
+                    if (remoteProfile != null) {
+                        prefsRepo.updateSettings { current ->
+                            current.copy(
+                                preferredCountry = remoteProfile.preferredCountry,
+                                languageCode = remoteProfile.languageCode,
+                                themeMode = remoteProfile.themeMode,
+                                biometricLockEnabled = remoteProfile.biometricLockEnabled,
+                                severeWeatherAlerts = remoteProfile.severeWeatherAlerts,
+                                breakingNewsAlerts = remoteProfile.breakingNewsAlerts,
+                                dataSaverMode = remoteProfile.dataSaverMode,
+                                temperatureUnit = remoteProfile.temperatureUnit,
+                                quietHoursStart = remoteProfile.quietHoursStart.toInt(),
+                                quietHoursEnd = remoteProfile.quietHoursEnd.toInt()
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun observeAnalyticsStream() {
+        viewModelScope.launch {
+            cloudSync.observeAnalytics(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(CTRL_TAG, "Analytics stream warning", firestoreError ?: error)
+                }
+                .collect { events ->
+                    _analyticsEvents.value = events
+                }
+        }
+    }
+
+    private fun verifyAdminRole() {
+        viewModelScope.launch {
+            val admin = cloudSync.checkIsAdmin()
+            _isAdmin.value = admin
+            if (admin) {
+                _adminMonitoredUsers.value = cloudSync.fetchAdminUserCount()
+            }
+        }
+    }
+
+    fun markBiometricUnlocked(unlocked: Boolean) {
+        _biometricUnlocked.value = unlocked
+    }
+
+    fun showStatus(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun triggerBackgroundSyncNow() {
+        AutoSyncWorker.enqueueImmediateSync(appContext)
+        _statusBanner.value = "Background WorkManager sync started for news & weather."
+    }
+
+    fun updateSetting(transform: (UserSettingsState) -> UserSettingsState) {
+        viewModelScope.launch {
+            prefsRepo.updateSettings(transform)
+            val updated = prefsRepo.settingsFlow.first()
+            AutoSyncWorker.schedule(
+                context = appContext,
+                intervalMinutes = updated.autoSyncIntervalMinutes,
+                enabled = updated.autoSyncEnabled,
+                batteryNotLow = updated.dataSaverMode,
+                replaceExisting = true
+            )
+            if (isSignedIn) {
+                val syncResult = cloudSync.ensureAndSyncProfile(updated)
+                _statusBanner.value = if (syncResult.isSuccess) {
+                    "Preferences encrypted & synced to cloud."
+                } else {
+                    "Saved locally — will sync when online."
+                }
+            } else {
+                _statusBanner.value = "Saved locally. Sign in with Google to sync across devices."
+            }
+        }
+    }
+
+    fun sendTestSevereWeatherNotification() {
+        val current = settings.value
+        val posted = AlertNotificationManager.postSevereWeatherAlert(
+            context = appContext,
+            settings = current,
+            title = "Severe Weather Alert • ${current.preferredCountry}",
+            body = "Real-time alert channel verified. Severe storm & breaking updates are active.",
+            bypassQuietHours = true
+        )
+        _statusBanner.value = if (posted) {
+            "Urgent alert notification dispatched."
+        } else {
+            "Enable notification permission and Severe Weather alerts first."
+        }
+        if (isSignedIn) {
+            viewModelScope.launch {
+                cloudSync.logAnalyticsEvent(
+                    eventType = "ALERT_OPENED",
+                    category = "Alerts",
+                    countryCode = current.preferredCountry,
+                    durationSeconds = 2,
+                    detailLabel = "Alert Verification"
+                )
+            }
+        }
+    }
+
+    fun exportCsv(context: Context, bookmarks: List<CachedArticleEntity>) {
+        val res = ReportExporter.exportCsvAndShare(context, _analyticsEvents.value, bookmarks)
+        _statusBanner.value = res.fold(
+            onSuccess = { "CSV report exported (${it.name})." },
+            onFailure = { "CSV export failed: ${it.localizedMessage}" }
+        )
+        if (isSignedIn) {
+            viewModelScope.launch {
+                cloudSync.logAnalyticsEvent(
+                    eventType = "REPORT_EXPORT",
+                    category = "Analytics",
+                    countryCode = settings.value.preferredCountry,
+                    durationSeconds = 5,
+                    detailLabel = "CSV Export"
+                )
+            }
+        }
+    }
+
+    fun exportPdf(context: Context, bookmarks: List<CachedArticleEntity>) {
+        val userName = Firebase.auth.currentUser?.displayName ?: "TriGlobe Reader"
+        val res = ReportExporter.exportPdfAndShare(
+            context = context,
+            userName = userName,
+            isAdmin = _isAdmin.value,
+            events = _analyticsEvents.value,
+            bookmarks = bookmarks
+        )
+        _statusBanner.value = res.fold(
+            onSuccess = { "PDF report exported (${it.name})." },
+            onFailure = { "PDF export failed: ${it.localizedMessage}" }
+        )
+        if (isSignedIn) {
+            viewModelScope.launch {
+                cloudSync.logAnalyticsEvent(
+                    eventType = "REPORT_EXPORT",
+                    category = "Analytics",
+                    countryCode = settings.value.preferredCountry,
+                    durationSeconds = 5,
+                    detailLabel = "PDF Export"
+                )
+            }
+        }
+    }
+
+    companion object {
+        fun provideFactory(
+            appContext: Context,
+            prefsRepo: PreferencesRepository,
+            cloudSync: CloudSyncRepository,
+            currentUserId: String
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                ControlViewModel(
+                    appContext = appContext.applicationContext,
+                    prefsRepo = prefsRepo,
+                    cloudSync = cloudSync,
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    }
+}

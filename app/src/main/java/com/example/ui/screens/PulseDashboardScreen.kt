@@ -1,0 +1,1553 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryCatalog
+import com.example.data.local.DecisionEvaluationEntity
+import com.example.data.local.UserSettingsState
+import com.example.data.local.WeatherCacheEntity
+import com.example.data.local.WorldClockEntity
+import com.example.ui.components.AudioBriefingRadioBar
+import com.example.ui.components.KeywordWatchlistCard
+import com.example.ui.components.SkySolarAndSevenDayCard
+import com.example.ui.components.SolarPhaseBadge
+import com.example.ui.components.SortScoreDecideRubricCard
+import com.example.ui.components.TriGlobeInlineWatermark
+import com.example.ui.components.TriGlobeLogoBadge
+import com.example.ui.components.TriGlobePillarBar
+import com.example.ui.components.TriGlobeSkyCyan
+import com.example.ui.theme.MeridianDeepNavy
+import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.theme.MeridianGoldAccent
+import com.example.ui.viewmodel.AiTextUiState
+import com.example.ui.viewmodel.DashboardFilterState
+import com.example.util.LocalizedUiCopy
+import com.example.util.WorldClockFormatter
+import com.example.util.rememberAudioBriefingRadio
+import com.google.firebase.auth.FirebaseUser
+
+@Composable
+fun PulseDashboardScreen(
+    filterState: DashboardFilterState,
+    settings: UserSettingsState,
+    copy: LocalizedUiCopy,
+    isOnline: Boolean,
+    nowMillis: Long,
+    weather: WeatherCacheEntity?,
+    pinnedClocks: List<WorldClockEntity>,
+    articles: List<CachedArticleEntity>,
+    decisionEvaluations: List<DecisionEvaluationEntity> = emptyList(),
+    dailyBriefingState: AiTextUiState,
+    articleAiState: AiTextUiState,
+    isExpandedScreen: Boolean,
+    currentUser: FirebaseUser?,
+    isSigningIn: Boolean,
+    authErrorMessage: String?,
+    onGoogleSignIn: () -> Unit,
+    onOpenAccountSettings: () -> Unit,
+    onSelectCountry: (String) -> Unit,
+    onSelectState: (String) -> Unit,
+    onSelectCountryAndState: (String, String) -> Unit,
+    onAutoDetectLocation: () -> Unit,
+    onSelectCategory: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onDismissAlert: (String) -> Unit,
+    onToggleBookmark: (CachedArticleEntity) -> Unit,
+    onArticleOpened: (CachedArticleEntity) -> Unit,
+    onClearArticleAi: () -> Unit,
+    onGenerateDailyBriefing: (deepThinking: Boolean, searchGrounded: Boolean) -> Unit,
+    onGenerateTravelAdvisory: () -> Unit = {},
+    onRunSortScoreAndDecide: () -> Unit = {},
+    onArticleSummarize: (CachedArticleEntity) -> Unit,
+    onArticleTranslate: (CachedArticleEntity) -> Unit,
+    onArticlePerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
+    onUpdateWatchlistKeywords: (List<String>) -> Unit = {}
+) {
+    var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    val activeArticle = selectedArticle?.let { sel ->
+        articles.firstOrNull { it.id == sel.id } ?: sel
+    }
+
+    val openArticle: (CachedArticleEntity) -> Unit = { article ->
+        onClearArticleAi()
+        selectedArticle = article
+        onArticleOpened(article)
+    }
+
+    if (isExpandedScreen) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
+                DashboardFeedColumn(
+                    filterState = filterState,
+                    settings = settings,
+                    copy = copy,
+                    isOnline = isOnline,
+                    nowMillis = nowMillis,
+                    weather = weather,
+                    pinnedClocks = pinnedClocks,
+                    articles = articles,
+                    decisionEvaluations = decisionEvaluations,
+                    dailyBriefingState = dailyBriefingState,
+                    currentUser = currentUser,
+                    isSigningIn = isSigningIn,
+                    authErrorMessage = authErrorMessage,
+                    onGoogleSignIn = onGoogleSignIn,
+                    onOpenAccountSettings = onOpenAccountSettings,
+                    onSelectCountry = onSelectCountry,
+                    onSelectState = onSelectState,
+                    onSelectCountryAndState = onSelectCountryAndState,
+                    onAutoDetectLocation = onAutoDetectLocation,
+                    onSelectCategory = onSelectCategory,
+                    onSearchQueryChange = onSearchQueryChange,
+                    onToggleTag = onToggleTag,
+                    onRefresh = onRefresh,
+                    onDismissAlert = onDismissAlert,
+                    onToggleBookmark = onToggleBookmark,
+                    onOpenArticle = openArticle,
+                    onGenerateDailyBriefing = onGenerateDailyBriefing,
+                    onGenerateTravelAdvisory = onGenerateTravelAdvisory,
+                    onRunSortScoreAndDecide = onRunSortScoreAndDecide,
+                    onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(0.9f)
+                    .fillMaxHeight()
+                    .padding(12.dp),
+                shape = RoundedCornerShape(24.dp),
+                tonalElevation = 3.dp
+            ) {
+                val detail = activeArticle ?: articles.firstOrNull()
+                if (detail != null) {
+                    ArticleReaderContent(
+                        article = detail,
+                        aiState = articleAiState,
+                        dataSaverMode = settings.dataSaverMode,
+                        showCloseButton = false,
+                        onDismiss = {},
+                        onToggleBookmark = { onToggleBookmark(detail) },
+                        onSummarize = { onArticleSummarize(detail) },
+                        onTranslate = { onArticleTranslate(detail) },
+                        onPerspectiveMatrix = { onArticlePerspectiveMatrix(detail) }
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Select a story to open offline reader",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        DashboardFeedColumn(
+            filterState = filterState,
+            settings = settings,
+            copy = copy,
+            isOnline = isOnline,
+            nowMillis = nowMillis,
+            weather = weather,
+            pinnedClocks = pinnedClocks,
+            articles = articles,
+            decisionEvaluations = decisionEvaluations,
+            dailyBriefingState = dailyBriefingState,
+            currentUser = currentUser,
+            isSigningIn = isSigningIn,
+            authErrorMessage = authErrorMessage,
+            onGoogleSignIn = onGoogleSignIn,
+            onOpenAccountSettings = onOpenAccountSettings,
+            onSelectCountry = onSelectCountry,
+            onSelectState = onSelectState,
+            onSelectCountryAndState = onSelectCountryAndState,
+            onAutoDetectLocation = onAutoDetectLocation,
+            onSelectCategory = onSelectCategory,
+            onSearchQueryChange = onSearchQueryChange,
+            onToggleTag = onToggleTag,
+            onRefresh = onRefresh,
+            onDismissAlert = onDismissAlert,
+            onToggleBookmark = onToggleBookmark,
+            onOpenArticle = openArticle,
+            onGenerateDailyBriefing = onGenerateDailyBriefing,
+            onGenerateTravelAdvisory = onGenerateTravelAdvisory,
+            onRunSortScoreAndDecide = onRunSortScoreAndDecide,
+            onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
+        )
+
+        if (activeArticle != null) {
+            ArticleReaderDialog(
+                article = activeArticle,
+                aiState = articleAiState,
+                dataSaverMode = settings.dataSaverMode,
+                onDismiss = {
+                    selectedArticle = null
+                    onClearArticleAi()
+                },
+                onToggleBookmark = { onToggleBookmark(activeArticle) },
+                onSummarize = { onArticleSummarize(activeArticle) },
+                onTranslate = { onArticleTranslate(activeArticle) },
+                onPerspectiveMatrix = { onArticlePerspectiveMatrix(activeArticle) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardFeedColumn(
+    filterState: DashboardFilterState,
+    settings: UserSettingsState,
+    copy: LocalizedUiCopy,
+    isOnline: Boolean,
+    nowMillis: Long,
+    weather: WeatherCacheEntity?,
+    pinnedClocks: List<WorldClockEntity>,
+    articles: List<CachedArticleEntity>,
+    decisionEvaluations: List<DecisionEvaluationEntity>,
+    dailyBriefingState: AiTextUiState,
+    currentUser: FirebaseUser?,
+    isSigningIn: Boolean,
+    authErrorMessage: String?,
+    onGoogleSignIn: () -> Unit,
+    onOpenAccountSettings: () -> Unit,
+    onSelectCountry: (String) -> Unit,
+    onSelectState: (String) -> Unit,
+    onSelectCountryAndState: (String, String) -> Unit,
+    onAutoDetectLocation: () -> Unit,
+    onSelectCategory: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onDismissAlert: (String) -> Unit,
+    onToggleBookmark: (CachedArticleEntity) -> Unit,
+    onOpenArticle: (CachedArticleEntity) -> Unit,
+    onGenerateDailyBriefing: (deepThinking: Boolean, searchGrounded: Boolean) -> Unit,
+    onGenerateTravelAdvisory: () -> Unit,
+    onRunSortScoreAndDecide: () -> Unit,
+    onUpdateWatchlistKeywords: (List<String>) -> Unit
+) {
+    val context = LocalContext.current
+    val audioRadio = rememberAudioBriefingRadio(context)
+    val activeCountry = CountryCatalog.resolveRegionTarget(
+        countryCode = filterState.selectedCountryCode,
+        stateName = filterState.selectedStateName
+    )
+    val statesForCountry = remember(filterState.selectedCountryCode) {
+        CountryCatalog.statesForCountry(filterState.selectedCountryCode)
+    }
+    var showDirectoryDialog by remember { mutableStateOf(false) }
+    val (liveTime, _, _) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
+    val tempDisplay = weather?.let {
+        WorldClockFormatter.formatTemperature(it.tempCelsius, settings.temperatureUnit)
+    } ?: "--°"
+
+    if (showDirectoryDialog) {
+        CountryStateDirectoryDialog(
+            selectedCountryCode = filterState.selectedCountryCode,
+            selectedStateName = filterState.selectedStateName,
+            onSelectCountryAndState = onSelectCountryAndState,
+            onAutoDetectClick = onAutoDetectLocation,
+            onDismiss = { showDirectoryDialog = false }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("pulse_dashboard_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. TriGlobe Command Masthead + Triad Pillar Bar (TIME • SKY • STORY)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TriGlobeLogoBadge(
+                            size = 54.dp,
+                            cornerRadius = 15.dp
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "TriGlobe",
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "Global Intelligence Across Time, Sky, and Story.",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (isOnline) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
+                                    contentDescription = if (isOnline) "Online and synced" else "Offline cache active",
+                                    tint = if (isOnline) MeridianEmeraldAccent else MeridianGoldAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isOnline) {
+                                        if (settings.autoSyncEnabled) {
+                                            "Auto-Sync • Every ${settings.autoSyncIntervalMinutes}m"
+                                        } else {
+                                            "Online • Auto-Sync Paused"
+                                        }
+                                    } else {
+                                        "Offline Cache Mode"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (currentUser == null) {
+                            FilledTonalButton(
+                                onClick = onGoogleSignIn,
+                                enabled = !isSigningIn,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("dashboard_google_sign_in_button")
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Signing in…", style = MaterialTheme.typography.labelMedium)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Login,
+                                        contentDescription = "Sign in with Google",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sign in", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onOpenAccountSettings,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("dashboard_account_chip")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountCircle,
+                                    contentDescription = "Google account synced",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = currentUser.displayName?.substringBefore(" ")?.take(12) ?: "Synced",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dashboard_refresh_button")
+                        ) {
+                            if (filterState.isRefreshing) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Refresh news and weather"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Signature 3-Pillar Triad Bar: TIME • SKY • STORY
+                TriGlobePillarBar(
+                    liveTime = liveTime,
+                    tempDisplay = tempDisplay,
+                    storyCount = articles.size,
+                    regionLabel = activeCountry.code
+                )
+
+                if (!authErrorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = authErrorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Active Region Navigator Card (All 195+ Countries & All States + Auto-Detect)
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ACTIVE REGION & STATE RADAR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = buildString {
+                                    append("${activeCountry.flagEmoji} ${activeCountry.name}")
+                                    if (filterState.selectedStateName.isNotBlank()) {
+                                        append(" • ${filterState.selectedStateName}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AssistChip(
+                                onClick = onAutoDetectLocation,
+                                leadingIcon = {
+                                    if (filterState.isAutoDetecting) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Filled.MyLocation, contentDescription = "Auto-detect", modifier = Modifier.size(15.dp))
+                                    }
+                                },
+                                label = {
+                                    Text(if (filterState.isAutoDetecting) "Detecting…" else "Auto-Detect")
+                                },
+                                modifier = Modifier.testTag("auto_detect_location_chip")
+                            )
+
+                            AssistChip(
+                                onClick = { showDirectoryDialog = true },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Public, contentDescription = "Browse directory", modifier = Modifier.size(15.dp))
+                                },
+                                label = {
+                                    Text("All ${CountryCatalog.countries.size}")
+                                },
+                                modifier = Modifier.testTag("open_country_state_directory_chip")
+                            )
+                        }
+                    }
+
+                    if (!filterState.autoDetectedBanner.isNullOrBlank()) {
+                        Surface(
+                            color = MeridianEmeraldAccent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = filterState.autoDetectedBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MeridianEmeraldAccent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("country_selector_row")
+                    ) {
+                        items(CountryCatalog.countries, key = { it.code }) { country ->
+                            val selected = country.code == filterState.selectedCountryCode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectCountry(country.code) },
+                                label = {
+                                    Text(
+                                        text = "${country.flagEmoji} ${country.name}",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                },
+                                modifier = Modifier.testTag("country_chip_${country.code}")
+                            )
+                        }
+                    }
+
+                    // States / Provinces Strip for the selected country
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("state_selector_row")
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = filterState.selectedStateName.isBlank(),
+                                onClick = { onSelectState("") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.LocationCity, contentDescription = null, modifier = Modifier.size(15.dp))
+                                },
+                                label = { Text("All ${CountryCatalog.byCode(filterState.selectedCountryCode).name} States") },
+                                modifier = Modifier.testTag("state_chip_all")
+                            )
+                        }
+                        items(statesForCountry, key = { "${it.countryCode}_${it.code}" }) { state ->
+                            val selected = state.name.equals(filterState.selectedStateName, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectState(state.name) },
+                                label = { Text("${state.name} (${state.capitalCity})") },
+                                modifier = Modifier.testTag("state_chip_${state.code}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Conditional Urgent Severe Weather or Breaking Alert Banner
+        val urgentAlertText = weather?.severeAlertTitle
+            ?: articles.firstOrNull { it.breaking }?.let { "Breaking: ${it.title}" }
+        val alertKey = "${activeCountry.code}:$urgentAlertText"
+        item {
+            AnimatedVisibility(visible = urgentAlertText != null && filterState.dismissedAlertKey != alertKey) {
+                if (urgentAlertText != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("urgent_alert_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "Urgent alert",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = urgentAlertText,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onDismissAlert(alertKey) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Dismiss alert",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Atmospheric Live Weather & World Clock Hero Card
+        item {
+            WeatherAndClockHeroCard(
+                countryName = activeCountry.name,
+                flagEmoji = activeCountry.flagEmoji,
+                cityName = weather?.cityName ?: activeCountry.capitalCity,
+                zoneId = activeCountry.zoneId,
+                nowMillis = nowMillis,
+                weather = weather,
+                tempUnit = settings.temperatureUnit,
+                pinnedClocks = pinnedClocks,
+                isOnline = isOnline
+            )
+        }
+
+        // 4b. Hands-Free Audio News Radio (Text-to-Speech Briefing & Headline Player)
+        item {
+            AudioBriefingRadioBar(
+                radioController = audioRadio,
+                countryName = activeCountry.name,
+                cityName = weather?.cityName ?: activeCountry.capitalCity,
+                weather = weather,
+                tempUnit = settings.temperatureUnit,
+                briefingState = dailyBriefingState,
+                articles = articles,
+                languageCode = settings.languageCode
+            )
+        }
+
+        // 4c. 7-Day Multi-Day Forecast, AQI, "Feels Like" Comfort, Golden Hour Solar & Travel Packing Readiness
+        item {
+            SkySolarAndSevenDayCard(
+                country = activeCountry,
+                weather = weather,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = nowMillis,
+                onRequestAiPackingAdvisory = onGenerateTravelAdvisory
+            )
+        }
+
+        // 5. Daily AI Executive Briefing Card (Flash-Lite / Search Grounding / Deep Thinking)
+        item {
+            DailyAiBriefingCard(
+                title = copy.dailyBriefingTitle,
+                countryName = activeCountry.name,
+                state = dailyBriefingState,
+                onFastBrief = { onGenerateDailyBriefing(false, false) },
+                onSearchBrief = { onGenerateDailyBriefing(false, true) },
+                onDeepBrief = { onGenerateDailyBriefing(true, false) }
+            )
+        }
+
+        // 5a. Sort, Score & Decide: Calibrated Yes/No Checks, Categorization & 0-100 Rubric Scoring (Saved to SQLite)
+        item {
+            SortScoreDecideRubricCard(
+                countryName = activeCountry.name,
+                countryCode = activeCountry.code,
+                evaluations = decisionEvaluations,
+                isScoring = filterState.isScoringDecisions,
+                onRunScorer = onRunSortScoreAndDecide
+            )
+        }
+
+        // 5b. Custom Keyword Watchlist & Smart Alerts
+        item {
+            val currentKeywords = remember(settings.watchlistKeywordsCsv) {
+                settings.watchlistKeywords()
+            }
+            KeywordWatchlistCard(
+                keywords = currentKeywords,
+                articles = articles,
+                activeSearchQuery = filterState.searchQuery,
+                onSelectKeyword = { kw -> onSearchQueryChange(kw) },
+                onAddKeyword = { newKw ->
+                    if (currentKeywords.none { it.equals(newKw, ignoreCase = true) }) {
+                        onUpdateWatchlistKeywords(currentKeywords + newKw)
+                    }
+                },
+                onRemoveKeyword = { removeKw ->
+                    val next = currentKeywords.filterNot { it.equals(removeKw, ignoreCase = true) }
+                    onUpdateWatchlistKeywords(next)
+                    if (filterState.searchQuery.equals(removeKw, ignoreCase = true)) {
+                        onSearchQueryChange("")
+                    }
+                }
+            )
+        }
+
+        // 6. Search Bar + Category Filter Chips
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = filterState.searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text(copy.searchHint) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search articles"
+                        )
+                    },
+                    trailingIcon = {
+                        if (filterState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("news_search_input")
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("category_filter_row")
+                ) {
+                    items(CountryCatalog.categories) { category ->
+                        FilterChip(
+                            selected = filterState.selectedCategory == category,
+                            onClick = { onSelectCategory(category) },
+                            label = { Text(category) },
+                            modifier = Modifier.testTag("category_chip_$category")
+                        )
+                    }
+                }
+
+                if (!filterState.selectedTag.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Tag filter: #${filterState.selectedTag}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(onClick = { onToggleTag(filterState.selectedTag) }) {
+                            Text("Clear")
+                        }
+                    }
+                }
+
+                if (!filterState.syncStatusMessage.isNullOrBlank()) {
+                    Text(
+                        text = filterState.syncStatusMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        }
+
+        // 7. Categorized World News Cards (Lead Story Hero + Editorial Dispatches)
+        if (articles.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.TravelExplore,
+                            contentDescription = "No matching stories",
+                            modifier = Modifier.size(36.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (filterState.isRefreshing) "Fetching live stories for ${activeCountry.name}…" else "No stories match your current filter.",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Pull or tap Refresh to update your offline cache.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(articles, key = { _, it -> it.id }) { index, article ->
+                EditorialArticleCard(
+                    article = article,
+                    isLeadStory = index == 0,
+                    dataSaverMode = settings.dataSaverMode,
+                    onOpen = { onOpenArticle(article) },
+                    onToggleBookmark = { onToggleBookmark(article) },
+                    onTagClick = onToggleTag
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherAndClockHeroCard(
+    countryName: String,
+    flagEmoji: String,
+    cityName: String,
+    zoneId: String,
+    nowMillis: Long,
+    weather: WeatherCacheEntity?,
+    tempUnit: String,
+    pinnedClocks: List<WorldClockEntity>,
+    isOnline: Boolean
+) {
+    val (liveTime, liveDate, utcOffset) = WorldClockFormatter.formatClock(zoneId, nowMillis)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        MeridianDeepNavy,
+                        Color(0xFF10254D),
+                        Color(0xFF173673)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        MeridianGoldAccent.copy(alpha = 0.45f),
+                        TriGlobeSkyCyan.copy(alpha = 0.45f),
+                        MeridianEmeraldAccent.copy(alpha = 0.35f)
+                    )
+                ),
+                shape = RoundedCornerShape(26.dp)
+            )
+            .testTag("weather_clock_hero_card")
+    ) {
+        // Subtle atmospheric radar backdrop & official TriGlobe watermark inside the hero card
+        Image(
+            painter = painterResource(id = R.drawable.img_world_radar_bg_1796167949021),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .matchParentSize()
+                .alpha(0.18f)
+        )
+        Image(
+            painter = painterResource(id = R.drawable.ic_triglobe_official_logo),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
+                .size(135.dp)
+                .alpha(0.12f)
+        )
+
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "$flagEmoji $cityName, $countryName",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color(0xFFBFDBFE)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = weather?.let { WorldClockFormatter.formatTemperature(it.tempCelsius, tempUnit) } ?: "--°",
+                        style = MaterialTheme.typography.displayLarge,
+                        color = Color.White
+                    )
+                    Text(
+                        text = weather?.conditionLabel ?: "Syncing live telemetry…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    SolarPhaseBadge(timeHhMmSs = liveTime)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Local time",
+                            tint = MeridianGoldAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = liveTime,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = "$liveDate • $utcOffset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF93C5FD)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    weather?.let { w ->
+                        Text(
+                            text = if (isOnline) "Live • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}"
+                            else "Cached • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                    }
+                }
+            }
+
+            // Telemetry metrics row + 24h temperature curve with gradient fill
+            if (weather != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MetricBadge(Icons.Filled.WaterDrop, "${weather.humidityPct}%", "Humidity")
+                        MetricBadge(Icons.Filled.Air, "${weather.windKph.toInt()} km/h", "Wind")
+                        MetricBadge(Icons.Filled.WbSunny, "UV ${weather.uvIndex.toInt()}", "UV Index")
+                    }
+
+                    val temps = weather.hourlyTemperatures()
+                    if (temps.size >= 2) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            val minT = temps.minOrNull() ?: 0.0
+                            val maxT = (temps.maxOrNull() ?: 1.0).coerceAtLeast(minT + 1.0)
+                            Canvas(
+                                modifier = Modifier
+                                    .width(104.dp)
+                                    .height(32.dp)
+                            ) {
+                                val linePath = Path()
+                                val fillPath = Path()
+                                temps.forEachIndexed { i, t ->
+                                    val x = (i.toFloat() / (temps.size - 1)) * size.width
+                                    val norm = ((t - minT) / (maxT - minT)).toFloat()
+                                    val y = size.height - (norm * size.height * 0.78f) - size.height * 0.12f
+                                    if (i == 0) {
+                                        linePath.moveTo(x, y)
+                                        fillPath.moveTo(x, size.height)
+                                        fillPath.lineTo(x, y)
+                                    } else {
+                                        linePath.lineTo(x, y)
+                                        fillPath.lineTo(x, y)
+                                    }
+                                }
+                                fillPath.lineTo(size.width, size.height)
+                                fillPath.close()
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            MeridianGoldAccent.copy(alpha = 0.35f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                                drawPath(
+                                    path = linePath,
+                                    color = MeridianGoldAccent,
+                                    style = Stroke(width = 4.5f, cap = StrokeCap.Round)
+                                )
+                            }
+                            Text(
+                                text = "24h: ${WorldClockFormatter.formatTemperature(minT, tempUnit)} – ${WorldClockFormatter.formatTemperature(maxT, tempUnit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF93C5FD)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact ticking pinned World Clock Strip
+            if (pinnedClocks.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(pinnedClocks, key = { it.zoneId }) { clock ->
+                        val (t, _, off) = WorldClockFormatter.formatClock(clock.zoneId, nowMillis)
+                        Surface(
+                            color = Color.White.copy(alpha = 0.11f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column {
+                                    Text(
+                                        text = clock.cityName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFBFDBFE)
+                                    )
+                                    Text(
+                                        text = t.take(5),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = off,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    value: String,
+    desc: String
+) {
+    Surface(
+        color = Color.White.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = desc,
+                tint = TriGlobeSkyCyan,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyAiBriefingCard(
+    title: String,
+    countryName: String,
+    state: AiTextUiState,
+    onFastBrief: () -> Unit,
+    onSearchBrief: () -> Unit,
+    onDeepBrief: () -> Unit
+) {
+    var activeMode by remember { mutableStateOf("FAST") }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(22.dp)
+            )
+            .testTag("daily_ai_briefing_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = "Gemini daily briefing",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "$title • $countryName",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = activeMode == "FAST" && state !is AiTextUiState.Idle,
+                        onClick = {
+                            activeMode = "FAST"
+                            onFastBrief()
+                        },
+                        label = { Text("Fast Lite") },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("brief_fast_button")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeMode == "SEARCH" && state !is AiTextUiState.Idle,
+                        onClick = {
+                            activeMode = "SEARCH"
+                            onSearchBrief()
+                        },
+                        label = { Text("Google Search") },
+                        leadingIcon = { Icon(Icons.Filled.TravelExplore, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("brief_search_button")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeMode == "DEEP" && state !is AiTextUiState.Idle,
+                        onClick = {
+                            activeMode = "DEEP"
+                            onDeepBrief()
+                        },
+                        label = { Text("Deep Thinking") },
+                        leadingIcon = { Icon(Icons.Filled.Psychology, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("brief_deep_button")
+                    )
+                }
+            }
+
+            when (state) {
+                AiTextUiState.Idle -> {
+                    Text(
+                        text = "Generate an instant executive summary in your selected language using Flash-Lite, live Google Search Grounding, or High-Thinking reasoning.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                AiTextUiState.Loading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Compiling real-time TriGlobe briefing…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                is AiTextUiState.Streaming -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(text = state.text, style = MaterialTheme.typography.bodyMedium)
+                            TriGlobeInlineWatermark(subtitle = "Live AI Executive Briefing")
+                        }
+                    }
+                }
+                is AiTextUiState.Success -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(text = state.text, style = MaterialTheme.typography.bodyMedium)
+                            TriGlobeInlineWatermark(subtitle = "Verified AI Executive Briefing")
+                        }
+                    }
+                }
+                is AiTextUiState.Error -> {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorialArticleCard(
+    article: CachedArticleEntity,
+    isLeadStory: Boolean,
+    dataSaverMode: Boolean,
+    onOpen: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onTagClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val wordCount = remember(article.offlineBody) {
+        article.offlineBody.split("\\s+".toRegex()).size
+    }
+    val readMin = (wordCount / 130).coerceAtLeast(1)
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isLeadStory) 3.dp else 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isLeadStory) {
+                    Modifier.border(
+                        width = 1.2.dp,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(MeridianGoldAccent, TriGlobeSkyCyan, MeridianEmeraldAccent)
+                        ),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(onClick = onOpen)
+            .testTag("article_card_${article.id}")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isLeadStory) 196.dp else 164.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    AsyncImage(
+                        model = article.imageUrl,
+                        contentDescription = article.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Subtle TriGlobe corner watermark on article photo
+                    Surface(
+                        color = Color(0xAA091020),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_triglobe_official_logo),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "TriGlobe • ${article.countryCode}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    if (!article.videoUrl.isNullOrBlank()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayCircle,
+                                    contentDescription = "Video coverage",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("VIDEO", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            } else if (isLeadStory) {
+                // Lead Story atmospheric editorial banner when no external photo is attached
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(110.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(MeridianDeepNavy, Color(0xFF163268), Color(0xFF0E3A53))
+                            )
+                        )
+                        .padding(14.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_triglobe_official_logo),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(86.dp)
+                            .alpha(0.24f)
+                    )
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomStart),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "TRIGLOBE LEAD DISPATCH • ${article.countryCode}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MeridianGoldAccent
+                        )
+                        Text(
+                            text = "${article.category} Desk • ${article.sourceName}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isLeadStory) {
+                        Surface(
+                            color = MeridianGoldAccent.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "LEAD STORY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeridianGoldAccent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (article.breaking) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "BREAKING",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = article.category.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "• ${WorldClockFormatter.relativeTime(article.publishedAtMillis)} • ${readMin}m read",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row {
+                    IconButton(
+                        onClick = onToggleBookmark,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("bookmark_button_${article.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (article.bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = if (article.bookmarked) "Bookmarked" else "Bookmark article",
+                            tint = if (article.bookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { shareArticleExternally(context, article) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("share_button_${article.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Share article",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = article.title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = article.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = article.sourceName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                val tags = article.tagList().take(2)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tags.forEach { tag ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { onTagClick(tag) }
+                        ) {
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

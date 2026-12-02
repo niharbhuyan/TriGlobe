@@ -1,0 +1,268 @@
+package com.example.data.remote
+
+import android.util.Log
+import android.util.Xml
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+private const val NEWS_TAG = "WorldNewsRemote"
+
+class WorldNewsRemoteSource(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+) {
+
+    suspend fun fetchCountryNews(
+        country: CountryInfo,
+        category: String = "All",
+        dataSaverMode: Boolean = false,
+        stateName: String = ""
+    ): Result<List<CachedArticleEntity>> = withContext(Dispatchers.IO) {
+        try {
+            val url = buildFeedUrl(country, category, stateName)
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "MeridianPulseAndroid/1.0")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("News feed HTTP ${response.code}")
+                    )
+                }
+                val xml = response.body?.string().orEmpty()
+                if (xml.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Empty news RSS feed"))
+                }
+                val limit = if (dataSaverMode) 10 else 20
+                val parsed = parseRssXml(xml, country.code, category, limit)
+                if (parsed.isEmpty()) {
+                    return@withContext Result.failure(IllegalStateException("No news entries parsed"))
+                }
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Log.w(NEWS_TAG, "Live news fetch failed for ${country.code}: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    private fun buildFeedUrl(country: CountryInfo, category: String, stateName: String): String {
+        val gl = country.code.uppercase(Locale.US)
+        val hl = "en-$gl"
+        val ceid = "$gl:en"
+        if (stateName.isNotBlank()) {
+            val catTerm = if (category != "All") "+$category" else ""
+            val encodedQuery = java.net.URLEncoder.encode("${stateName.trim()} ${country.name}", "UTF-8")
+            return "https://news.google.com/rss/search?q=$encodedQuery$catTerm&hl=$hl&gl=$gl&ceid=$ceid"
+        }
+        return when (category) {
+            "World" -> "https://news.google.com/rss/headlines/section/topic/WORLD?hl=$hl&gl=$gl&ceid=$ceid"
+            "Technology" -> "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=$hl&gl=$gl&ceid=$ceid"
+            "Business" -> "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=$hl&gl=$gl&ceid=$ceid"
+            "Science" -> "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=$hl&gl=$gl&ceid=$ceid"
+            "Health" -> "https://news.google.com/rss/headlines/section/topic/HEALTH?hl=$hl&gl=$gl&ceid=$ceid"
+            "Sports" -> "https://news.google.com/rss/headlines/section/topic/SPORTS?hl=$hl&gl=$gl&ceid=$ceid"
+            "Weather" -> "https://news.google.com/rss/search?q=weather+storm+climate+${country.name}&hl=$hl&gl=$gl&ceid=$ceid"
+            else -> "https://news.google.com/rss?hl=$hl&gl=$gl&ceid=$ceid"
+        }
+    }
+
+    private fun parseRssXml(
+        xml: String,
+        countryCode: String,
+        requestedCategory: String,
+        maxItems: Int
+    ): List<CachedArticleEntity> {
+        val results = mutableListOf<CachedArticleEntity>()
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(StringReader(xml))
+
+        var insideItem = false
+        var title = ""
+        var link = ""
+        var description = ""
+        var source = ""
+        var pubDate = ""
+        var mediaImageUrl: String? = null
+        var mediaVideoUrl: String? = null
+
+        val dateFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+        val now = System.currentTimeMillis()
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT && results.size < maxItems) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name.lowercase(Locale.US)
+                    if (tag == "item") {
+                        insideItem = true
+                        title = ""
+                        link = ""
+                        description = ""
+                        source = ""
+                        pubDate = ""
+                        mediaImageUrl = null
+                        mediaVideoUrl = null
+                    } else if (insideItem) {
+                        when (tag) {
+                            "title" -> title = safeNextText(parser)
+                            "link" -> link = safeNextText(parser)
+                            "description" -> description = safeNextText(parser)
+                            "source" -> source = safeNextText(parser)
+                            "pubdate" -> pubDate = safeNextText(parser)
+                            "media:content", "enclosure", "media:thumbnail" -> {
+                                val mediaUrl = parser.getAttributeValue(null, "url")
+                                val mime = parser.getAttributeValue(null, "type").orEmpty()
+                                if (!mediaUrl.isNullOrBlank()) {
+                                    if (mime.startsWith("video") || mediaUrl.endsWith(".mp4")) {
+                                        mediaVideoUrl = mediaUrl
+                                    } else if (mediaImageUrl == null) {
+                                        mediaImageUrl = mediaUrl
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                XmlPullParser.END_TAG -> {
+                    if (parser.name.equals("item", ignoreCase = true) && insideItem) {
+                        insideItem = false
+                        val cleanedTitle = stripHtml(title).trim()
+                        if (cleanedTitle.isNotBlank()) {
+                            val parts = cleanedTitle.split(" - ")
+                            val headline = if (parts.size > 1) parts.dropLast(1).joinToString(" - ") else cleanedTitle
+                            val publisher = source.ifBlank {
+                                if (parts.size > 1) parts.last() else "Global Desk"
+                            }
+                            val cleanDesc = stripHtml(description).trim().ifBlank {
+                                "$headline — Reported by $publisher. Open full offline snapshot or tap AI Briefing for deeper context."
+                            }
+                            val extractedImg = mediaImageUrl ?: extractImgSrc(description)
+                            val inferredCategory = inferCategory(headline, requestedCategory)
+                            val publishedMs = try {
+                                dateFormat.parse(pubDate)?.time ?: now
+                            } catch (_: Exception) {
+                                now
+                            }
+                            val isBreaking = results.isEmpty() ||
+                                headline.contains("breaking", ignoreCase = true) ||
+                                headline.contains("urgent", ignoreCase = true) ||
+                                headline.contains("alert", ignoreCase = true) ||
+                                headline.contains("storm", ignoreCase = true)
+
+                            val tags = buildTags(headline, inferredCategory, countryCode)
+                            val stableId = stableArticleId(countryCode, headline)
+                            val offlineReaderBody = buildString {
+                                appendLine(headline)
+                                appendLine()
+                                appendLine("Source: $publisher • Region: $countryCode • Desk: $inferredCategory")
+                                appendLine()
+                                appendLine(cleanDesc)
+                                appendLine()
+                                append("Saved in TriGlobe offline cache for uninterrupted low-bandwidth reading. Use the AI Summary or Multilingual Translation tools below for instant briefing analysis.")
+                            }
+
+                            results.add(
+                                CachedArticleEntity(
+                                    id = stableId,
+                                    countryCode = countryCode,
+                                    title = headline.take(280),
+                                    summary = cleanDesc.take(420),
+                                    offlineBody = offlineReaderBody,
+                                    category = inferredCategory,
+                                    tagsCsv = tags.joinToString(","),
+                                    imageUrl = extractedImg,
+                                    videoUrl = mediaVideoUrl,
+                                    sourceName = publisher.take(100),
+                                    sourceUrl = link.takeIf { it.isNotBlank() },
+                                    publishedAtMillis = publishedMs,
+                                    fetchedAtMillis = now,
+                                    bookmarked = false,
+                                    breaking = isBreaking
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            eventType = parser.next()
+        }
+        return results
+    }
+
+    private fun safeNextText(parser: XmlPullParser): String {
+        return try {
+            parser.nextText() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun stripHtml(raw: String): String {
+        return raw
+            .replace(Regex("<[^>]*>"), " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace(Regex("\\s+"), " ")
+    }
+
+    private fun extractImgSrc(html: String): String? {
+        val match = Regex("""src=["'](https?://[^"']+)["']""").find(html)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    private fun inferCategory(headline: String, requested: String): String {
+        if (requested != "All") return requested
+        val h = headline.lowercase(Locale.US)
+        return when {
+            h.contains("storm") || h.contains("weather") || h.contains("climate") || h.contains("hurricane") || h.contains("rain") -> "Weather"
+            h.contains("ai") || h.contains("tech") || h.contains("chip") || h.contains("cyber") || h.contains("app") -> "Technology"
+            h.contains("market") || h.contains("bank") || h.contains("stock") || h.contains("economy") || h.contains("trade") -> "Business"
+            h.contains("space") || h.contains("nasa") || h.contains("science") || h.contains("research") -> "Science"
+            h.contains("health") || h.contains("medical") || h.contains("vaccine") || h.contains("hospital") -> "Health"
+            h.contains("cup") || h.contains("league") || h.contains("olympic") || h.contains("match") || h.contains("sport") -> "Sports"
+            else -> "World"
+        }
+    }
+
+    private fun buildTags(headline: String, category: String, countryCode: String): List<String> {
+        val stopWords = setOf("the", "and", "for", "with", "from", "that", "this", "into", "over", "after", "says", "will", "have", "about")
+        val keywords = headline
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .split(" ")
+            .filter { it.length >= 4 && it !in stopWords }
+            .distinct()
+            .take(4)
+        return (listOf(category.lowercase(Locale.US), countryCode.lowercase(Locale.US)) + keywords)
+            .distinct()
+            .take(6)
+    }
+
+    private fun stableArticleId(countryCode: String, headline: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$countryCode|$headline".toByteArray(Charsets.UTF_8))
+        val hex = digest.take(12).joinToString("") { "%02x".format(it) }
+        return "art_${countryCode.lowercase(Locale.US)}_$hex"
+    }
+}

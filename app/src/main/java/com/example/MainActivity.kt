@@ -1,0 +1,569 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.credentials.CredentialManager
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.data.ai.GeminiIntelligenceRepository
+import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.MeridianDatabase
+import com.example.data.local.PreferencesRepository
+import com.example.data.remote.CoilCacheProvider
+import com.example.firebase.attemptAutoSignIn
+import com.example.firebase.authStateFlow
+import com.example.firebase.configureAppCheck
+import com.example.firebase.onGoogleSignInClicked
+import com.example.firebase.signOutUser
+import com.example.sync.AlertNotificationManager
+import com.example.sync.AutoSyncWorker
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.TriGlobeLogoBadge
+import com.example.ui.components.TriGlobeScreenWatermark
+import com.example.ui.screens.AiStudioScreen
+import com.example.ui.screens.ControlPanelScreen
+import com.example.ui.screens.ExploreClocksScreen
+import com.example.ui.screens.PulseDashboardScreen
+import com.example.ui.screens.SavedOfflineScreen
+import com.example.ui.theme.MeridianPulseTheme
+import com.example.ui.viewmodel.AiStudioViewModel
+import com.example.ui.viewmodel.ControlViewModel
+import com.example.ui.viewmodel.DashboardViewModel
+import com.example.util.LocalizedStrings
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+
+private const val ROUTE_PULSE = "pulse"
+private const val ROUTE_EXPLORE = "explore"
+private const val ROUTE_SAVED = "saved"
+private const val ROUTE_AI_LAB = "ai_lab"
+private const val ROUTE_CONTROL = "control"
+
+private data class NavDestinationItem(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+class MainActivity : FragmentActivity() {
+
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Mandatory Firebase App Check configuration with launch intent BEFORE UI or Firebase calls
+        configureAppCheck(this, intent)
+
+        // STEP 2: Initialize offline-first image cache, notification channels & WorkManager periodic sync
+        CoilCacheProvider.initialize(this)
+        AlertNotificationManager.ensureChannels(this)
+        AutoSyncWorker.schedule(
+            context = this,
+            intervalMinutes = 30,
+            enabled = true,
+            replaceExisting = false
+        )
+
+        enableEdgeToEdge()
+
+        setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
+            MeridianAppRoot(widthSizeClass = windowSizeClass.widthSizeClass)
+        }
+    }
+}
+
+@Composable
+private fun MeridianAppRoot(widthSizeClass: WindowWidthSizeClass) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val prefsRepo = remember(context) { PreferencesRepository(context.applicationContext) }
+    val localSettings by prefsRepo.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.data.local.UserSettingsState()
+    )
+
+    val auth = Firebase.auth
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    // Silently restore existing Google session on startup without blocking offline/live access
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {},
+            onUnauthenticated = {},
+            scope = scope
+        )
+    }
+
+    MeridianPulseTheme(themeMode = localSettings.themeMode) {
+        val activeUid = currentUser?.uid.orEmpty()
+        key(activeUid) {
+            MeridianMainShell(
+                currentUser = currentUser,
+                currentUserId = activeUid,
+                prefsRepo = prefsRepo,
+                credentialManager = credentialManager,
+                widthSizeClass = widthSizeClass
+            )
+        }
+    }
+}
+
+@Composable
+private fun MeridianMainShell(
+    currentUser: FirebaseUser?,
+    currentUserId: String,
+    prefsRepo: PreferencesRepository,
+    credentialManager: CredentialManager,
+    widthSizeClass: WindowWidthSizeClass
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val dao = remember(context) { MeridianDatabase.getInstance(context.applicationContext).meridianDao() }
+    val cloudSync = remember(context) { CloudSyncRepository(context.applicationContext) }
+    val geminiRepo = remember { GeminiIntelligenceRepository() }
+
+    val dashboardVm: DashboardViewModel = viewModel(
+        key = "dash_${currentUserId.ifBlank { "guest" }}",
+        factory = DashboardViewModel.provideFactory(
+            appContext = context.applicationContext,
+            dao = dao,
+            cloudSync = cloudSync,
+            geminiRepo = geminiRepo,
+            currentUserId = currentUserId
+        )
+    )
+    val aiStudioVm: AiStudioViewModel = viewModel(
+        key = "ai_${currentUserId.ifBlank { "guest" }}",
+        factory = AiStudioViewModel.provideFactory(geminiRepo, cloudSync)
+    )
+    val controlVm: ControlViewModel = viewModel(
+        key = "ctrl_${currentUserId.ifBlank { "guest" }}",
+        factory = ControlViewModel.provideFactory(
+            appContext = context.applicationContext,
+            prefsRepo = prefsRepo,
+            cloudSync = cloudSync,
+            currentUserId = currentUserId
+        )
+    )
+
+    val triggerGoogleSignIn: () -> Unit = {
+        if (!isSigningIn) {
+            authErrorMessage = null
+            isSigningIn = true
+            onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    isSigningIn = false
+                    authErrorMessage = null
+                },
+                onAuthError = { msg ->
+                    isSigningIn = false
+                    authErrorMessage = msg
+                    controlVm.showStatus(msg)
+                },
+                scope = scope,
+                onAuthCancelled = {
+                    isSigningIn = false
+                }
+            )
+        }
+    }
+
+    val settings by controlVm.settings.collectAsStateWithLifecycle()
+    val backgroundSyncState by controlVm.backgroundSyncStateLabel.collectAsStateWithLifecycle()
+
+    val runAutoDetection: () -> Unit = {
+        dashboardVm.autoDetectCountryAndState(settings) { detectedCountry, detectedState ->
+            controlVm.updateSetting {
+                it.copy(
+                    preferredCountry = detectedCountry,
+                    preferredState = detectedState
+                )
+            }
+        }
+    }
+
+    val locationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        runAutoDetection()
+    }
+
+    val triggerAutoDetectLocation: () -> Unit = {
+        if (com.example.util.LocationAutoDetector.hasLocationPermission(context)) {
+            runAutoDetection()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (settings.autoDetectLocation) {
+            runAutoDetection()
+        }
+    }
+    val isAdmin by controlVm.isAdmin.collectAsStateWithLifecycle()
+    val adminMonitoredUsers by controlVm.adminMonitoredUsers.collectAsStateWithLifecycle()
+    val biometricUnlocked by controlVm.biometricUnlocked.collectAsStateWithLifecycle()
+    val statusBanner by controlVm.statusBanner.collectAsStateWithLifecycle()
+    val analyticsSummary by controlVm.analyticsSummary.collectAsStateWithLifecycle()
+
+    val filterState by dashboardVm.filterState.collectAsStateWithLifecycle()
+    val isOnline by dashboardVm.isOnline.collectAsStateWithLifecycle()
+    val nowMillis by dashboardVm.currentTimeMillis.collectAsStateWithLifecycle()
+    val weather by dashboardVm.currentWeather.collectAsStateWithLifecycle()
+    val allWeather by dashboardVm.allCachedWeather.collectAsStateWithLifecycle()
+    val pinnedClocks by dashboardVm.pinnedClocks.collectAsStateWithLifecycle()
+    val articles by dashboardVm.filteredArticles.collectAsStateWithLifecycle()
+    val bookmarks by dashboardVm.bookmarkedArticles.collectAsStateWithLifecycle()
+    val decisionEvaluations by dashboardVm.decisionEvaluations.collectAsStateWithLifecycle()
+    val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
+    val dailyBriefingState by dashboardVm.dailyBriefingState.collectAsStateWithLifecycle()
+    val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
+    val mapsInsightState by dashboardVm.mapsInsightState.collectAsStateWithLifecycle()
+
+    val chatMessages by aiStudioVm.chatMessages.collectAsStateWithLifecycle()
+    val chatMode by aiStudioVm.chatMode.collectAsStateWithLifecycle()
+    val chatBusy by aiStudioVm.chatBusy.collectAsStateWithLifecycle()
+    val chatError by aiStudioVm.chatError.collectAsStateWithLifecycle()
+    val audioState by aiStudioVm.audioTranscriptionState.collectAsStateWithLifecycle()
+    val videoState by aiStudioVm.videoAnalysisState.collectAsStateWithLifecycle()
+    val selectedAspectRatio by aiStudioVm.selectedAspectRatio.collectAsStateWithLifecycle()
+    val imageGenState by aiStudioVm.imageGenState.collectAsStateWithLifecycle()
+
+    val copy = remember(settings.languageCode) { LocalizedStrings.copyFor(settings.languageCode) }
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_PULSE
+
+    val destinations = remember(copy) {
+        listOf(
+            NavDestinationItem(ROUTE_PULSE, copy.navPulse, Icons.Filled.Public, Icons.Outlined.Public),
+            NavDestinationItem(ROUTE_EXPLORE, copy.navExplore, Icons.Filled.Schedule, Icons.Outlined.Schedule),
+            NavDestinationItem(ROUTE_SAVED, copy.navSaved, Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks),
+            NavDestinationItem(ROUTE_AI_LAB, copy.navAiLab, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+            NavDestinationItem(ROUTE_CONTROL, copy.navControl, Icons.Filled.Tune, Icons.Outlined.Tune)
+        )
+    }
+
+    val navigateTo: (String) -> Unit = { route ->
+        if (route != currentRoute) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val useNavigationRail = widthSizeClass != WindowWidthSizeClass.Compact
+    val isExpandedScreen = widthSizeClass == WindowWidthSizeClass.Expanded
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        bottomBar = {
+            if (!useNavigationRail) {
+                NavigationBar(modifier = Modifier.testTag("bottom_navigation_bar")) {
+                    destinations.forEach { item ->
+                        val selected = currentRoute == item.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateTo(item.route) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label
+                                )
+                            },
+                            label = { Text(item.label, maxLines = 1) },
+                            modifier = Modifier.testTag("nav_item_${item.route}")
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (useNavigationRail) {
+                NavigationRail(
+                    header = {
+                        TriGlobeLogoBadge(
+                            size = 42.dp,
+                            cornerRadius = 12.dp,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("side_navigation_rail")
+                ) {
+                    destinations.forEach { item ->
+                        val selected = currentRoute == item.route
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateTo(item.route) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label
+                                )
+                            },
+                            label = { Text(item.label) },
+                            modifier = Modifier.testTag("rail_item_${item.route}")
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                TriGlobeScreenWatermark()
+                NavHost(
+                    navController = navController,
+                    startDestination = ROUTE_PULSE
+                ) {
+                    composable(ROUTE_PULSE) {
+                        PulseDashboardScreen(
+                            filterState = filterState,
+                            settings = settings,
+                            copy = copy,
+                            isOnline = isOnline,
+                            nowMillis = nowMillis,
+                            weather = weather,
+                            pinnedClocks = pinnedClocks,
+                            articles = articles,
+                            decisionEvaluations = decisionEvaluations,
+                            dailyBriefingState = dailyBriefingState,
+                            articleAiState = articleAiState,
+                            isExpandedScreen = isExpandedScreen,
+                            currentUser = currentUser,
+                            isSigningIn = isSigningIn,
+                            authErrorMessage = authErrorMessage,
+                            onGoogleSignIn = triggerGoogleSignIn,
+                            onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) },
+                            onSelectCountry = { code ->
+                                dashboardVm.selectCountry(code, settings)
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                            },
+                            onSelectState = { stateName ->
+                                dashboardVm.selectState(stateName, settings)
+                                controlVm.updateSetting { it.copy(preferredState = stateName) }
+                            },
+                            onSelectCountryAndState = { code, stateName ->
+                                dashboardVm.selectCountry(code, settings, initialStateName = stateName)
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = stateName) }
+                            },
+                            onAutoDetectLocation = triggerAutoDetectLocation,
+                            onSelectCategory = { cat -> dashboardVm.selectCategory(cat, settings) },
+                            onSearchQueryChange = dashboardVm::updateSearchQuery,
+                            onToggleTag = dashboardVm::toggleTagFilter,
+                            onRefresh = { dashboardVm.refreshCurrentCountry(settings) },
+                            onDismissAlert = dashboardVm::dismissAlert,
+                            onToggleBookmark = dashboardVm::toggleBookmark,
+                            onArticleOpened = dashboardVm::logArticleRead,
+                            onClearArticleAi = dashboardVm::clearArticleAiState,
+                            onGenerateDailyBriefing = { deep, search ->
+                                dashboardVm.generateDailyBriefing(settings.languageCode, deep, search)
+                            },
+                            onGenerateTravelAdvisory = {
+                                dashboardVm.generateTravelPackingAdvisory(settings.languageCode)
+                            },
+                            onRunSortScoreAndDecide = {
+                                dashboardVm.runSortScoreAndDecide(settings.languageCode)
+                            },
+                            onArticleSummarize = { art ->
+                                dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = false)
+                            },
+                            onArticleTranslate = { art ->
+                                dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = true)
+                            },
+                            onArticlePerspectiveMatrix = { art ->
+                                dashboardVm.analyzeArticlePerspectiveMatrix(art, settings.languageCode)
+                            },
+                            onUpdateWatchlistKeywords = { updatedKeywords ->
+                                controlVm.updateSetting {
+                                    it.copy(watchlistKeywordsCsv = updatedKeywords.joinToString(","))
+                                }
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_EXPLORE) {
+                        ExploreClocksScreen(
+                            selectedCountryCode = filterState.selectedCountryCode,
+                            selectedStateName = filterState.selectedStateName,
+                            copy = copy,
+                            nowMillis = nowMillis,
+                            tempUnit = settings.temperatureUnit,
+                            pinnedClocks = pinnedClocks,
+                            allWeather = allWeather,
+                            mapsInsightState = mapsInsightState,
+                            onSelectCountry = { code ->
+                                dashboardVm.selectCountry(code, settings)
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                            },
+                            onSelectState = { stateName ->
+                                dashboardVm.selectState(stateName, settings)
+                                controlVm.updateSetting { it.copy(preferredState = stateName) }
+                            },
+                            onAutoDetectLocation = triggerAutoDetectLocation,
+                            onTogglePin = dashboardVm::togglePinClock,
+                            onRefreshAllWeather = dashboardVm::refreshWeatherForAllPinned,
+                            onFetchMapsInsight = { country ->
+                                dashboardVm.fetchRegionalMapsInsight(country, settings.languageCode)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_SAVED) {
+                        SavedOfflineScreen(
+                            bookmarks = bookmarks,
+                            copy = copy,
+                            dataSaverMode = settings.dataSaverMode,
+                            articleAiState = articleAiState,
+                            isSignedIn = currentUser != null,
+                            isSigningIn = isSigningIn,
+                            onGoogleSignIn = triggerGoogleSignIn,
+                            onToggleBookmark = dashboardVm::toggleBookmark,
+                            onArticleOpened = dashboardVm::logArticleRead,
+                            onClearArticleAi = dashboardVm::clearArticleAiState,
+                            onSummarize = { art ->
+                                dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = false)
+                            },
+                            onTranslate = { art ->
+                                dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = true)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_AI_LAB) {
+                        AiStudioScreen(
+                            countryCode = filterState.selectedCountryCode,
+                            languageCode = settings.languageCode,
+                            chatMessages = chatMessages,
+                            chatMode = chatMode,
+                            chatBusy = chatBusy,
+                            chatError = chatError,
+                            audioState = audioState,
+                            videoState = videoState,
+                            selectedAspectRatio = selectedAspectRatio,
+                            imageGenState = imageGenState,
+                            onSelectChatMode = aiStudioVm::selectChatMode,
+                            onSendMessage = { msg ->
+                                aiStudioVm.sendChatMessage(msg, filterState.selectedCountryCode, settings.languageCode)
+                            },
+                            onResetChat = aiStudioVm::clearChatHistory,
+                            onTranscribeAudio = { bytes ->
+                                aiStudioVm.transcribeAudio(bytes, filterState.selectedCountryCode, settings.languageCode)
+                            },
+                            onAnalyzeVideo = { uri, question ->
+                                aiStudioVm.analyzeSelectedVideo(context, uri, question, filterState.selectedCountryCode)
+                            },
+                            onSelectAspectRatio = aiStudioVm::selectAspectRatio,
+                            onGenerateImage = { prompt ->
+                                aiStudioVm.generateEditorialVisual(prompt, filterState.selectedCountryCode)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_CONTROL) {
+                        ControlPanelScreen(
+                            settings = settings,
+                            copy = copy,
+                            currentUser = currentUser,
+                            isSigningIn = isSigningIn,
+                            authErrorMessage = authErrorMessage,
+                            backgroundSyncState = backgroundSyncState,
+                            isAdmin = isAdmin,
+                            adminMonitoredUsers = adminMonitoredUsers,
+                            biometricUnlocked = biometricUnlocked,
+                            statusBanner = statusBanner,
+                            analyticsSummary = analyticsSummary,
+                            bookmarks = bookmarks,
+                            sqlDatabaseStats = sqlDatabaseStats,
+                            onRunRubricScorer = {
+                                dashboardVm.runSortScoreAndDecide(settings.languageCode)
+                                controlVm.showStatus("Running Sort, Score & Decide rubric engine into SQLite…")
+                            },
+                            onGoogleSignIn = triggerGoogleSignIn,
+                            onBiometricUnlocked = controlVm::markBiometricUnlocked,
+                            onUpdateSetting = controlVm::updateSetting,
+                            onSyncNow = controlVm::triggerBackgroundSyncNow,
+                            onTestNotification = controlVm::sendTestSevereWeatherNotification,
+                            onExportCsv = { controlVm.exportCsv(context, bookmarks) },
+                            onExportPdf = { controlVm.exportPdf(context, bookmarks) },
+                            onSignOut = {
+                                controlVm.markBiometricUnlocked(false)
+                                signOutUser(credentialManager, scope)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

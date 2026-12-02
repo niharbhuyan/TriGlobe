@@ -1,0 +1,6 @@
+{
+  "name": "TriGlobe",
+  "description": "Global Intelligence Across Time, Sky, and Story. Offline-first world news, real-time weather, world clocks, and Gemini multimodal intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

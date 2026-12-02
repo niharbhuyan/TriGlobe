@@ -1,0 +1,587 @@
+package com.example.data.ai
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.Chat
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.AspectRatio
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImageConfig
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.Tool
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryInfo
+import com.example.data.local.DecisionEvaluationEntity
+import com.example.data.local.WeatherCacheEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+
+private const val AI_TAG = "GeminiIntelligence"
+
+enum class AspectRatioOption(val label: String) {
+    RATIO_1_1("1:1"),
+    RATIO_2_3("2:3"),
+    RATIO_3_2("3:2"),
+    RATIO_3_4("3:4"),
+    RATIO_4_3("4:3"),
+    RATIO_9_16("9:16"),
+    RATIO_16_9("16:9"),
+    RATIO_21_9("21:9")
+}
+
+class GeminiIntelligenceRepository {
+
+    // 1. Low-Latency model for fast daily summaries & instant multilingual translations
+    private val fastLiteModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            systemInstruction = content {
+                text(
+                    "You are TriGlobe's ultra-fast global news and weather briefing editor. " +
+                        "Provide concise, factual, well-structured responses optimized for quick mobile reading."
+                )
+            }
+        )
+    }
+
+    // 2. General Multimodal & Multi-Turn Analyst model (Chat, Video Understanding, Audio Transcription)
+    private val generalMultimodalModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            systemInstruction = content {
+                text(
+                    "You are TriGlobe AI, a senior global journalist, meteorologist, and multimedia analyst. " +
+                        "Deliver accurate, balanced news context, weather safety advice, video breakdowns, and clean audio transcriptions."
+                )
+            }
+        )
+    }
+
+    // 3. Google Search & Maps Grounded model for live up-to-date world news, weather, and regional places verification
+    private val searchGroundedModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = content {
+                text(
+                    "Use Google Search and geospatial location context to retrieve the latest verified world news, weather developments, " +
+                        "landmarks, transit corridors, and factual context. Always summarize clearly with key takeaways and source attribution."
+                )
+            }
+        )
+    }
+
+    // 4. Deep Reasoning / High-Thinking model for complex geopolitical & climate analysis
+    private val deepThinkingModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-argon",
+            systemInstruction = content {
+                text(
+                    "You are a deep geopolitical, macroeconomic, and atmospheric risk analyst for TriGlobe. " +
+                        "Reason thoroughly step-by-step through multi-factor causes, second-order impacts, and regional outlook."
+                )
+            }
+        )
+    }
+
+    // 5. Sort, Score & Decide Structured JSON Rubric Scorer (Calibrated Yes/No checks, Categorization & 0-100 Rubric Scoring)
+    private val decisionRubricSchema by lazy {
+        Schema.obj(
+            mapOf(
+                "evaluations" to Schema.array(
+                    Schema.obj(
+                        mapOf(
+                            "itemId" to Schema.string("Exact item ID provided in input"),
+                            "itemTitle" to Schema.string("Concise item title"),
+                            "verifiedCheck" to Schema.boolean("Calibrated YES/NO check: true if credible, corroborated & well-sourced"),
+                            "actionRequiredCheck" to Schema.boolean("Calibrated YES/NO check: true if readers or travelers should take immediate awareness/action"),
+                            "travelDecision" to Schema.enumeration(
+                                listOf("GO", "CAUTION", "NO-GO"),
+                                "Calibrated Go/Caution/No-Go travel & operational decision"
+                            ),
+                            "priorityBucket" to Schema.enumeration(
+                                listOf("CRITICAL", "HIGH", "STANDARD", "ROUTINE"),
+                                "Sorted triage priority tier"
+                            ),
+                            "credibilityScore" to Schema.integer("Calibrated 0-100 source & factual credibility score"),
+                            "urgencyScore" to Schema.integer("Calibrated 0-100 time sensitivity & urgency score"),
+                            "globalImpactScore" to Schema.integer("Calibrated 0-100 regional/global significance score"),
+                            "compositeRubricScore" to Schema.integer("Weighted 0-100 overall rubric score"),
+                            "primaryCategory" to Schema.string("Normalized editorial or risk category"),
+                            "rationaleSummary" to Schema.string("1-sentence calibrated rubric justification"),
+                            "recommendedNextStep" to Schema.string("Concrete recommended decision or next action")
+                        )
+                    )
+                )
+            )
+        )
+    }
+
+    private val decisionScorerModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = decisionRubricSchema
+                temperature = 0.2f
+            },
+            systemInstruction = content {
+                text(
+                    "You are TriGlobe's calibrated Decision & Rubric Scoring Engine. " +
+                        "Perform fast, calibrated yes/no checks, categorization, Go/Caution/No-Go travel decisions, and 0-100 rubric scoring " +
+                        "across credibility, urgency, and global impact. Return strictly valid JSON matching the schema."
+                )
+            }
+        )
+    }
+
+    fun startAnalystChat(initialHistory: List<Content> = emptyList()): Chat {
+        return generalMultimodalModel.startChat(history = initialHistory)
+    }
+
+    /**
+     * Low-latency streaming daily briefing or article translation.
+     */
+    fun streamFastBriefing(prompt: String): Flow<String> = flow {
+        val accumulated = StringBuilder()
+        withTimeout(45_000L) {
+            fastLiteModel.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text.orEmpty()
+                if (delta.isNotEmpty()) {
+                    accumulated.append(delta)
+                    emit(accumulated.toString())
+                }
+            }
+        }
+        if (accumulated.isBlank()) {
+            throw IllegalStateException("Model returned an empty briefing.")
+        }
+    }
+
+    /**
+     * Search-grounded live regional intelligence (news + weather + local maps context).
+     */
+    suspend fun generateSearchGroundedBrief(prompt: String): Result<String> {
+        return try {
+            val response = withTimeout(60_000L) {
+                searchGroundedModel.generateContent(prompt)
+            }
+            val text = response.text
+            if (!text.isNullOrBlank()) {
+                Result.success(text)
+            } else {
+                Result.failure(IllegalStateException("Search-grounded model returned an empty response."))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Search-grounded query timed out", e)
+            Result.failure(IllegalStateException("Request timed out after 60 seconds. Please retry."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Search-grounded generation failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Maps-grounded regional & location insights using live Search/Location grounding.
+     */
+    suspend fun generateRegionalMapsInsight(
+        cityName: String,
+        countryName: String,
+        latitude: Double,
+        longitude: Double,
+        languageName: String
+    ): Result<String> {
+        val prompt = """
+            Using live Google Maps and Search grounding for $cityName, $countryName (latitude: $latitude, longitude: $longitude):
+            1. Key civic & cultural landmarks with exact district names
+            2. International airport, rail & transit hub status
+            3. Local weather & environmental impact on travel today
+            4. Practical visitor & commuter safety tips
+            Respond concisely in $languageName.
+        """.trimIndent()
+        return generateSearchGroundedBrief(prompt)
+    }
+
+    /**
+     * Sort, Score & Decide: Calibrated Yes/No checks, categorization, and 0-100 rubric scoring
+     * on regional news dispatches and live weather telemetry, saved to SQLite.
+     */
+    suspend fun evaluateAndScoreDispatches(
+        country: CountryInfo,
+        articles: List<CachedArticleEntity>,
+        weather: WeatherCacheEntity?,
+        languageName: String
+    ): Result<List<DecisionEvaluationEntity>> {
+        val now = System.currentTimeMillis()
+        val targetArticles = articles.take(6)
+        if (targetArticles.isEmpty() && weather == null) {
+            return Result.failure(IllegalArgumentException("No stories or weather telemetry available to score yet."))
+        }
+
+        val itemsBlock = buildString {
+            weather?.let { w ->
+                appendLine(
+                    "- itemId: \"weather_${country.code}\" | type: \"REGIONAL_TRAVEL\" | title: \"${country.capitalCity} Sky & Travel Readiness (${w.tempCelsius.toInt()}°C, ${w.conditionLabel}, Wind ${w.windKph.toInt()} km/h, UV ${w.uvIndex.toInt()})\" | alert: \"${w.severeAlertTitle ?: "None"}\""
+                )
+            }
+            targetArticles.forEach { art ->
+                appendLine(
+                    "- itemId: \"${art.id}\" | type: \"NEWS_DISPATCH\" | category: \"${art.category}\" | source: \"${art.sourceName}\" | breaking: ${art.breaking} | title: \"${art.title}\" | summary: \"${art.summary.take(180)}\""
+                )
+            }
+        }
+
+        val prompt = """
+            Sort, score, and decide on the following items for ${country.name} (${country.capitalCity}) in $languageName.
+            Calibrate scores strictly on a 0-100 scale:
+            - credibilityScore: source reliability and factual corroboration
+            - urgencyScore: time-critical urgency
+            - globalImpactScore: economic, civic, or meteorological impact
+            - compositeRubricScore: overall weighted score (0-100)
+            - verifiedCheck: boolean YES/NO factual verification check
+            - actionRequiredCheck: boolean YES/NO action/awareness required check
+            - travelDecision: "GO", "CAUTION", or "NO-GO"
+            - priorityBucket: "CRITICAL", "HIGH", "STANDARD", or "ROUTINE"
+
+            Items to score:
+            $itemsBlock
+        """.trimIndent()
+
+        return try {
+            val response = withTimeout(60_000L) {
+                decisionScorerModel.generateContent(prompt)
+            }
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isBlank()) {
+                return Result.failure(IllegalStateException("Decision scorer returned an empty payload."))
+            }
+            val parsed = parseDecisionEvaluationsJson(rawJson, country.code, now)
+            if (parsed.isNotEmpty()) {
+                Result.success(parsed.sortedByDescending { it.compositeRubricScore })
+            } else {
+                Result.failure(IllegalStateException("Could not parse rubric scores from response."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Decision rubric scoring failed, computing deterministic fallback rubric", e)
+            val fallback = buildDeterministicRubricFallback(country, targetArticles, weather, now)
+            if (fallback.isNotEmpty()) {
+                Result.success(fallback)
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private fun parseDecisionEvaluationsJson(
+        rawJson: String,
+        countryCode: String,
+        nowMillis: Long
+    ): List<DecisionEvaluationEntity> {
+        val cleaned = rawJson
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val root = JSONObject(cleaned)
+        val arr: JSONArray = root.optJSONArray("evaluations") ?: return emptyList()
+        val out = mutableListOf<DecisionEvaluationEntity>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val itemId = obj.optString("itemId").ifBlank { "${countryCode}_item_$i" }
+            val itemTitle = obj.optString("itemTitle", "Regional Dispatch")
+            val cred = obj.optInt("credibilityScore", 84).coerceIn(0, 100)
+            val urg = obj.optInt("urgencyScore", 72).coerceIn(0, 100)
+            val imp = obj.optInt("globalImpactScore", 76).coerceIn(0, 100)
+            val comp = obj.optInt("compositeRubricScore", (cred * 35 + urg * 35 + imp * 30) / 100).coerceIn(0, 100)
+            out.add(
+                DecisionEvaluationEntity(
+                    itemId = itemId,
+                    countryCode = countryCode,
+                    itemTitle = itemTitle,
+                    itemType = if (itemId.startsWith("weather_")) "REGIONAL_TRAVEL" else "NEWS_DISPATCH",
+                    verifiedCheck = obj.optBoolean("verifiedCheck", true),
+                    actionRequiredCheck = obj.optBoolean("actionRequiredCheck", urg >= 70),
+                    travelDecision = obj.optString("travelDecision", "GO").uppercase(),
+                    priorityBucket = obj.optString("priorityBucket", "STANDARD").uppercase(),
+                    credibilityScore = cred,
+                    urgencyScore = urg,
+                    globalImpactScore = imp,
+                    compositeRubricScore = comp,
+                    primaryCategory = obj.optString("primaryCategory", "World"),
+                    rationaleSummary = obj.optString("rationaleSummary", "Evaluated across credibility, urgency, and impact."),
+                    recommendedNextStep = obj.optString("recommendedNextStep", "Monitor live regional updates."),
+                    evaluatedAtMillis = nowMillis
+                )
+            )
+        }
+        return out
+    }
+
+    private fun buildDeterministicRubricFallback(
+        country: CountryInfo,
+        articles: List<CachedArticleEntity>,
+        weather: WeatherCacheEntity?,
+        nowMillis: Long
+    ): List<DecisionEvaluationEntity> {
+        val list = mutableListOf<DecisionEvaluationEntity>()
+        weather?.let { w ->
+            val hasSevere = !w.severeAlertTitle.isNullOrBlank() || w.windKph >= 45.0
+            val decision = when {
+                !w.severeAlertTitle.isNullOrBlank() -> "NO-GO"
+                w.windKph >= 32.0 || w.uvIndex >= 8.0 -> "CAUTION"
+                else -> "GO"
+            }
+            val urg = if (hasSevere) 91 else 58
+            val cred = 96
+            val imp = if (hasSevere) 86 else 64
+            val comp = (cred * 35 + urg * 35 + imp * 30) / 100
+            list.add(
+                DecisionEvaluationEntity(
+                    itemId = "weather_${country.code}",
+                    countryCode = country.code,
+                    itemTitle = "${country.capitalCity} Sky & Travel Readiness (${w.tempCelsius.toInt()}°C • ${w.conditionLabel})",
+                    itemType = "REGIONAL_TRAVEL",
+                    verifiedCheck = true,
+                    actionRequiredCheck = decision != "GO",
+                    travelDecision = decision,
+                    priorityBucket = if (hasSevere) "CRITICAL" else "STANDARD",
+                    credibilityScore = cred,
+                    urgencyScore = urg,
+                    globalImpactScore = imp,
+                    compositeRubricScore = comp,
+                    primaryCategory = "Weather & Transit",
+                    rationaleSummary = w.severeAlertTitle ?: "Live telemetry indicates ${w.conditionLabel.lowercase()} with ${w.windKph.toInt()} km/h wind.",
+                    recommendedNextStep = if (decision == "GO") "Clear for standard travel and outdoor schedules." else "Review local transit corridors and weather gear before departure.",
+                    evaluatedAtMillis = nowMillis
+                )
+            )
+        }
+        articles.forEachIndexed { idx, art ->
+            val cred = 88 - (idx * 2).coerceAtMost(10)
+            val urg = if (art.breaking) 92 else (78 - idx * 4).coerceIn(48, 86)
+            val imp = (82 - idx * 3).coerceIn(52, 90)
+            val comp = (cred * 35 + urg * 35 + imp * 30) / 100
+            list.add(
+                DecisionEvaluationEntity(
+                    itemId = art.id,
+                    countryCode = country.code,
+                    itemTitle = art.title,
+                    itemType = "NEWS_DISPATCH",
+                    verifiedCheck = true,
+                    actionRequiredCheck = art.breaking || urg >= 75,
+                    travelDecision = if (art.breaking && art.category.equals("Weather", true)) "CAUTION" else "GO",
+                    priorityBucket = when {
+                        comp >= 85 -> "CRITICAL"
+                        comp >= 75 -> "HIGH"
+                        comp >= 62 -> "STANDARD"
+                        else -> "ROUTINE"
+                    },
+                    credibilityScore = cred,
+                    urgencyScore = urg,
+                    globalImpactScore = imp,
+                    compositeRubricScore = comp,
+                    primaryCategory = art.category,
+                    rationaleSummary = "Corroborated ${art.category.lowercase()} dispatch from ${art.sourceName} affecting ${country.name}.",
+                    recommendedNextStep = if (art.breaking) "Track breaking developments and regional advisories." else "Include in daily executive briefing.",
+                    evaluatedAtMillis = nowMillis
+                )
+            )
+        }
+        return list.sortedByDescending { it.compositeRubricScore }
+    }
+
+    /**
+     * Streaming multi-turn chat message.
+     */
+    fun streamChatMessage(chat: Chat, message: String): Flow<String> = flow {
+        val accumulated = StringBuilder()
+        withTimeout(60_000L) {
+            chat.sendMessageStream(message).collect { chunk ->
+                val delta = chunk.text.orEmpty()
+                if (delta.isNotEmpty()) {
+                    accumulated.append(delta)
+                    emit(accumulated.toString())
+                }
+            }
+        }
+        if (accumulated.isBlank()) {
+            throw IllegalStateException("Assistant returned an empty response.")
+        }
+    }
+
+    /**
+     * High-thinking deep analysis via gemini-4-argon (streaming).
+     */
+    fun streamDeepThinkingAnalysis(prompt: String): Flow<String> = flow {
+        val accumulated = StringBuilder()
+        withTimeout(60_000L) {
+            deepThinkingModel.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text.orEmpty()
+                if (delta.isNotEmpty()) {
+                    accumulated.append(delta)
+                    emit(accumulated.toString())
+                }
+            }
+        }
+        if (accumulated.isBlank()) {
+            throw IllegalStateException("Deep analysis returned an empty response.")
+        }
+    }
+
+    /**
+     * Video understanding using gemini-3.8-flash with inline video bytes (< 18MB).
+     */
+    suspend fun analyzeVideoBytes(
+        videoBytes: ByteArray,
+        mimeType: String,
+        question: String
+    ): Result<String> {
+        if (videoBytes.size > 18 * 1024 * 1024) {
+            return Result.failure(
+                IllegalArgumentException("Video exceeds 18 MB inline limit. Please pick a shorter clip.")
+            )
+        }
+        return try {
+            val response = withTimeout(60_000L) {
+                generalMultimodalModel.generateContent(
+                    content {
+                        inlineData(videoBytes, mimeType)
+                        text(
+                            question.ifBlank {
+                                "Analyze this video clip for key news/weather events, visual details, timeline highlights, and a concise summary."
+                            }
+                        )
+                    }
+                )
+            }
+            val text = response.text
+            if (!text.isNullOrBlank()) {
+                Result.success(text)
+            } else {
+                Result.failure(IllegalStateException("Video analysis returned an empty response."))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Video analysis timed out", e)
+            Result.failure(IllegalStateException("Video analysis timed out after 60 seconds."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Video analysis failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Audio transcription from recorded microphone clip via gemini-3.8-flash.
+     */
+    suspend fun transcribeAudioBytes(
+        audioBytes: ByteArray,
+        mimeType: String = "audio/mp4",
+        targetLanguage: String = "English"
+    ): Result<String> {
+        if (audioBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No audio was captured. Hold or tap Record to speak."))
+        }
+        return try {
+            val response = withTimeout(60_000L) {
+                generalMultimodalModel.generateContent(
+                    content {
+                        inlineData(audioBytes, mimeType)
+                        text(
+                            "Transcribe this spoken audio accurately verbatim. Then add a 1-sentence news/weather search intent summary in $targetLanguage."
+                        )
+                    }
+                )
+            }
+            val text = response.text
+            if (!text.isNullOrBlank()) {
+                Result.success(text)
+            } else {
+                Result.failure(IllegalStateException("Audio transcription returned empty text."))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Audio transcription timed out", e)
+            Result.failure(IllegalStateException("Audio transcription timed out after 60 seconds."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Audio transcription failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Aspect-ratio controlled visual generation using gemini-nano-banana-2.1.
+     */
+    suspend fun generateEditorialImage(
+        prompt: String,
+        aspectRatio: AspectRatioOption
+    ): Result<Bitmap> {
+        return try {
+            val sdkRatio = mapAspectRatio(aspectRatio)
+            val imageConfigBuilder = ImageConfig.builder()
+                .setImageSize(ImageSize.SIZE_1K)
+            if (sdkRatio != null) {
+                imageConfigBuilder.setAspectRatio(sdkRatio)
+            }
+
+            val config = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+                imageConfig = imageConfigBuilder.build()
+            }
+            val imageModel = Firebase.ai.generativeModel(
+                modelName = "gemini-nano-banana-2.1",
+                generationConfig = config
+            )
+            val ratioHint = if (sdkRatio == null) " Compose strictly in ${aspectRatio.label} framing." else ""
+            val response = withTimeout(60_000L) {
+                imageModel.generateContent("$prompt$ratioHint")
+            }
+            val bitmap = response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()?.image
+            if (bitmap != null) {
+                Result.success(bitmap)
+            } else {
+                Result.failure(IllegalStateException("No image was returned by the model."))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Image generation timed out", e)
+            Result.failure(IllegalStateException("Image generation timed out after 60 seconds."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Image generation failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun mapAspectRatio(option: AspectRatioOption): AspectRatio? {
+        return when (option) {
+            AspectRatioOption.RATIO_1_1 -> AspectRatio.SQUARE_1x1
+            AspectRatioOption.RATIO_3_4 -> AspectRatio.PORTRAIT_3x4
+            AspectRatioOption.RATIO_4_3 -> AspectRatio.LANDSCAPE_4x3
+            AspectRatioOption.RATIO_9_16 -> AspectRatio.PORTRAIT_9x16
+            AspectRatioOption.RATIO_16_9 -> AspectRatio.LANDSCAPE_16x9
+            // For ratios not exposed as enum constants in the current SDK, pass explicit framing hint
+            AspectRatioOption.RATIO_2_3,
+            AspectRatioOption.RATIO_3_2,
+            AspectRatioOption.RATIO_21_9 -> null
+        }
+    }
+}

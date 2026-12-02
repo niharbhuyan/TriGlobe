@@ -1,0 +1,776 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import com.example.R
+import com.example.data.local.CachedArticleEntity
+import com.example.data.local.UserSettingsState
+import com.example.security.BiometricSecurityManager
+import com.example.ui.components.SqlAndCloudDatabaseInspectorCard
+import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.theme.MeridianGoldAccent
+import com.example.ui.viewmodel.AnalyticsSummary
+import com.example.ui.viewmodel.SqlDatabaseStats
+import com.example.util.LocalizedStrings
+import com.example.util.LocalizedUiCopy
+import com.example.util.WorldClockFormatter
+import com.google.firebase.auth.FirebaseUser
+
+@Composable
+fun ControlPanelScreen(
+    settings: UserSettingsState,
+    copy: LocalizedUiCopy,
+    currentUser: FirebaseUser?,
+    isSigningIn: Boolean,
+    authErrorMessage: String?,
+    backgroundSyncState: String,
+    isAdmin: Boolean,
+    adminMonitoredUsers: Int,
+    biometricUnlocked: Boolean,
+    statusBanner: String?,
+    analyticsSummary: AnalyticsSummary,
+    bookmarks: List<CachedArticleEntity>,
+    sqlDatabaseStats: SqlDatabaseStats = SqlDatabaseStats(),
+    onRunRubricScorer: () -> Unit = {},
+    onGoogleSignIn: () -> Unit,
+    onBiometricUnlocked: (Boolean) -> Unit,
+    onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit,
+    onSyncNow: () -> Unit,
+    onTestNotification: () -> Unit,
+    onExportCsv: () -> Unit,
+    onExportPdf: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    var biometricError by remember { mutableStateOf<String?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onTestNotification()
+        }
+    }
+
+    // Biometric lock gate when user has enabled biometric protection
+    if (settings.biometricLockEnabled && !biometricUnlocked) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    com.example.ui.components.TriGlobeLogoBadge(size = 64.dp, cornerRadius = 16.dp)
+                    Text(
+                        text = stringResource(R.string.biometric_unlock_title),
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    Text(
+                        text = stringResource(R.string.biometric_unlock_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!biometricError.isNullOrBlank()) {
+                        Text(
+                            text = biometricError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (activity != null) {
+                                BiometricSecurityManager.authenticate(
+                                    activity = activity,
+                                    title = "Verify TriGlobe Security",
+                                    subtitle = "Authenticate to access secure settings, encryption & analytics",
+                                    onSuccess = {
+                                        biometricError = null
+                                        onBiometricUnlocked(true)
+                                    },
+                                    onFailure = { err -> biometricError = err }
+                                )
+                            } else {
+                                onBiometricUnlocked(true)
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("biometric_unlock_button")
+                    ) {
+                        Icon(Icons.Filled.Lock, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.biometric_unlock_button))
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("control_panel_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = copy.secureControlTitle,
+                            style = MaterialTheme.typography.headlineLarge
+                        )
+                        Text(
+                            text = "Global Intelligence Across Time, Sky, and Story.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (!statusBanner.isNullOrBlank()) {
+                    Surface(
+                        color = MeridianEmeraldAccent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusBanner,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MeridianEmeraldAccent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                if (!authErrorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = authErrorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 0. Dedicated In-App Google Account & Cloud Sync Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_google_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AccountCircle,
+                            contentDescription = "Google account",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (currentUser != null) {
+                                    currentUser.displayName ?: "Google Account Connected"
+                                } else {
+                                    "Sign in with Google"
+                                },
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = currentUser?.email
+                                    ?: "Sync bookmarks, world clocks, settings & analytics securely across all devices",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (currentUser != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                color = if (isAdmin) MeridianGoldAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isAdmin) Icons.Filled.AdminPanelSettings else Icons.Filled.Security,
+                                        contentDescription = "Account role",
+                                        tint = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isAdmin) "RBAC: ADMIN" else "RBAC: READER",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = MeridianEmeraldAccent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Cloud Sync Active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MeridianEmeraldAccent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onGoogleSignIn,
+                                enabled = !isSigningIn,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("switch_google_account_button")
+                            ) {
+                                Icon(Icons.Filled.Login, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Switch Account")
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sign Out")
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = onGoogleSignIn,
+                            enabled = !isSigningIn,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("control_google_sign_in_button")
+                        ) {
+                            if (isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("Connecting Google Account…")
+                            } else {
+                                Icon(Icons.Filled.Login, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.sign_in_google))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0b. SQL & Cloud Database Engine Card (Room SQLite 4 Relational Tables + Firestore Mirror)
+        item {
+            SqlAndCloudDatabaseInspectorCard(
+                sqlStats = sqlDatabaseStats,
+                isSignedIn = currentUser != null,
+                userEmail = currentUser?.email,
+                onRunRubricScorer = onRunRubricScorer
+            )
+        }
+
+        // 1. Background Offline Sync (WorkManager) Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("background_sync_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudSync,
+                            contentDescription = "Background offline sync",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Background Offline Sync", style = MaterialTheme.typography.titleLarge)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MeridianEmeraldAccent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = backgroundSyncState,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeridianEmeraldAccent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Text(
+                            text = if (settings.lastSyncMillis > 0L) {
+                                "Last synced ${WorldClockFormatter.relativeTime(settings.lastSyncMillis)}"
+                            } else {
+                                "Ready to sync"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    SettingToggleRow(
+                        title = "Periodic Background Sync",
+                        subtitle = "Automatically refreshes news, weather & offline images via WorkManager even when the app is closed",
+                        checked = settings.autoSyncEnabled,
+                        testTag = "toggle_auto_sync",
+                        onCheckedChange = { enabled ->
+                            onUpdateSetting { it.copy(autoSyncEnabled = enabled) }
+                        }
+                    )
+
+                    Text("Sync Frequency", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15 to "15m", 30 to "30m", 60 to "1 hr", 120 to "2 hr").forEach { (mins, label) ->
+                            FilterChip(
+                                selected = settings.autoSyncIntervalMinutes == mins,
+                                enabled = settings.autoSyncEnabled,
+                                onClick = { onUpdateSetting { it.copy(autoSyncIntervalMinutes = mins) } },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("sync_interval_$mins")
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSyncNow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("run_background_sync_now_button")
+                    ) {
+                        Icon(Icons.Filled.Sync, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Run Background Sync Now")
+                    }
+                }
+            }
+        }
+
+        // 2. Real-Time Engagement Analytics & CSV/PDF Export Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("analytics_dashboard_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Analytics, contentDescription = "Real-time analytics", tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Real-Time Engagement Analytics", style = MaterialTheme.typography.titleLarge)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AnalyticsKpiTile("Interactions", "${analyticsSummary.totalEvents}", Modifier.weight(1f))
+                        AnalyticsKpiTile("Active Min", "${analyticsSummary.totalActiveMinutes}m", Modifier.weight(1f))
+                        AnalyticsKpiTile("Offline Vault", "${bookmarks.size}", Modifier.weight(1f))
+                    }
+
+                    if (isAdmin) {
+                        Surface(
+                            color = MeridianGoldAccent.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Admin Oversight • Active Cloud Profiles Monitored: $adminMonitoredUsers • Zero-Trust Firestore Rules Active",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MeridianGoldAccent,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (analyticsSummary.categoryBreakdown.isNotEmpty()) {
+                        Text("Engagement by Category", style = MaterialTheme.typography.labelLarge)
+                        val maxCount = (analyticsSummary.categoryBreakdown.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
+                        val barColor = MaterialTheme.colorScheme.primary
+                        val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            analyticsSummary.categoryBreakdown.forEach { (cat, count) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = cat,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.width(84.dp)
+                                    )
+                                    Canvas(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(14.dp)
+                                    ) {
+                                        drawRoundRect(
+                                            color = trackColor,
+                                            size = size,
+                                            cornerRadius = CornerRadius(8f, 8f)
+                                        )
+                                        val fillW = (count.toFloat() / maxCount) * size.width
+                                        drawRoundRect(
+                                            color = barColor,
+                                            topLeft = Offset.Zero,
+                                            size = Size(fillW.coerceAtLeast(12f), size.height),
+                                            cornerRadius = CornerRadius(8f, 8f)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onExportCsv,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("export_csv_button")
+                        ) {
+                            Icon(Icons.Filled.Description, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export CSV")
+                        }
+                        OutlinedButton(
+                            onClick = onExportPdf,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("export_pdf_button")
+                        ) {
+                            Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export PDF")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Theme & Multilingual Customization Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Appearance & Multilingual Edition", style = MaterialTheme.typography.titleMedium)
+
+                    Text("Theme Mode", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("SYSTEM" to "System", "LIGHT" to "Editorial Light", "DARK" to "Obsidian Dark").forEach { (key, label) ->
+                            FilterChip(
+                                selected = settings.themeMode.equals(key, ignoreCase = true),
+                                onClick = { onUpdateSetting { it.copy(themeMode = key) } },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("theme_chip_$key")
+                            )
+                        }
+                    }
+
+                    Text("Temperature Scale", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("C" to "Celsius (°C)", "F" to "Fahrenheit (°F)").forEach { (unit, label) ->
+                            FilterChip(
+                                selected = settings.temperatureUnit == unit,
+                                onClick = { onUpdateSetting { it.copy(temperatureUnit = unit) } },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("temp_unit_$unit")
+                            )
+                        }
+                    }
+
+                    Text("Language (UI & AI Briefings)", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(LocalizedStrings.supportedLanguages, key = { it.code }) { lang ->
+                            FilterChip(
+                                selected = settings.languageCode == lang.code,
+                                onClick = { onUpdateSetting { it.copy(languageCode = lang.code) } },
+                                label = { Text(lang.nativeName) },
+                                modifier = Modifier.testTag("lang_chip_${lang.code}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Notifications, Low-Bandwidth & Biometric Security Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Alerts, Bandwidth & Security", style = MaterialTheme.typography.titleMedium)
+
+                    SettingToggleRow(
+                        title = "Severe Weather Alerts",
+                        subtitle = "High-priority warnings for storms, gales & extreme temps",
+                        checked = settings.severeWeatherAlerts,
+                        testTag = "toggle_severe_weather",
+                        onCheckedChange = { checked ->
+                            onUpdateSetting { it.copy(severeWeatherAlerts = checked) }
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = "Breaking News Alerts",
+                        subtitle = "Major country headlines (respects Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)",
+                        checked = settings.breakingNewsAlerts,
+                        testTag = "toggle_breaking_news",
+                        onCheckedChange = { checked ->
+                            onUpdateSetting { it.copy(breakingNewsAlerts = checked) }
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = "Low-Bandwidth Data Saver",
+                        subtitle = "Reduces feed payload size and defers high-res imagery on slow networks",
+                        checked = settings.dataSaverMode,
+                        testTag = "toggle_data_saver",
+                        onCheckedChange = { checked ->
+                            onUpdateSetting { it.copy(dataSaverMode = checked) }
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    SettingToggleRow(
+                        title = "Biometric Security Lock",
+                        subtitle = "Require fingerprint, face, or PIN to open this Control Panel (AES-256 Keystore active)",
+                        checked = settings.biometricLockEnabled,
+                        testTag = "toggle_biometric_lock",
+                        onCheckedChange = { enabled ->
+                            if (enabled && activity != null) {
+                                BiometricSecurityManager.authenticate(
+                                    activity = activity,
+                                    title = "Enable Biometric Lock",
+                                    subtitle = "Confirm identity to protect Control Panel & exports",
+                                    onSuccess = {
+                                        onBiometricUnlocked(true)
+                                        onUpdateSetting { it.copy(biometricLockEnabled = true) }
+                                    },
+                                    onFailure = { /* Keep toggle unchanged */ }
+                                )
+                            } else {
+                                onUpdateSetting { it.copy(biometricLockEnabled = enabled) }
+                            }
+                        }
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onTestNotification()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("test_alert_notification_button")
+                    ) {
+                        Icon(Icons.Filled.NotificationsActive, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Send Test Urgent Weather Alert")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsKpiTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(text = value, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(testTag)
+        )
+    }
+}
