@@ -86,6 +86,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
+import com.example.data.local.DailyNewsDigestEntity
 import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.UserSettingsState
 import com.example.data.local.WeatherCacheEntity
@@ -120,6 +121,7 @@ fun PulseDashboardScreen(
     pinnedClocks: List<WorldClockEntity>,
     articles: List<CachedArticleEntity>,
     decisionEvaluations: List<DecisionEvaluationEntity> = emptyList(),
+    latestDailyDigest: DailyNewsDigestEntity? = null,
     dailyBriefingState: AiTextUiState,
     articleAiState: AiTextUiState,
     isExpandedScreen: Boolean,
@@ -172,6 +174,7 @@ fun PulseDashboardScreen(
                     pinnedClocks = pinnedClocks,
                     articles = articles,
                     decisionEvaluations = decisionEvaluations,
+                    latestDailyDigest = latestDailyDigest,
                     dailyBriefingState = dailyBriefingState,
                     currentUser = currentUser,
                     isSigningIn = isSigningIn,
@@ -238,6 +241,7 @@ fun PulseDashboardScreen(
             pinnedClocks = pinnedClocks,
             articles = articles,
             decisionEvaluations = decisionEvaluations,
+            latestDailyDigest = latestDailyDigest,
             dailyBriefingState = dailyBriefingState,
             currentUser = currentUser,
             isSigningIn = isSigningIn,
@@ -290,6 +294,7 @@ private fun DashboardFeedColumn(
     pinnedClocks: List<WorldClockEntity>,
     articles: List<CachedArticleEntity>,
     decisionEvaluations: List<DecisionEvaluationEntity>,
+    latestDailyDigest: DailyNewsDigestEntity?,
     dailyBriefingState: AiTextUiState,
     currentUser: FirebaseUser?,
     isSigningIn: Boolean,
@@ -717,15 +722,28 @@ private fun DashboardFeedColumn(
             )
         }
 
-        // 5. Daily AI Executive Briefing Card (Flash-Lite / Search Grounding / Deep Thinking)
+        // 5. Personalized Morning 'Daily News Digest' Card (Auto-Generated Each Morning + Flash-Lite / Search Grounding / Deep Thinking)
         item {
+            val (_, liveDateStr, _) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
             DailyAiBriefingCard(
                 title = copy.dailyBriefingTitle,
                 countryName = activeCountry.name,
+                cityName = weather?.cityName ?: activeCountry.capitalCity,
+                liveDate = liveDateStr,
+                liveTime = liveTime,
+                focusTopics = settings.watchlistKeywords(),
+                cachedDigest = latestDailyDigest,
                 state = dailyBriefingState,
                 onFastBrief = { onGenerateDailyBriefing(false, false) },
                 onSearchBrief = { onGenerateDailyBriefing(false, true) },
-                onDeepBrief = { onGenerateDailyBriefing(true, false) }
+                onDeepBrief = { onGenerateDailyBriefing(true, false) },
+                onSpeakDigest = { digestText ->
+                    audioRadio.playSingleScript(
+                        title = "Morning Daily News Digest • ${activeCountry.name}",
+                        script = digestText,
+                        languageCode = settings.languageCode
+                    )
+                }
             )
         }
 
@@ -1070,11 +1088,21 @@ private fun WeatherAndClockHeroCard(
                 }
             }
 
-            // Compact ticking pinned World Clock Strip
+            // Compact ticking pinned World Clock Strip with relative time-zone conversion
             if (pinnedClocks.isNotEmpty()) {
+                val baseTzOffsetHrs = remember(zoneId, nowMillis / 60_000L) {
+                    java.util.TimeZone.getTimeZone(zoneId).getOffset(nowMillis) / 3_600_000.0
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(pinnedClocks, key = { it.zoneId }) { clock ->
                         val (t, _, off) = WorldClockFormatter.formatClock(clock.zoneId, nowMillis)
+                        val targetOffsetHrs = java.util.TimeZone.getTimeZone(clock.zoneId).getOffset(nowMillis) / 3_600_000.0
+                        val diffHrs = targetOffsetHrs - baseTzOffsetHrs
+                        val relLabel = when {
+                            kotlin.math.abs(diffHrs) < 0.05 -> "Local"
+                            diffHrs > 0 -> "+${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(diffHrs)}h"
+                            else -> "${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(diffHrs)}h"
+                        }
                         Surface(
                             color = Color.White.copy(alpha = 0.11f),
                             shape = RoundedCornerShape(14.dp)
@@ -1086,7 +1114,7 @@ private fun WeatherAndClockHeroCard(
                             ) {
                                 Column {
                                     Text(
-                                        text = clock.cityName,
+                                        text = "${clock.cityName} ($relLabel)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFFBFDBFE)
                                     )
@@ -1144,12 +1172,29 @@ private fun MetricBadge(
 private fun DailyAiBriefingCard(
     title: String,
     countryName: String,
+    cityName: String,
+    liveDate: String,
+    liveTime: String,
+    focusTopics: List<String>,
+    cachedDigest: DailyNewsDigestEntity?,
     state: AiTextUiState,
     onFastBrief: () -> Unit,
     onSearchBrief: () -> Unit,
-    onDeepBrief: () -> Unit
+    onDeepBrief: () -> Unit,
+    onSpeakDigest: (String) -> Unit
 ) {
     var activeMode by remember { mutableStateOf("FAST") }
+    val hour = remember(liveTime) { liveTime.take(2).toIntOrNull() ?: 8 }
+    val greetingBadge = when (hour) {
+        in 4..11 -> "MORNING EDITION • $liveDate"
+        in 12..16 -> "MIDDAY DIGEST • $liveDate"
+        else -> "EVENING DIGEST • $liveDate"
+    }
+    val resolvedDigestText = when (state) {
+        is AiTextUiState.Streaming -> state.text
+        is AiTextUiState.Success -> state.text
+        else -> cachedDigest?.digestBody.orEmpty()
+    }
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -1158,8 +1203,14 @@ private fun DailyAiBriefingCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                width = 1.2.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        MeridianGoldAccent.copy(alpha = 0.55f),
+                        TriGlobeSkyCyan.copy(alpha = 0.45f),
+                        MeridianEmeraldAccent.copy(alpha = 0.45f)
+                    )
+                ),
                 shape = RoundedCornerShape(22.dp)
             )
             .testTag("daily_ai_briefing_card")
@@ -1170,30 +1221,86 @@ private fun DailyAiBriefingCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = "Gemini daily briefing",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Filled.WbSunny,
+                        contentDescription = "Personalized Morning Daily News Digest",
+                        tint = MeridianGoldAccent,
+                        modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "$title • $countryName",
-                        style = MaterialTheme.typography.titleMedium
+                    Column {
+                        Text(
+                            text = greetingBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MeridianGoldAccent
+                        )
+                        Text(
+                            text = "Daily News Digest • $cityName, $countryName",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                }
+
+                if (resolvedDigestText.isNotBlank()) {
+                    AssistChip(
+                        onClick = { onSpeakDigest(resolvedDigestText) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.PlayCircle,
+                                contentDescription = "Listen to Morning Digest",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Listen") },
+                        modifier = Modifier.testTag("listen_daily_digest_chip")
                     )
+                }
+            }
+
+            if (focusTopics.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Personalized For You:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    items(focusTopics.take(5)) { topic ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "#$topic",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
-                        selected = activeMode == "FAST" && state !is AiTextUiState.Idle,
+                        selected = activeMode == "FAST" && (state !is AiTextUiState.Idle || cachedDigest != null),
                         onClick = {
                             activeMode = "FAST"
                             onFastBrief()
                         },
-                        label = { Text("Fast Lite") },
+                        label = { Text("Morning Digest (Fast)") },
                         leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("brief_fast_button")
                     )
@@ -1205,7 +1312,7 @@ private fun DailyAiBriefingCard(
                             activeMode = "SEARCH"
                             onSearchBrief()
                         },
-                        label = { Text("Google Search") },
+                        label = { Text("Live Google Search") },
                         leadingIcon = { Icon(Icons.Filled.TravelExplore, null, Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("brief_search_button")
                     )
@@ -1217,7 +1324,7 @@ private fun DailyAiBriefingCard(
                             activeMode = "DEEP"
                             onDeepBrief()
                         },
-                        label = { Text("Deep Thinking") },
+                        label = { Text("Deep Analysis") },
                         leadingIcon = { Icon(Icons.Filled.Psychology, null, Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("brief_deep_button")
                     )
@@ -1226,17 +1333,36 @@ private fun DailyAiBriefingCard(
 
             when (state) {
                 AiTextUiState.Idle -> {
-                    Text(
-                        text = "Generate an instant executive summary in your selected language using Flash-Lite, live Google Search Grounding, or High-Thinking reasoning.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (cachedDigest != null && cachedDigest.digestBody.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = cachedDigest.morningGreeting,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(text = cachedDigest.digestBody, style = MaterialTheme.typography.bodyMedium)
+                                TriGlobeInlineWatermark(
+                                    subtitle = "Personalized Morning Daily News Digest • ${WorldClockFormatter.relativeTime(cachedDigest.generatedAtMillis)}"
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Your personalized morning Daily News Digest is automatically prepared each morning for $countryName based on your watchlist, local weather, and top stories.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 AiTextUiState.Loading -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("Compiling real-time TriGlobe briefing…", style = MaterialTheme.typography.bodyMedium)
+                        Text("Preparing your personalized Morning Daily News Digest…", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 is AiTextUiState.Streaming -> {
@@ -1246,7 +1372,7 @@ private fun DailyAiBriefingCard(
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(text = state.text, style = MaterialTheme.typography.bodyMedium)
-                            TriGlobeInlineWatermark(subtitle = "Live AI Executive Briefing")
+                            TriGlobeInlineWatermark(subtitle = "Live Morning Daily News Digest")
                         }
                     }
                 }
@@ -1256,8 +1382,15 @@ private fun DailyAiBriefingCard(
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cachedDigest?.morningGreeting?.let { greeting ->
+                                Text(
+                                    text = greeting,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Text(text = state.text, style = MaterialTheme.typography.bodyMedium)
-                            TriGlobeInlineWatermark(subtitle = "Verified AI Executive Briefing")
+                            TriGlobeInlineWatermark(subtitle = "Personalized Morning Daily News Digest")
                         }
                     }
                 }

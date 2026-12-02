@@ -131,7 +131,7 @@ object LocalizedStrings {
             navSaved = "Saved",
             navAiLab = "AI Lab",
             navControl = "Control",
-            dailyBriefingTitle = "Daily AI Briefing",
+            dailyBriefingTitle = "Daily News Digest",
             searchHint = "Search stories, categories, or tags…",
             offlineSavedTitle = "Offline Reading Vault",
             worldClocksTitle = "World Clocks & Maps",

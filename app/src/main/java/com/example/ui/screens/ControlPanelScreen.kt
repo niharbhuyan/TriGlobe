@@ -379,13 +379,34 @@ fun ControlPanelScreen(
             }
         }
 
-        // 0b. SQL & Cloud Database Engine Card (Room SQLite 4 Relational Tables + Firestore Mirror)
+        // 0b. SQL & Cloud Database Engine Card (Room SQLite Relational Tables + Firestore Mirror)
         item {
             SqlAndCloudDatabaseInspectorCard(
                 sqlStats = sqlDatabaseStats,
                 isSignedIn = currentUser != null,
                 userEmail = currentUser?.email,
                 onRunRubricScorer = onRunRubricScorer
+            )
+        }
+
+        // 0c. Technical Architecture & Secure Authentication Module Blueprint (OAuth 2.0 • MFA • RBAC • Biometrics • Room Sync • Push Alerts)
+        item {
+            com.example.ui.components.TechnicalArchitectureAndSecurityBlueprintCard(
+                currentUser = currentUser,
+                isAdmin = isAdmin,
+                biometricUnlocked = biometricUnlocked,
+                settings = settings,
+                sqlStats = sqlDatabaseStats,
+                backgroundSyncState = backgroundSyncState,
+                onBiometricStepUpSuccess = { onBiometricUnlocked(true) },
+                onTriggerImmediateSync = onSyncNow,
+                onSendTestBreakingAlert = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        onTestNotification()
+                    }
+                }
             )
         }
 

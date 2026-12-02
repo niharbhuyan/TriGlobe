@@ -23,10 +23,21 @@ data class CachedArticleEntity(
     val publishedAtMillis: Long,
     val fetchedAtMillis: Long,
     val bookmarked: Boolean = false,
-    val breaking: Boolean = false
+    val breaking: Boolean = false,
+    val bookmarkedAtMillis: Long = 0L,
+    val isReadOffline: Boolean = false,
+    val personalNote: String = ""
 ) {
     fun tagList(): List<String> =
         tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+
+    fun estimatedReadMinutes(): Int {
+        val wordCount = offlineBody.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        return ((wordCount + 179) / 180).coerceAtLeast(1)
+    }
+
+    fun estimatedOfflineBytes(): Int =
+        (title.length + summary.length + offlineBody.length + personalNote.length + sourceName.length + tagsCsv.length) * 2
 }
 
 @Entity(tableName = "weather_cache")
@@ -84,6 +95,23 @@ data class DecisionEvaluationEntity(
     val rationaleSummary: String,
     val recommendedNextStep: String,
     val evaluatedAtMillis: Long
+)
+
+@Entity(
+    tableName = "daily_news_digests",
+    indices = [Index("countryCode"), Index("dateKey"), Index("generatedAtMillis")]
+)
+data class DailyNewsDigestEntity(
+    @PrimaryKey val digestId: String, // "${countryCode}_${stateName}_${dateKey}_${languageCode}"
+    val countryCode: String,
+    val stateName: String,
+    val dateKey: String, // "YYYY-MM-DD" in local region timezone
+    val languageCode: String,
+    val morningGreeting: String,
+    val digestBody: String,
+    val focusTopicsCsv: String,
+    val generationMode: String, // "MORNING_AUTO", "FAST_LITE", "SEARCH_GROUNDED", "DEEP_THINKING"
+    val generatedAtMillis: Long
 )
 
 data class CountryInfo(

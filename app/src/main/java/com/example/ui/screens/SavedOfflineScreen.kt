@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,26 +12,30 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,275 +44,418 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.data.local.CachedArticleEntity
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
+import com.example.util.ArticleShareHelper
 import com.example.util.LocalizedUiCopy
-import com.example.util.WorldClockFormatter
+import com.example.util.RadioTrackItem
+import com.example.util.rememberAudioBriefingRadio
+
+private enum class VaultReadFilter(val label: String) {
+    ALL("All"),
+    UNREAD("Unread"),
+    READ("Read")
+}
+
+private enum class VaultSortOrder(val label: String) {
+    RECENTLY_SAVED("Recently Saved"),
+    NEWEST_PUBLISHED("Newest First"),
+    UNREAD_FIRST("Unread First")
+}
 
 @Composable
 fun SavedOfflineScreen(
     bookmarks: List<CachedArticleEntity>,
     copy: LocalizedUiCopy,
     dataSaverMode: Boolean,
+    isOnline: Boolean,
+    languageCode: String,
     articleAiState: AiTextUiState,
     isSignedIn: Boolean,
     isSigningIn: Boolean,
     onGoogleSignIn: () -> Unit,
     onToggleBookmark: (CachedArticleEntity) -> Unit,
+    onToggleReadStatus: (String, Boolean) -> Unit,
+    onSaveBookmarkNote: (String, String) -> Unit,
+    onPrefetchAllOffline: ((String) -> Unit) -> Unit,
+    onClearReadBookmarks: () -> Unit,
     onArticleOpened: (CachedArticleEntity) -> Unit,
     onClearArticleAi: () -> Unit,
     onSummarize: (CachedArticleEntity) -> Unit,
-    onTranslate: (CachedArticleEntity) -> Unit
+    onTranslate: (CachedArticleEntity) -> Unit,
+    onPerspectiveMatrix: (CachedArticleEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var filterQuery by remember { mutableStateOf("") }
-    var readingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    val audioRadio = rememberAudioBriefingRadio(context)
 
-    val filtered = remember(bookmarks, filterQuery) {
+    var filterQuery by remember { mutableStateOf("") }
+    var readFilter by remember { mutableStateOf(VaultReadFilter.ALL) }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var sortOrder by remember { mutableStateOf(VaultSortOrder.RECENTLY_SAVED) }
+    var readingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    var editingNoteArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    var confirmClearReadDialog by remember { mutableStateOf(false) }
+    var cacheFeedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    val unreadCount = remember(bookmarks) { bookmarks.count { !it.isReadOffline } }
+    val readCount = remember(bookmarks) { bookmarks.count { it.isReadOffline } }
+    val estimatedOfflineBytes = remember(bookmarks) {
+        bookmarks.sumOf { it.estimatedOfflineBytes().toLong() }
+    }
+    val availableCategories = remember(bookmarks) {
+        val cats = bookmarks.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
+        if (cats.size > 1) listOf("All") + cats else emptyList()
+    }
+
+    val filtered = remember(bookmarks, filterQuery, readFilter, selectedCategory, sortOrder) {
         val q = filterQuery.trim()
-        if (q.isEmpty()) bookmarks else bookmarks.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true) ||
-                it.tagsCsv.contains(q, ignoreCase = true) ||
-                it.summary.contains(q, ignoreCase = true)
+        val matched = bookmarks.filter { item ->
+            val statusMatch = when (readFilter) {
+                VaultReadFilter.ALL -> true
+                VaultReadFilter.UNREAD -> !item.isReadOffline
+                VaultReadFilter.READ -> item.isReadOffline
+            }
+            val catMatch = selectedCategory == "All" ||
+                item.category.equals(selectedCategory, ignoreCase = true)
+            val queryMatch = q.isEmpty() ||
+                item.title.contains(q, ignoreCase = true) ||
+                item.category.contains(q, ignoreCase = true) ||
+                item.tagsCsv.contains(q, ignoreCase = true) ||
+                item.summary.contains(q, ignoreCase = true) ||
+                item.offlineBody.contains(q, ignoreCase = true) ||
+                item.sourceName.contains(q, ignoreCase = true) ||
+                item.personalNote.contains(q, ignoreCase = true)
+            statusMatch && catMatch && queryMatch
+        }
+        when (sortOrder) {
+            VaultSortOrder.RECENTLY_SAVED -> matched.sortedByDescending {
+                if (it.bookmarkedAtMillis > 0L) it.bookmarkedAtMillis else it.fetchedAtMillis
+            }
+            VaultSortOrder.NEWEST_PUBLISHED -> matched.sortedByDescending { it.publishedAtMillis }
+            VaultSortOrder.UNREAD_FIRST -> matched.sortedWith(
+                compareBy<CachedArticleEntity> { it.isReadOffline }
+                    .thenByDescending { if (it.bookmarkedAtMillis > 0L) it.bookmarkedAtMillis else it.fetchedAtMillis }
+            )
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("saved_offline_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = copy.offlineSavedTitle,
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.OfflinePin,
-                            contentDescription = "Offline vault synced",
-                            tint = MeridianEmeraldAccent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (isSignedIn) {
-                                "${bookmarks.size} pinned stories • Cached in Room & synced to Firestore"
-                            } else {
-                                "${bookmarks.size} pinned stories • Saved offline in Room"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        if (!isSignedIn) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+                .testTag("saved_offline_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudSync,
-                            contentDescription = "Cloud bookmark sync",
-                            tint = MaterialTheme.colorScheme.primary
+                    com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = copy.offlineSavedTitle,
+                            style = MaterialTheme.typography.headlineLarge
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Sync Bookmarks Across Devices",
-                                style = MaterialTheme.typography.titleSmall
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.OfflinePin,
+                                contentDescription = "Offline vault storage status",
+                                tint = MeridianEmeraldAccent,
+                                modifier = Modifier.size(16.dp)
                             )
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Sign in with Google to back up your offline vault to Firestore.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = if (isSignedIn) {
+                                    "Saved locally in SQLite & mirrored to Firestore"
+                                } else {
+                                    "Stored locally in SQLite for offline reading"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Button(
-                            onClick = onGoogleSignIn,
-                            enabled = !isSigningIn,
-                            shape = RoundedCornerShape(12.dp),
+                    }
+                }
+            }
+
+            item {
+                OfflineVaultSummaryCard(
+                    totalSaved = bookmarks.size,
+                    unreadCount = unreadCount,
+                    readCount = readCount,
+                    estimatedBytes = estimatedOfflineBytes,
+                    isOnline = isOnline,
+                    isPlayingQueue = audioRadio.isPlaying,
+                    cacheStatusMessage = cacheFeedbackMessage,
+                    onPrefetchAllOffline = {
+                        onPrefetchAllOffline { message ->
+                            cacheFeedbackMessage = message
+                        }
+                    },
+                    onTogglePlayUnreadQueue = {
+                        if (audioRadio.isPlaying) {
+                            audioRadio.stop()
+                        } else {
+                            val queueTargets = bookmarks.filter { !it.isReadOffline }.ifEmpty { bookmarks }
+                            val tracks = queueTargets.map { story ->
+                                RadioTrackItem(
+                                    id = story.id,
+                                    title = story.title,
+                                    spokenScript = "${story.title}. Reported by ${story.sourceName}. ${story.offlineBody}"
+                                )
+                            }
+                            audioRadio.startPlaylist(tracks, languageCode)
+                        }
+                    },
+                    onShareReadingList = {
+                        val targets = filtered.ifEmpty { bookmarks }
+                        ArticleShareHelper.shareBookmarkCollection(
+                            context = context,
+                            articles = targets,
+                            includeNotes = false
+                        )
+                    },
+                    onRequestClearRead = { confirmClearReadDialog = true }
+                )
+            }
+
+            if (!isSignedIn) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("saved_google_sign_in_button")
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("Sign in")
+                            Icon(
+                                imageVector = Icons.Filled.CloudSync,
+                                contentDescription = "Cloud bookmark backup",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Optional Cloud Backup",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Bookmarks work offline without sign-in. Sign in to sync across devices.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = onGoogleSignIn,
+                                enabled = !isSigningIn,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("saved_google_sign_in_button")
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Sign in")
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        item {
-            OutlinedTextField(
-                value = filterQuery,
-                onValueChange = { filterQuery = it },
-                placeholder = { Text("Search saved offline stories…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search saved") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("saved_search_input")
-            )
-        }
-
-        if (filtered.isEmpty()) {
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Search headlines, full offline text, or notes…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search saved stories") },
+                    trailingIcon = {
+                        if (filterQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("saved_search_clear_button")
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saved_search_input")
+                )
+            }
+
+            if (bookmarks.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bookmarks,
-                            contentDescription = "No saved stories",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (bookmarks.isEmpty()) "Your Offline Vault is Empty" else "No Saved Stories Match",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Bookmark any story from the Pulse Dashboard to pin its full text and image locally and sync across devices.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VaultReadFilter.entries.forEach { option ->
+                                val count = when (option) {
+                                    VaultReadFilter.ALL -> bookmarks.size
+                                    VaultReadFilter.UNREAD -> unreadCount
+                                    VaultReadFilter.READ -> readCount
+                                }
+                                FilterChip(
+                                    selected = readFilter == option,
+                                    onClick = { readFilter = option },
+                                    label = { Text("${option.label} ($count)") },
+                                    modifier = Modifier.testTag("vault_filter_${option.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        TextButton(
+                            onClick = {
+                                val nextIndex = (sortOrder.ordinal + 1) % VaultSortOrder.entries.size
+                                sortOrder = VaultSortOrder.entries[nextIndex]
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("vault_sort_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Change sort order",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
-        } else {
-            items(filtered, key = { it.id }) { article ->
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
+
+            if (availableCategories.isNotEmpty()) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_category_filter_row")
+                    ) {
+                        items(availableCategories, key = { it }) { category ->
+                            FilterChip(
+                                selected = selectedCategory == category,
+                                onClick = { selectedCategory = category },
+                                label = { Text(category) },
+                                modifier = Modifier.testTag("vault_cat_${category.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmarks,
+                                contentDescription = "No saved stories",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(42.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (bookmarks.isEmpty()) "Your Offline Vault is Empty" else "No Matching Saved Stories",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (bookmarks.isEmpty()) {
+                                    "Tap the bookmark icon on any news article in the Pulse Dashboard to save its full text and cover image locally for offline access."
+                                } else {
+                                    "Try clearing your search or switching the read/category filter above."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (bookmarks.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                TextButton(
+                                    onClick = {
+                                        filterQuery = ""
+                                        readFilter = VaultReadFilter.ALL
+                                        selectedCategory = "All"
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("vault_reset_filters_button")
+                                ) {
+                                    Text("Reset Filters")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(filtered, key = { it.id }) { article ->
+                    val isSpeakingThis = audioRadio.isPlaying && audioRadio.currentTrackTitle == article.title
+                    SavedArticleVaultCard(
+                        article = article,
+                        dataSaverMode = dataSaverMode,
+                        isCurrentlySpeaking = isSpeakingThis,
+                        onOpenArticle = {
                             onClearArticleAi()
                             readingArticle = article
                             onArticleOpened(article)
-                        }
-                        .testTag("saved_article_card_${article.id}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
-                            AsyncImage(
-                                model = article.imageUrl,
-                                contentDescription = article.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(84.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Surface(
-                                    color = MeridianEmeraldAccent.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = "OFFLINE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MeridianEmeraldAccent,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "${article.countryCode} • ${article.category}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                        },
+                        onToggleReadStatus = {
+                            onToggleReadStatus(article.id, !article.isReadOffline)
+                        },
+                        onEditNote = {
+                            editingNoteArticle = article
+                        },
+                        onToggleListenAloud = {
+                            if (isSpeakingThis) {
+                                audioRadio.stop()
+                            } else {
+                                val script = "${article.title}. Reported by ${article.sourceName}. ${article.offlineBody}"
+                                audioRadio.playSingleScript(article.title, script, languageCode)
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = article.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "${article.sourceName} • ${WorldClockFormatter.relativeTime(article.publishedAtMillis)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        },
+                        onShare = { sharingArticle = article },
+                        onRemoveBookmark = {
+                            if (isSpeakingThis) audioRadio.stop()
+                            onToggleBookmark(article)
                         }
-                        Column {
-                            IconButton(
-                                onClick = { onToggleBookmark(article) },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("remove_saved_${article.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.BookmarkRemove,
-                                    contentDescription = "Remove from offline vault",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            }
-                            IconButton(
-                                onClick = { shareArticleExternally(context, article) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Share,
-                                    contentDescription = "Share saved story"
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -329,7 +476,64 @@ fun SavedOfflineScreen(
                 readingArticle = null
             },
             onSummarize = { onSummarize(active) },
-            onTranslate = { onTranslate(active) }
+            onTranslate = { onTranslate(active) },
+            onPerspectiveMatrix = { onPerspectiveMatrix(active) },
+            onToggleReadStatus = { nextRead ->
+                onToggleReadStatus(active.id, nextRead)
+            }
+        )
+    }
+
+    val noteTarget = editingNoteArticle?.let { sel -> bookmarks.firstOrNull { it.id == sel.id } ?: sel }
+    if (noteTarget != null) {
+        OfflineNoteEditorDialog(
+            article = noteTarget,
+            onDismiss = { editingNoteArticle = null },
+            onSaveNote = { updatedNote ->
+                onSaveBookmarkNote(noteTarget.id, updatedNote)
+                editingNoteArticle = null
+            }
+        )
+    }
+
+    val shareTarget = sharingArticle?.let { sel -> bookmarks.firstOrNull { it.id == sel.id } ?: sel }
+    if (shareTarget != null) {
+        ShareArticleBottomSheet(
+            article = shareTarget,
+            onDismiss = { sharingArticle = null }
+        )
+    }
+
+    if (confirmClearReadDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmClearReadDialog = false },
+            title = { Text("Clear Read Bookmarks?") },
+            text = {
+                Text(
+                    "Remove $readCount article${if (readCount == 1) "" else "s"} marked as read from your local offline vault? Unread bookmarks will remain untouched."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearReadDialog = false
+                        onClearReadBookmarks()
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_clear_read_button")
+                ) {
+                    Text("Clear Read", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmClearReadDialog = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

@@ -24,9 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Translate
@@ -45,6 +48,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,26 +66,21 @@ import com.example.data.local.CachedArticleEntity
 import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
+import com.example.util.ArticleShareFormat
+import com.example.util.ArticleShareHelper
 import com.example.util.WorldClockFormatter
 import com.example.util.rememberAudioBriefingRadio
 
-fun shareArticleExternally(context: Context, article: CachedArticleEntity) {
-    val shareText = buildString {
-        appendLine(article.title)
-        appendLine()
-        appendLine(article.summary)
-        article.sourceUrl?.let {
-            appendLine()
-            append(it)
-        }
-        append("\n\nShared via TriGlobe")
-    }
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, article.title)
-        putExtra(Intent.EXTRA_TEXT, shareText)
-    }
-    context.startActivity(Intent.createChooser(intent, "Share Story"))
+fun shareArticleExternally(
+    context: Context,
+    article: CachedArticleEntity,
+    format: ArticleShareFormat = ArticleShareFormat.SUMMARY_AND_LINK
+) {
+    ArticleShareHelper.shareArticle(
+        context = context,
+        article = article,
+        format = format
+    )
 }
 
 @Composable
@@ -90,7 +92,8 @@ fun ArticleReaderDialog(
     onToggleBookmark: () -> Unit,
     onSummarize: () -> Unit,
     onTranslate: () -> Unit,
-    onPerspectiveMatrix: () -> Unit = {}
+    onPerspectiveMatrix: () -> Unit = {},
+    onToggleReadStatus: ((Boolean) -> Unit)? = null
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -113,7 +116,8 @@ fun ArticleReaderDialog(
                 onToggleBookmark = onToggleBookmark,
                 onSummarize = onSummarize,
                 onTranslate = onTranslate,
-                onPerspectiveMatrix = onPerspectiveMatrix
+                onPerspectiveMatrix = onPerspectiveMatrix,
+                onToggleReadStatus = onToggleReadStatus
             )
         }
     }
@@ -130,10 +134,12 @@ fun ArticleReaderContent(
     onToggleBookmark: () -> Unit,
     onSummarize: () -> Unit,
     onTranslate: () -> Unit,
-    onPerspectiveMatrix: () -> Unit = {}
+    onPerspectiveMatrix: () -> Unit = {},
+    onToggleReadStatus: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
+    var showShareSheet by remember(article.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -178,6 +184,20 @@ fun ArticleReaderContent(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (article.bookmarked && onToggleReadStatus != null) {
+                    IconButton(
+                        onClick = { onToggleReadStatus(!article.isReadOffline) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("reader_toggle_read_button")
+                    ) {
+                        Icon(
+                            imageVector = if (article.isReadOffline) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                            contentDescription = if (article.isReadOffline) "Mark as unread" else "Mark as read",
+                            tint = if (article.isReadOffline) MeridianEmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onToggleBookmark,
                     modifier = Modifier
@@ -191,7 +211,7 @@ fun ArticleReaderContent(
                     )
                 }
                 IconButton(
-                    onClick = { shareArticleExternally(context, article) },
+                    onClick = { showShareSheet = true },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("reader_share_button")
@@ -392,6 +412,43 @@ fun ArticleReaderContent(
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
         Spacer(modifier = Modifier.height(16.dp))
 
+        if (article.personalNote.isNotBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.EditNote,
+                        contentDescription = "Personal offline note",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "MY OFFLINE NOTE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = article.personalNote,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
         Text(
             text = article.offlineBody,
             style = MaterialTheme.typography.bodyLarge,
@@ -440,6 +497,13 @@ fun ArticleReaderContent(
         Spacer(modifier = Modifier.height(18.dp))
         TriGlobeInlineWatermark(
             subtitle = "Global Intelligence Across Time, Sky, and Story."
+        )
+    }
+
+    if (showShareSheet) {
+        ShareArticleBottomSheet(
+            article = article,
+            onDismiss = { showShareSheet = false }
         )
     }
 }

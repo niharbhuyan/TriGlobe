@@ -10,9 +10,10 @@ import androidx.room.RoomDatabase
         CachedArticleEntity::class,
         WeatherCacheEntity::class,
         WorldClockEntity::class,
-        DecisionEvaluationEntity::class
+        DecisionEvaluationEntity::class,
+        DailyNewsDigestEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {

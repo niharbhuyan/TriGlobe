@@ -765,7 +765,7 @@ fun SqlAndCloudDatabaseInspectorCard(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Room SQLite (v2 • 4 Relational Tables) + Firebase Firestore & Auth",
+                            text = "Room SQLite (v3 • 5 Relational Tables) + Firebase Firestore & Auth",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -804,6 +804,12 @@ fun SqlAndCloudDatabaseInspectorCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            SqlTableCountTile(
+                tableName = "daily_news_digests (Morning AI Editions)",
+                rowCount = sqlStats.dailyNewsDigestsCount,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 

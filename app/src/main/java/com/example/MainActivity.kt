@@ -20,6 +20,8 @@ import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -278,6 +280,7 @@ private fun MeridianMainShell(
     val articles by dashboardVm.filteredArticles.collectAsStateWithLifecycle()
     val bookmarks by dashboardVm.bookmarkedArticles.collectAsStateWithLifecycle()
     val decisionEvaluations by dashboardVm.decisionEvaluations.collectAsStateWithLifecycle()
+    val latestDailyDigest by dashboardVm.latestDailyDigest.collectAsStateWithLifecycle()
     val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
     val dailyBriefingState by dashboardVm.dailyBriefingState.collectAsStateWithLifecycle()
     val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
@@ -322,6 +325,8 @@ private fun MeridianMainShell(
     val useNavigationRail = widthSizeClass != WindowWidthSizeClass.Compact
     val isExpandedScreen = widthSizeClass == WindowWidthSizeClass.Expanded
 
+    val unreadBookmarkCount = remember(bookmarks) { bookmarks.count { !it.isReadOffline } }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
@@ -333,10 +338,25 @@ private fun MeridianMainShell(
                             selected = selected,
                             onClick = { navigateTo(item.route) },
                             icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label
-                                )
+                                if (item.route == ROUTE_SAVED && unreadBookmarkCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(if (unreadBookmarkCount > 99) "99+" else unreadBookmarkCount.toString())
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label
+                                    )
+                                }
                             },
                             label = { Text(item.label, maxLines = 1) },
                             modifier = Modifier.testTag("nav_item_${item.route}")
@@ -368,10 +388,25 @@ private fun MeridianMainShell(
                             selected = selected,
                             onClick = { navigateTo(item.route) },
                             icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label
-                                )
+                                if (item.route == ROUTE_SAVED && unreadBookmarkCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(if (unreadBookmarkCount > 99) "99+" else unreadBookmarkCount.toString())
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label
+                                    )
+                                }
                             },
                             label = { Text(item.label) },
                             modifier = Modifier.testTag("rail_item_${item.route}")
@@ -397,6 +432,7 @@ private fun MeridianMainShell(
                             pinnedClocks = pinnedClocks,
                             articles = articles,
                             decisionEvaluations = decisionEvaluations,
+                            latestDailyDigest = latestDailyDigest,
                             dailyBriefingState = dailyBriefingState,
                             articleAiState = articleAiState,
                             isExpandedScreen = isExpandedScreen,
@@ -427,7 +463,13 @@ private fun MeridianMainShell(
                             onArticleOpened = dashboardVm::logArticleRead,
                             onClearArticleAi = dashboardVm::clearArticleAiState,
                             onGenerateDailyBriefing = { deep, search ->
-                                dashboardVm.generateDailyBriefing(settings.languageCode, deep, search)
+                                dashboardVm.generateDailyBriefing(
+                                    languageCode = settings.languageCode,
+                                    deepThinking = deep,
+                                    useSearchGrounding = search,
+                                    watchlistKeywords = settings.watchlistKeywords(),
+                                    isMorningAutoDigest = false
+                                )
                             },
                             onGenerateTravelAdvisory = {
                                 dashboardVm.generateTravelPackingAdvisory(settings.languageCode)
@@ -484,11 +526,19 @@ private fun MeridianMainShell(
                             bookmarks = bookmarks,
                             copy = copy,
                             dataSaverMode = settings.dataSaverMode,
+                            isOnline = isOnline,
+                            languageCode = settings.languageCode,
                             articleAiState = articleAiState,
                             isSignedIn = currentUser != null,
                             isSigningIn = isSigningIn,
                             onGoogleSignIn = triggerGoogleSignIn,
                             onToggleBookmark = dashboardVm::toggleBookmark,
+                            onToggleReadStatus = dashboardVm::toggleBookmarkReadStatus,
+                            onSaveBookmarkNote = dashboardVm::saveBookmarkNote,
+                            onPrefetchAllOffline = { onDone ->
+                                dashboardVm.prefetchAllBookmarksForOffline(onDone)
+                            },
+                            onClearReadBookmarks = dashboardVm::clearReadBookmarks,
                             onArticleOpened = dashboardVm::logArticleRead,
                             onClearArticleAi = dashboardVm::clearArticleAiState,
                             onSummarize = { art ->
@@ -496,6 +546,9 @@ private fun MeridianMainShell(
                             },
                             onTranslate = { art ->
                                 dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = true)
+                            },
+                            onPerspectiveMatrix = { art ->
+                                dashboardVm.analyzeArticlePerspectiveMatrix(art, settings.languageCode)
                             }
                         )
                     }

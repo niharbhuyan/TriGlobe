@@ -12,6 +12,7 @@ import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
+import com.example.data.local.DailyNewsDigestEntity
 import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.MeridianDao
 import com.example.data.local.UserSettingsState
@@ -39,6 +40,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 private const val DASH_TAG = "DashboardVM"
 
@@ -54,7 +60,8 @@ data class SqlDatabaseStats(
     val cachedArticlesCount: Int = 0,
     val weatherCacheCount: Int = 0,
     val worldClocksCount: Int = 0,
-    val decisionEvaluationsCount: Int = 0
+    val decisionEvaluationsCount: Int = 0,
+    val dailyNewsDigestsCount: Int = 0
 )
 
 data class DashboardFilterState(
@@ -122,17 +129,23 @@ class DashboardViewModel(
         .flatMapLatest { state -> dao.observeDecisionEvaluationsByCountry(state.selectedCountryCode) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val latestDailyDigest: StateFlow<DailyNewsDigestEntity?> = _filterState
+        .flatMapLatest { state -> dao.observeLatestDailyDigest(state.selectedCountryCode) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
     val sqlDatabaseStats: StateFlow<SqlDatabaseStats> = combine(
         dao.observeCachedArticleCount(),
         dao.observeWeatherCacheCount(),
         dao.observeWorldClockCount(),
-        dao.observeDecisionEvaluationCount()
-    ) { articles, weatherCount, clocks, decisions ->
+        dao.observeDecisionEvaluationCount(),
+        dao.observeDailyNewsDigestCount()
+    ) { articles, weatherCount, clocks, decisions, digests ->
         SqlDatabaseStats(
             cachedArticlesCount = articles,
             weatherCacheCount = weatherCount,
             worldClocksCount = clocks,
-            decisionEvaluationsCount = decisions
+            decisionEvaluationsCount = decisions,
+            dailyNewsDigestsCount = digests
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SqlDatabaseStats())
 
@@ -199,14 +212,18 @@ class DashboardViewModel(
                 }
                 .collect { cloudItems ->
                     val now = System.currentTimeMillis()
+                    val localById = dao.getBookmarkedArticlesSync().associateBy { it.id }
                     val entities = cloudItems.map { bm ->
                         CoilCacheProvider.prefetchForOffline(appContext, bm.imageUrl)
+                        val resolvedId = bm.articleId.ifBlank { bm.id }
+                        val local = localById[resolvedId]
+                        val remoteBody = bm.offlineBody?.takeIf { it.isNotBlank() } ?: bm.summary
                         CachedArticleEntity(
-                            id = bm.articleId.ifBlank { bm.id },
+                            id = resolvedId,
                             countryCode = bm.countryCode,
                             title = bm.title,
                             summary = bm.summary,
-                            offlineBody = bm.offlineBody ?: bm.summary,
+                            offlineBody = if (local != null && local.offlineBody.length > remoteBody.length) local.offlineBody else remoteBody,
                             category = bm.category,
                             tagsCsv = bm.tags.joinToString(","),
                             imageUrl = bm.imageUrl,
@@ -216,7 +233,11 @@ class DashboardViewModel(
                             publishedAtMillis = bm.createdAt?.toDate()?.time ?: now,
                             fetchedAtMillis = bm.updatedAt?.toDate()?.time ?: now,
                             bookmarked = true,
-                            breaking = false
+                            breaking = false,
+                            bookmarkedAtMillis = local?.bookmarkedAtMillis?.takeIf { it > 0L }
+                                ?: (bm.createdAt?.toDate()?.time ?: now),
+                            isReadOffline = local?.isReadOffline ?: false,
+                            personalNote = local?.personalNote.orEmpty()
                         )
                     }
                     if (entities.isNotEmpty()) {
@@ -377,9 +398,20 @@ class DashboardViewModel(
                 stateName = activeStateName
             )
             newsResult.onSuccess { fetched ->
-                val bookmarkedIds = dao.getBookmarkedIds().toSet()
+                val existingBookmarks = dao.getBookmarkedArticlesSync().associateBy { it.id }
                 val merged = fetched.map { item ->
-                    if (item.id in bookmarkedIds) item.copy(bookmarked = true) else item
+                    val saved = existingBookmarks[item.id]
+                    if (saved != null) {
+                        item.copy(
+                            offlineBody = if (saved.offlineBody.length > item.offlineBody.length) saved.offlineBody else item.offlineBody,
+                            bookmarked = true,
+                            bookmarkedAtMillis = saved.bookmarkedAtMillis,
+                            isReadOffline = saved.isReadOffline,
+                            personalNote = saved.personalNote
+                        )
+                    } else {
+                        item
+                    }
                 }
                 dao.upsertArticles(merged)
                 if (!settings.dataSaverMode) {
@@ -405,17 +437,64 @@ class DashboardViewModel(
                 else -> null
             }
             _filterState.update { it.copy(isRefreshing = false, syncStatusMessage = statusMsg) }
+
+            // Automatically ensure today's personalized Morning 'Daily News Digest' is generated & displayed
+            ensureMorningDailyNewsDigest(settings = settings)
+        }
+    }
+
+    /**
+     * Automatically loads or generates today's personalized morning 'Daily News Digest' summary
+     * for the active country/state using Gemini and persists it in SQLite (`daily_news_digests`).
+     */
+    fun ensureMorningDailyNewsDigest(settings: UserSettingsState, forceRegenerate: Boolean = false) {
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val tz = TimeZone.getTimeZone(country.zoneId)
+        val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
+        val digestId = "${country.code}_${state.selectedStateName.ifBlank { "NATIONAL" }}_${dateKey}_${settings.languageCode}"
+
+        viewModelScope.launch {
+            if (!forceRegenerate) {
+                val cachedDigest = dao.getDailyDigestById(digestId)
+                if (cachedDigest != null && cachedDigest.digestBody.isNotBlank()) {
+                    if (_dailyBriefingState.value is AiTextUiState.Idle) {
+                        _dailyBriefingState.value = AiTextUiState.Success(cachedDigest.digestBody)
+                    }
+                    return@launch
+                }
+            }
+            if (_dailyBriefingState.value is AiTextUiState.Loading || _dailyBriefingState.value is AiTextUiState.Streaming) {
+                return@launch
+            }
+            generateDailyBriefing(
+                languageCode = settings.languageCode,
+                deepThinking = false,
+                useSearchGrounding = false,
+                watchlistKeywords = settings.watchlistKeywords(),
+                isMorningAutoDigest = !forceRegenerate
+            )
         }
     }
 
     fun toggleBookmark(article: CachedArticleEntity) {
         val nextBookmarked = !article.bookmarked
+        val now = System.currentTimeMillis()
         viewModelScope.launch {
-            dao.setBookmarkFlag(article.id, nextBookmarked)
+            val updated = article.copy(
+                bookmarked = nextBookmarked,
+                bookmarkedAtMillis = if (nextBookmarked) now else 0L,
+                isReadOffline = if (nextBookmarked) article.isReadOffline else false
+            )
+            // Upsert the full article payload so offlineBody & metadata are guaranteed saved locally in Room
+            dao.upsertArticle(updated)
             if (nextBookmarked) {
-                CoilCacheProvider.prefetchForOffline(appContext, article.imageUrl)
+                CoilCacheProvider.prefetchForOffline(appContext, updated.imageUrl)
+                _filterState.update {
+                    it.copy(syncStatusMessage = "Saved offline: ${article.title.take(42)}")
+                }
                 if (isSignedIn) {
-                    cloudSync.saveBookmark(article.copy(bookmarked = true))
+                    cloudSync.saveBookmark(updated)
                     cloudSync.logAnalyticsEvent(
                         eventType = "BOOKMARK_SAVED",
                         category = article.category,
@@ -425,9 +504,59 @@ class DashboardViewModel(
                     )
                 }
             } else {
+                _filterState.update {
+                    it.copy(syncStatusMessage = "Removed from local Offline Vault.")
+                }
                 if (isSignedIn) {
                     cloudSync.removeBookmark(article.id)
                 }
+            }
+        }
+    }
+
+    fun toggleBookmarkReadStatus(articleId: String, isRead: Boolean) {
+        viewModelScope.launch {
+            dao.setArticleReadStatus(articleId, isRead)
+        }
+    }
+
+    fun saveBookmarkNote(articleId: String, note: String) {
+        viewModelScope.launch {
+            dao.updateArticlePersonalNote(articleId, note.trim().take(500))
+        }
+    }
+
+    fun prefetchAllBookmarksForOffline(onComplete: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val saved = dao.getBookmarkedArticlesSync()
+            var imageCount = 0
+            saved.forEach { article ->
+                if (!article.imageUrl.isNullOrBlank()) {
+                    CoilCacheProvider.prefetchForOffline(appContext, article.imageUrl)
+                    imageCount++
+                }
+            }
+            val msg = if (saved.isEmpty()) {
+                "No bookmarked articles to cache yet."
+            } else {
+                "Verified ${saved.size} saved stories & queued $imageCount cover images for offline access."
+            }
+            _filterState.update { it.copy(syncStatusMessage = msg) }
+            onComplete(msg)
+        }
+    }
+
+    fun clearReadBookmarks() {
+        viewModelScope.launch {
+            val readIds = dao.getBookmarkedArticlesSync()
+                .filter { it.isReadOffline }
+                .map { it.id }
+            dao.clearReadBookmarks()
+            if (isSignedIn) {
+                readIds.forEach { id -> cloudSync.removeBookmark(id) }
+            }
+            _filterState.update {
+                it.copy(syncStatusMessage = "Cleared ${readIds.size} read bookmarks from Offline Vault.")
             }
         }
     }
@@ -483,32 +612,73 @@ class DashboardViewModel(
     }
 
     /**
-     * Generates a personalized daily news & weather briefing using low-latency Flash-Lite,
-     * Google Search Grounding, or Deep Thinking depending on user selection.
+     * Generates a personalized 'Daily News Digest' morning summary on the home screen using Gemini
+     * (Flash-Lite, Google Search Grounding, or Deep Thinking) tailored to the user's region,
+     * watchlist topics, bookmarked interests, and live morning weather telemetry.
      */
-    fun generateDailyBriefing(languageCode: String, deepThinking: Boolean = false, useSearchGrounding: Boolean = false) {
-        val country = CountryCatalog.byCode(_filterState.value.selectedCountryCode)
+    fun generateDailyBriefing(
+        languageCode: String,
+        deepThinking: Boolean = false,
+        useSearchGrounding: Boolean = false,
+        watchlistKeywords: List<String> = emptyList(),
+        isMorningAutoDigest: Boolean = false
+    ) {
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
-        val topHeadlines = filteredArticles.value.take(6).joinToString("\n") { "- [${it.category}] ${it.title}" }
+        val tz = TimeZone.getTimeZone(country.zoneId)
+        val cal = Calendar.getInstance(tz)
+        val localHour = cal.get(Calendar.HOUR_OF_DAY)
+        val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
+        val friendlyDate = SimpleDateFormat("EEEE, MMM d", Locale.US).apply { timeZone = tz }.format(Date())
+        val digestId = "${country.code}_${state.selectedStateName.ifBlank { "NATIONAL" }}_${dateKey}_$languageCode"
+
+        val greetingHeadline = when (localHour) {
+            in 4..11 -> "Good Morning • ${country.capitalCity} Morning Edition ($friendlyDate)"
+            in 12..16 -> "Good Afternoon • ${country.capitalCity} Daily News Digest ($friendlyDate)"
+            else -> "Evening Update • ${country.capitalCity} Daily News Digest ($friendlyDate)"
+        }
+
+        val topHeadlines = filteredArticles.value.take(6).joinToString("\n") { "- [${it.category}] ${it.title} (${it.sourceName})" }
+        val bookmarkedTopics = bookmarkedArticles.value.take(3).map { it.category }.distinct()
+        val personalizedTopics = (watchlistKeywords + bookmarkedTopics + listOf(state.selectedCategory))
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("All", ignoreCase = true) }
+            .distinct()
+            .ifEmpty { listOf("World", "Technology", "Weather", "Business") }
+
         val weatherSummary = currentWeather.value?.let {
-            "${it.cityName}: ${it.tempCelsius.toInt()}°C, ${it.conditionLabel}, wind ${it.windKph.toInt()} km/h"
-        } ?: "Weather telemetry pending"
+            "${it.cityName}: ${it.tempCelsius.toInt()}°C (feels like ${it.feelsLikeCelsius.toInt()}°C), ${it.conditionLabel}, wind ${it.windKph.toInt()} km/h, UV ${it.uvIndex.toInt()}"
+        } ?: "Live regional weather telemetry syncing"
 
         val prompt = """
-            Prepare a personalized daily executive news & weather briefing for ${country.name} (${country.capitalCity}) in $langName.
-            Current weather: $weatherSummary.
-            Cached headlines:
-            ${topHeadlines.ifBlank { "Use latest verified national headlines for ${country.name}." }}
+            Generate a personalized morning 'Daily News Digest' summary for ${country.name} (${country.capitalCity}) on $friendlyDate in $langName.
+            Reader's Personalized Focus Topics & Watchlist: ${personalizedTopics.joinToString(", ")}.
+            Morning Sky & Weather Telemetry: $weatherSummary.
+            Top Regional & Global Headlines:
+            ${topHeadlines.ifBlank { "Use the latest verified national and international morning headlines for ${country.name}." }}
 
-            Format into 3 crisp bullet takeaways + 1 practical weather & travel advisory.
+            Format clearly for the home screen morning digest:
+            1. 🌅 Morning Lead & Top 3 Personalized Stories (tailored to ${personalizedTopics.joinToString(", ")})
+            2. 🌤️ Morning Sky & Commute Outlook for ${country.capitalCity}
+            3. 🎯 Today's Key Watchlist Takeaway (1 crisp actionable sentence)
         """.trimIndent()
+
+        val modeLabel = when {
+            useSearchGrounding -> "SEARCH_GROUNDED"
+            deepThinking -> "DEEP_THINKING"
+            isMorningAutoDigest -> "MORNING_AUTO"
+            else -> "FAST_LITE"
+        }
 
         viewModelScope.launch {
             _dailyBriefingState.value = AiTextUiState.Loading
             try {
+                var finalDigestText = ""
                 if (useSearchGrounding) {
                     val result = geminiRepo.generateSearchGroundedBrief(prompt)
                     result.onSuccess { text ->
+                        finalDigestText = text
                         _dailyBriefingState.value = AiTextUiState.Success(text)
                     }.onFailure { err ->
                         _dailyBriefingState.value = AiTextUiState.Error(err.localizedMessage ?: "Search grounding failed.")
@@ -524,24 +694,43 @@ class DashboardViewModel(
                         latest = partial
                         _dailyBriefingState.value = AiTextUiState.Streaming(partial)
                     }
+                    finalDigestText = latest
                     _dailyBriefingState.value = AiTextUiState.Success(latest)
                 }
+
+                if (finalDigestText.isNotBlank()) {
+                    dao.upsertDailyDigest(
+                        DailyNewsDigestEntity(
+                            digestId = digestId,
+                            countryCode = country.code,
+                            stateName = state.selectedStateName,
+                            dateKey = dateKey,
+                            languageCode = languageCode,
+                            morningGreeting = greetingHeadline,
+                            digestBody = finalDigestText,
+                            focusTopicsCsv = personalizedTopics.joinToString(","),
+                            generationMode = modeLabel,
+                            generatedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
+
                 if (isSignedIn) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AI_QUERY",
-                        category = "Briefing",
+                        category = "DailyNewsDigest",
                         countryCode = country.code,
                         durationSeconds = 12,
-                        detailLabel = if (deepThinking) "Deep Briefing" else if (useSearchGrounding) "Search Briefing" else "Fast Briefing"
+                        detailLabel = "Daily News Digest ($modeLabel)"
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                _dailyBriefingState.value = AiTextUiState.Error("Briefing timed out. Please retry.")
+                _dailyBriefingState.value = AiTextUiState.Error("Daily News Digest timed out. Tap Refresh Digest to retry.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(DASH_TAG, "Daily briefing failed", e)
-                _dailyBriefingState.value = AiTextUiState.Error(e.localizedMessage ?: "Briefing generation failed.")
+                Log.e(DASH_TAG, "Daily News Digest failed", e)
+                _dailyBriefingState.value = AiTextUiState.Error(e.localizedMessage ?: "Daily News Digest generation failed.")
             }
         }
     }

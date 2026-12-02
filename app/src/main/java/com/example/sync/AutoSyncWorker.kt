@@ -53,15 +53,22 @@ class AutoSyncWorker(
             )
             val dao = MeridianDatabase.getInstance(applicationContext).meridianDao()
 
+            // Adaptive Bandwidth Optimization: detect metered cellular/hotspot connections
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val isUnmetered = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            val lowBandwidthActive = settings.dataSaverMode || !isUnmetered
+
             var anySuccess = false
 
-            // 1. Live Weather sync for primary country/state + all pinned world-clock countries
+            // 1. Live Weather sync for primary country/state + pinned world-clock countries (capped adaptively on metered networks)
             val weatherService = WeatherApiService()
             val pinnedCountries = dao.observePinnedClocks().first()
                 .map { CountryCatalog.byCode(it.countryCode) }
+            val maxWeatherZones = if (lowBandwidthActive) 3 else 6
             val countriesToSyncWeather = (listOf(primaryCountry) + pinnedCountries)
                 .distinctBy { it.code }
-                .take(6)
+                .take(maxWeatherZones)
 
             for (country in countriesToSyncWeather) {
                 weatherService.fetchLiveWeather(country).onSuccess { weather ->
@@ -79,24 +86,40 @@ class AutoSyncWorker(
                 }
             }
 
-            // 2. Live World News sync + preserve bookmarks + prefetch offline images + breaking alert
+            // 2. Live World News sync + preserve bookmarks + adaptive offline image prefetch + breaking alert
             val newsSource = WorldNewsRemoteSource()
             newsSource.fetchCountryNews(
                 country = primaryCountry,
                 category = "All",
-                dataSaverMode = settings.dataSaverMode,
+                dataSaverMode = lowBandwidthActive,
                 stateName = settings.preferredState
             ).onSuccess { fresh ->
                 anySuccess = true
-                val bookmarkedIds = dao.getBookmarkedIds().toSet()
+                val existingBookmarks = dao.getBookmarkedArticlesSync().associateBy { it.id }
                 val merged = fresh.map { article ->
-                    if (article.id in bookmarkedIds) article.copy(bookmarked = true) else article
+                    val saved = existingBookmarks[article.id]
+                    if (saved != null) {
+                        article.copy(
+                            offlineBody = if (saved.offlineBody.length > article.offlineBody.length) saved.offlineBody else article.offlineBody,
+                            bookmarked = true,
+                            bookmarkedAtMillis = saved.bookmarkedAtMillis,
+                            isReadOffline = saved.isReadOffline,
+                            personalNote = saved.personalNote
+                        )
+                    } else {
+                        article
+                    }
                 }
                 dao.upsertArticles(merged)
 
-                // Prefetch top images into Coil's 75 MB disk cache for offline viewing
-                if (!settings.dataSaverMode) {
-                    merged.take(6).forEach { article ->
+                // Adaptive prefetch into Coil's 75 MB disk cache: skip on Data Saver, cap at 2 on metered cellular, 6 on Wi-Fi
+                val prefetchCount = when {
+                    settings.dataSaverMode -> 0
+                    !isUnmetered -> 2
+                    else -> 6
+                }
+                if (prefetchCount > 0) {
+                    merged.take(prefetchCount).forEach { article ->
                         CoilCacheProvider.prefetchForOffline(applicationContext, article.imageUrl)
                     }
                 }

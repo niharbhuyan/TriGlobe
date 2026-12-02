@@ -22,7 +22,7 @@ interface MeridianDao {
         """
         SELECT * FROM cached_articles
         WHERE bookmarked = 1
-        ORDER BY fetchedAtMillis DESC
+        ORDER BY bookmarkedAtMillis DESC, fetchedAtMillis DESC
         """
     )
     fun observeBookmarkedArticles(): Flow<List<CachedArticleEntity>>
@@ -33,14 +33,26 @@ interface MeridianDao {
     @Query("SELECT id FROM cached_articles WHERE bookmarked = 1")
     suspend fun getBookmarkedIds(): List<String>
 
+    @Query("SELECT * FROM cached_articles WHERE bookmarked = 1")
+    suspend fun getBookmarkedArticlesSync(): List<CachedArticleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticles(articles: List<CachedArticleEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticle(article: CachedArticleEntity)
 
-    @Query("UPDATE cached_articles SET bookmarked = :bookmarked WHERE id = :articleId")
-    suspend fun setBookmarkFlag(articleId: String, bookmarked: Boolean)
+    @Query("UPDATE cached_articles SET bookmarked = :bookmarked, bookmarkedAtMillis = :bookmarkedAtMillis WHERE id = :articleId")
+    suspend fun setBookmarkFlag(articleId: String, bookmarked: Boolean, bookmarkedAtMillis: Long = 0L)
+
+    @Query("UPDATE cached_articles SET isReadOffline = :isRead WHERE id = :articleId")
+    suspend fun setArticleReadStatus(articleId: String, isRead: Boolean)
+
+    @Query("UPDATE cached_articles SET personalNote = :note WHERE id = :articleId")
+    suspend fun updateArticlePersonalNote(articleId: String, note: String)
+
+    @Query("UPDATE cached_articles SET bookmarked = 0, bookmarkedAtMillis = 0, isReadOffline = 0 WHERE bookmarked = 1 AND isReadOffline = 1")
+    suspend fun clearReadBookmarks()
 
     @Query("DELETE FROM cached_articles WHERE bookmarked = 0 AND fetchedAtMillis < :cutoffMillis")
     suspend fun purgeStaleEphemeralArticles(cutoffMillis: Long)
@@ -95,4 +107,23 @@ interface MeridianDao {
 
     @Query("SELECT COUNT(*) FROM decision_evaluations")
     fun observeDecisionEvaluationCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM daily_news_digests
+        WHERE countryCode = :countryCode
+        ORDER BY generatedAtMillis DESC
+        LIMIT 1
+        """
+    )
+    fun observeLatestDailyDigest(countryCode: String): Flow<DailyNewsDigestEntity?>
+
+    @Query("SELECT * FROM daily_news_digests WHERE digestId = :digestId LIMIT 1")
+    suspend fun getDailyDigestById(digestId: String): DailyNewsDigestEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyDigest(digest: DailyNewsDigestEntity)
+
+    @Query("SELECT COUNT(*) FROM daily_news_digests")
+    fun observeDailyNewsDigestCount(): Flow<Int>
 }

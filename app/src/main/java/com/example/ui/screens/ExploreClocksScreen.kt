@@ -347,6 +347,31 @@ fun ExploreClocksScreen(
             }
         }
 
+        // Saved Multi-City World Clocks & Interactive Time-Zone Converter Suite
+        item {
+            com.example.ui.components.SavedWorldClocksAndConverterCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                allWeather = allWeather,
+                tempUnit = tempUnit,
+                nowMillis = nowMillis,
+                onSelectCountry = onSelectCountry,
+                onAddSavedCity = { cityInfo ->
+                    val alreadyPinned = cityInfo.zoneId in pinnedZones
+                    onTogglePin(cityInfo, alreadyPinned)
+                },
+                onRemoveSavedCity = { clockEntity ->
+                    val cInfo = CountryCatalog.byCode(clockEntity.countryCode).copy(
+                        capitalCity = clockEntity.cityName,
+                        zoneId = clockEntity.zoneId,
+                        latitude = clockEntity.latitude,
+                        longitude = clockEntity.longitude
+                    )
+                    onTogglePin(cInfo, true)
+                }
+            )
+        }
+
         // Interactive Google Maps Platform & Geospatial Pin Canvas
         item {
             com.example.ui.components.InteractiveGoogleMapsPlatformCard(
