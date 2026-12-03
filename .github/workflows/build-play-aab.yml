@@ -1,0 +1,83 @@
+name: Build Signed Play Store AAB
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-aab:
+    name: Build & Sign Google Play AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare keystores and signing environment
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            echo "$UPLOAD_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "SIGNING_MODE=production_secret" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore my-upload-key.jks -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 -alias upload \
+              -storepass "${SECRET_STORE_PASSWORD:-android}" \
+              -keypass "${SECRET_KEY_PASSWORD:-android}" \
+              -dname "CN=TriGlobe, OU=Mobile, O=NiharSales, L=Global, ST=State, C=US"
+            echo "SIGNING_MODE=ci_generated_key" >> "$GITHUB_ENV"
+          fi
+          echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD:-android}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD:-android}" >> "$GITHUB_ENV"
+
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build signed Release AAB
+        run: ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Verify AAB signature and assemble Play Store kit
+        run: |
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab
+          mkdir -p play_store_kit
+          cp app/build/outputs/bundle/release/app-release.aab play_store_kit/triglobe-release.aab
+          cp app-ads.txt play_store_kit/app-ads.txt
+          cp public/privacy-policy.html play_store_kit/privacy-policy.html
+          if command -v convert >/dev/null 2>&1 && [ -f app/src/main/res/drawable/ic_triglobe_official_logo.png ]; then
+            convert app/src/main/res/drawable/ic_triglobe_official_logo.png -resize 512x512! PNG32:play_store_kit/app_icon_512.png
+          fi
+          ls -lh play_store_kit/
+
+      - name: Upload Signed AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: triglobe-signed-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload Complete Play Store Release Kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: triglobe-play-store-release-kit
+          path: play_store_kit/
+          if-no-files-found: error
