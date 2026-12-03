@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-aab:
@@ -86,6 +86,16 @@ jobs:
           name: triglobe-play-store-release-kit
           path: play_store_release_kit/
           if-no-files-found: error
+
+      - name: Publish Signed AAB to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "triglobe-v1.0" \
+            app/build/outputs/bundle/release/app-release.aab \
+            --title "TriGlobe v1.0 Signed Play Store AAB" \
+            --notes "Signed Google Play App Bundle for com.niharsales.triglobe (versionCode 1, versionName 1.0)" \
+            || gh release upload "triglobe-v1.0" app/build/outputs/bundle/release/app-release.aab --clobber
 
   unit-tests:
     name: Run Unit & Robolectric Tests
