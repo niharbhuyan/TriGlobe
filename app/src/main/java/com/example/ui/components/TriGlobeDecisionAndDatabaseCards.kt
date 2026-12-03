@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CompassCalibration
 import androidx.compose.material.icons.filled.Directions
-import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Navigation
@@ -173,7 +173,7 @@ fun SortScoreDecideRubricCard(
                         Spacer(Modifier.width(6.dp))
                         Text("Scoring…", style = MaterialTheme.typography.labelMedium)
                     } else {
-                        Icon(Icons.Filled.FactCheck, null, Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.FactCheck, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Score & Sort", style = MaterialTheme.typography.labelMedium)
                     }
@@ -846,7 +846,7 @@ fun SqlAndCloudDatabaseInspectorCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
-                    Icon(Icons.Filled.FactCheck, null, Modifier.size(15.dp))
+                    Icon(Icons.AutoMirrored.Filled.FactCheck, null, Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("Score to SQL", style = MaterialTheme.typography.labelMedium)
                 }

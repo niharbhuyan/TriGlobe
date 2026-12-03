@@ -127,8 +127,8 @@ object EnterpriseSecurityAndArchitectureEngine {
 
         return MfaAssuranceStatus(
             factor1OAuthVerified = oauthVerified,
-            factor1ProviderLabel = if (oauthVerified) {
-                "OAuth 2.0 / OIDC (Google CredentialManager • ${user?.email ?: "Verified UID"})"
+            factor1ProviderLabel = if (user != null) {
+                "OAuth 2.0 / OIDC (Google CredentialManager • ${user.email ?: "Verified UID"})"
             } else {
                 "Not Signed In (Tap Sign in with Google)"
             },

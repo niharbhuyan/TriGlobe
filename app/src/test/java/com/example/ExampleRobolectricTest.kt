@@ -183,4 +183,42 @@ class ExampleRobolectricTest {
     assertTrue(collectionPayload.contains("TriGlobe Bookmarked Reading List (1 story)"))
     assertTrue(collectionPayload.contains("Note: Check coastal alerts before Friday flight."))
   }
+
+  @Test
+  fun `currency mapping and encrypted travel journal vault persist cleanly`() = runBlocking<Unit> {
+    assertEquals("INR", com.example.data.remote.CurrencyAndHazardRemoteSource.currencyForCountry("IN"))
+    assertEquals("JPY", com.example.data.remote.CurrencyAndHazardRemoteSource.currencyForCountry("JP"))
+    assertEquals("EUR", com.example.data.remote.CurrencyAndHazardRemoteSource.currencyForCountry("DE"))
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val journalRepo = com.example.data.local.EncryptedJournalRepository(context)
+    journalRepo.addEntry("IN", "Mumbai Transit Check", "Confirm airport express schedule.")
+    val entries = journalRepo.entriesFlow.first()
+    val saved = entries.firstOrNull { it.title == "Mumbai Transit Check" }
+    assertTrue("Expected saved travel journal entry", saved != null)
+    assertEquals("IN", saved?.countryCode)
+    saved?.let { journalRepo.deleteEntry(it.id) }
+    val afterDelete = journalRepo.entriesFlow.first()
+    assertFalse(afterDelete.any { it.id == saved?.id })
+  }
+
+  @Test
+  fun `explore global intelligence module and control privacy policy card render cleanly`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("global_intelligence_expansion_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_encrypted_journal").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("journal_title_input").assertExists()
+
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("play_compliance_privacy_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("open_privacy_policy_button").assertExists()
+  }
 }

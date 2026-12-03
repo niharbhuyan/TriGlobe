@@ -71,12 +71,12 @@ class AudioBriefingRadioController(context: Context) {
         if (tracks.isEmpty()) return
         playlist = tracks
         val locale = when (languageCode) {
-            "es" -> Locale("es", "ES")
+            "es" -> Locale.forLanguageTag("es-ES")
             "fr" -> Locale.FRENCH
             "de" -> Locale.GERMAN
-            "hi" -> Locale("hi", "IN")
+            "hi" -> Locale.forLanguageTag("hi-IN")
             "ja" -> Locale.JAPANESE
-            "ar" -> Locale("ar")
+            "ar" -> Locale.forLanguageTag("ar")
             else -> Locale.US
         }
         if (isReady) {

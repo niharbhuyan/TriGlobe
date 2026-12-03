@@ -28,7 +28,7 @@ import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
@@ -800,7 +800,7 @@ fun GlobalMeetingPlannerAndComparatorCard(
                 FilterChip(
                     selected = activeToolTab == "COMPARE",
                     onClick = { activeToolTab = "COMPARE" },
-                    leadingIcon = { Icon(Icons.Filled.CompareArrows, null, Modifier.size(16.dp)) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.CompareArrows, null, Modifier.size(16.dp)) },
                     label = { Text("Region Comparator") },
                     modifier = Modifier.testTag("tab_region_comparator")
                 )

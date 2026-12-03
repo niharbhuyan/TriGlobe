@@ -30,9 +30,12 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Login
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
@@ -335,7 +338,7 @@ fun ControlPanelScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("switch_google_account_button")
                             ) {
-                                Icon(Icons.Filled.Login, null, Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Login, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Switch Account")
                             }
@@ -372,7 +375,7 @@ fun ControlPanelScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Text("Connecting Google Account…")
                             } else {
-                                Icon(Icons.Filled.Login, null, Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Login, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.sign_in_google))
                             }
@@ -780,6 +783,60 @@ fun ControlPanelScreen(
                         Icon(Icons.Filled.NotificationsActive, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Send Test Urgent Weather Alert")
+                    }
+                }
+            }
+        }
+
+        // 7. Google Play Publication & Privacy Policy Compliance Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("play_compliance_privacy_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Policy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("Privacy Policy & Play Compliance", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Package: com.niharsales.triglobe • v1.0",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = "TriGlobe follows Google Play data safety standards: zero broad storage permissions (Photo Picker only), Android Keystore AES-256-GCM encryption, and Firestore zero-trust rules.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://ais-dev-ipkt2x2wldee3dt7qk55fw-613265325843.asia-east1.run.app/privacy-policy.html")
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_privacy_policy_button")
+                    ) {
+                        Icon(Icons.Filled.Policy, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("View Privacy Policy")
                     }
                 }
             }

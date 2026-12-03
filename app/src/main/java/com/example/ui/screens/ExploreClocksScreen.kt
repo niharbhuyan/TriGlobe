@@ -402,6 +402,13 @@ fun ExploreClocksScreen(
             )
         }
 
+        // Live FX Currency & Economic Pulse, USGS Seismic Hazard Radar, and AES-256 Travel Journal
+        item {
+            com.example.ui.components.GlobalIntelligenceExpansionCard(
+                activeCountry = activeCountry
+            )
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(

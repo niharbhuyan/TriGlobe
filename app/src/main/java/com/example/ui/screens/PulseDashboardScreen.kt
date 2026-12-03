@@ -34,7 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.LocationCity
-import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
@@ -446,7 +446,7 @@ private fun DashboardFeedColumn(
                                     Text("Signing in…", style = MaterialTheme.typography.labelMedium)
                                 } else {
                                     Icon(
-                                        imageVector = Icons.Filled.Login,
+                                        imageVector = Icons.AutoMirrored.Filled.Login,
                                         contentDescription = "Sign in with Google",
                                         modifier = Modifier.size(16.dp)
                                     )
