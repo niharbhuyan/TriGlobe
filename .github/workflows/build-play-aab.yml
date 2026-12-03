@@ -27,6 +27,12 @@ jobs:
       - name: Set up Android SDK & Licenses
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -46,14 +52,11 @@ jobs:
             keytool -genkeypair -v -keystore my-upload-key.jks -storetype PKCS12 \
               -keyalg RSA -keysize 2048 -validity 10000 -alias upload \
               -storepass "${SECRET_STORE_PASSWORD:-android}" \
-              -keypass "${KEY_PASSWORD:-android}" \
+              -keypass "${SECRET_KEY_PASSWORD:-android}" \
               -dname "CN=TriGlobe, OU=Mobile, O=NiharSales, L=Global, ST=State, C=US"
           fi
           echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD:-android}" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD:-android}" >> "$GITHUB_ENV"
-
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build signed Release AAB
         run: ./gradlew :app:bundleRelease --no-daemon
@@ -83,3 +86,31 @@ jobs:
           name: triglobe-play-store-release-kit
           path: play_store_release_kit/
           if-no-files-found: error
+
+  unit-tests:
+    name: Run Unit & Robolectric Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK & Licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          ./gradlew :app:testDebugUnitTest --no-daemon
