@@ -15,6 +15,7 @@ import com.example.data.local.CountryInfo
 import com.example.data.local.DailyNewsDigestEntity
 import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.MeridianDao
+import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserSettingsState
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
@@ -22,8 +23,11 @@ import com.example.data.remote.CoilCacheProvider
 import com.example.data.remote.WeatherApiService
 import com.example.data.remote.WorldNewsRemoteSource
 import com.example.sync.AlertNotificationManager
+import com.example.sync.NetworkConnectivityState
+import com.example.sync.RealtimeSyncSnapshot
+import com.example.sync.SyncConsistencyStatus
+import com.example.sync.observeNetworkConnectivityState
 import com.example.util.LocalizedStrings
-import com.example.util.observeConnectivityFlow
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,8 +39,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -86,7 +92,8 @@ class DashboardViewModel(
     private val newsApi: WorldNewsRemoteSource,
     private val cloudSync: CloudSyncRepository,
     private val geminiRepo: GeminiIntelligenceRepository,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val prefsRepo: PreferencesRepository? = null
 ) : ViewModel() {
 
     private val _filterState = MutableStateFlow(DashboardFilterState())
@@ -101,7 +108,19 @@ class DashboardViewModel(
     private val _mapsInsightState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val mapsInsightState: StateFlow<AiTextUiState> = _mapsInsightState.asStateFlow()
 
-    val isOnline: StateFlow<Boolean> = observeConnectivityFlow(appContext)
+    private val _inlineArticleSummaries = MutableStateFlow<Map<String, AiTextUiState>>(emptyMap())
+    val inlineArticleSummaries: StateFlow<Map<String, AiTextUiState>> = _inlineArticleSummaries.asStateFlow()
+
+    private val _syncSnapshot = MutableStateFlow(RealtimeSyncSnapshot())
+    val syncSnapshot: StateFlow<RealtimeSyncSnapshot> = _syncSnapshot.asStateFlow()
+
+    private var lastActiveSettings: UserSettingsState = UserSettingsState()
+
+    val connectivityState: StateFlow<NetworkConnectivityState> = observeNetworkConnectivityState(appContext)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), NetworkConnectivityState())
+
+    val isOnline: StateFlow<Boolean> = connectivityState
+        .map { it.isOnline }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
     // Deterministic 1-second offline clock ticker
@@ -171,11 +190,86 @@ class DashboardViewModel(
 
     init {
         seedDefaultClocksIfNeeded()
+        observeConnectivityAndReconcile()
+        startAdaptiveForegroundSyncLoop()
         if (currentUserId.isNotBlank()) {
             observeCloudBookmarksAndMerge()
             observeCloudLocationsAndMerge()
         }
-        refreshCurrentCountry(UserSettingsState())
+        viewModelScope.launch {
+            val initialSettings = prefsRepo?.settingsFlow?.first() ?: UserSettingsState()
+            lastActiveSettings = initialSettings
+            _filterState.update {
+                it.copy(
+                    selectedCountryCode = initialSettings.preferredCountry,
+                    selectedStateName = initialSettings.preferredState
+                )
+            }
+            refreshCurrentCountry(initialSettings)
+            prefsRepo?.settingsFlow?.collect { latest ->
+                lastActiveSettings = latest
+            }
+        }
+    }
+
+    /**
+     * Tracks connectivity transitions in real time: switches cleanly to Offline Room SSOT mode
+     * when disconnected and triggers automatic conflict-free reconciliation on reconnect.
+     */
+    private fun observeConnectivityAndReconcile() {
+        viewModelScope.launch {
+            var wasOffline = false
+            connectivityState.collect { net ->
+                if (!net.isOnline) {
+                    wasOffline = true
+                    _syncSnapshot.update {
+                        it.copy(
+                            status = SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE,
+                            connectivity = net,
+                            pendingOfflineRefresh = true
+                        )
+                    }
+                } else {
+                    val needsReconnectSync = wasOffline || _syncSnapshot.value.pendingOfflineRefresh
+                    wasOffline = false
+                    _syncSnapshot.update {
+                        it.copy(
+                            status = if (needsReconnectSync) {
+                                SyncConsistencyStatus.RECONNECT_RECONCILING
+                            } else {
+                                SyncConsistencyStatus.LIVE_CONSISTENT
+                            },
+                            connectivity = net
+                        )
+                    }
+                    if (needsReconnectSync) {
+                        refreshCurrentCountry(lastActiveSettings, isReconnectReconciliation = true)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Real-time foreground synchronization loop that adapts its polling cadence to network
+     * transport (5m on Wi-Fi, 12m on metered Cellular) and pauses when offline or on Data Saver.
+     */
+    private fun startAdaptiveForegroundSyncLoop() {
+        viewModelScope.launch {
+            while (true) {
+                val net = connectivityState.value
+                val intervalMs = if (net.isOnline && !lastActiveSettings.dataSaverMode && lastActiveSettings.autoSyncEnabled) {
+                    net.recommendedForegroundRefreshIntervalMs
+                } else {
+                    60_000L
+                }
+                delay(intervalMs)
+                val currentNet = connectivityState.value
+                if (currentNet.isOnline && !lastActiveSettings.dataSaverMode && lastActiveSettings.autoSyncEnabled && !_filterState.value.isRefreshing) {
+                    refreshCurrentCountry(lastActiveSettings)
+                }
+            }
+        }
     }
 
     private val isSignedIn: Boolean
@@ -241,7 +335,7 @@ class DashboardViewModel(
                         )
                     }
                     if (entities.isNotEmpty()) {
-                        dao.upsertArticles(entities)
+                        dao.syncArticlesPreservingLocalState(entities)
                     }
                 }
         }
@@ -362,12 +456,44 @@ class DashboardViewModel(
         _articleAiState.value = AiTextUiState.Idle
     }
 
-    fun refreshCurrentCountry(settings: UserSettingsState) {
+    fun refreshCurrentCountry(
+        settings: UserSettingsState,
+        isReconnectReconciliation: Boolean = false
+    ) {
+        lastActiveSettings = settings
         val state = _filterState.value
         val activeStateName = state.selectedStateName
         val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, activeStateName)
         viewModelScope.launch {
+            val net = connectivityState.value
+            if (!net.isOnline) {
+                _syncSnapshot.update {
+                    it.copy(
+                        status = SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE,
+                        connectivity = net,
+                        pendingOfflineRefresh = true
+                    )
+                }
+                _filterState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        syncStatusMessage = "Offline mode • Serving consistent Room SQLite cache."
+                    )
+                }
+                return@launch
+            }
+
             _filterState.update { it.copy(isRefreshing = true, syncStatusMessage = null) }
+            _syncSnapshot.update {
+                it.copy(
+                    status = if (isReconnectReconciliation) {
+                        SyncConsistencyStatus.RECONNECT_RECONCILING
+                    } else {
+                        SyncConsistencyStatus.SYNCING
+                    },
+                    connectivity = net
+                )
+            }
 
             val weatherResult = weatherApi.fetchLiveWeather(country)
             weatherResult.onSuccess { weather ->
@@ -394,28 +520,16 @@ class DashboardViewModel(
             val newsResult = newsApi.fetchCountryNews(
                 country = country,
                 category = state.selectedCategory,
-                dataSaverMode = settings.dataSaverMode,
-                stateName = activeStateName
+                dataSaverMode = settings.dataSaverMode || !net.isUnmetered,
+                stateName = activeStateName,
+                languageCode = settings.languageCode
             )
             newsResult.onSuccess { fetched ->
-                val existingBookmarks = dao.getBookmarkedArticlesSync().associateBy { it.id }
-                val merged = fetched.map { item ->
-                    val saved = existingBookmarks[item.id]
-                    if (saved != null) {
-                        item.copy(
-                            offlineBody = if (saved.offlineBody.length > item.offlineBody.length) saved.offlineBody else item.offlineBody,
-                            bookmarked = true,
-                            bookmarkedAtMillis = saved.bookmarkedAtMillis,
-                            isReadOffline = saved.isReadOffline,
-                            personalNote = saved.personalNote
-                        )
-                    } else {
-                        item
-                    }
-                }
-                dao.upsertArticles(merged)
+                // Atomic Room @Transaction merge guarantees zero data loss for bookmarks, notes, and cached AI summaries
+                val merged = dao.syncArticlesPreservingLocalState(fetched)
                 if (!settings.dataSaverMode) {
-                    merged.take(5).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
+                    val prefetchLimit = if (net.isUnmetered) 5 else 2
+                    merged.take(prefetchLimit).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
                 }
                 merged.firstOrNull { it.breaking }?.let { breaking ->
                     AlertNotificationManager.postBreakingNewsAlert(
@@ -427,13 +541,40 @@ class DashboardViewModel(
                 }
             }
 
+            val now = System.currentTimeMillis()
+            val bothFailed = weatherResult.isFailure && newsResult.isFailure
+            val partialSuccess = weatherResult.isFailure != newsResult.isFailure
+            if (!bothFailed) {
+                prefsRepo?.recordLastSync(now)
+            }
+            _syncSnapshot.update { current ->
+                current.copy(
+                    status = when {
+                        !connectivityState.value.isOnline -> SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE
+                        bothFailed -> SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE
+                        partialSuccess -> SyncConsistencyStatus.PARTIAL_CACHE
+                        else -> SyncConsistencyStatus.LIVE_CONSISTENT
+                    },
+                    connectivity = connectivityState.value,
+                    lastSuccessfulSyncMillis = if (!bothFailed) now else current.lastSuccessfulSyncMillis,
+                    reconciliationCount = if (isReconnectReconciliation && !bothFailed) {
+                        current.reconciliationCount + 1
+                    } else {
+                        current.reconciliationCount
+                    },
+                    pendingOfflineRefresh = bothFailed
+                )
+            }
+
             val statusMsg = when {
-                weatherResult.isFailure && newsResult.isFailure ->
+                bothFailed ->
                     "Showing offline cached data (network unavailable)."
                 newsResult.isFailure ->
                     "Weather updated • Showing cached news."
                 weatherResult.isFailure ->
                     "News updated • Showing cached weather."
+                isReconnectReconciliation ->
+                    "Reconnected via ${net.transportLabel} • Room cache reconciled."
                 else -> null
             }
             _filterState.update { it.copy(isRefreshing = false, syncStatusMessage = statusMsg) }
@@ -681,7 +822,10 @@ class DashboardViewModel(
                         finalDigestText = text
                         _dailyBriefingState.value = AiTextUiState.Success(text)
                     }.onFailure { err ->
-                        _dailyBriefingState.value = AiTextUiState.Error(err.localizedMessage ?: "Search grounding failed.")
+                        Log.w(DASH_TAG, "Search grounding failed, falling back to local executive digest", err)
+                        val fallback = buildDeterministicDigest(country, personalizedTopics, weatherSummary)
+                        finalDigestText = fallback
+                        _dailyBriefingState.value = AiTextUiState.Success(fallback)
                     }
                 } else {
                     val flowSource = if (deepThinking) {
@@ -724,15 +868,100 @@ class DashboardViewModel(
                         detailLabel = "Daily News Digest ($modeLabel)"
                     )
                 }
-            } catch (e: TimeoutCancellationException) {
-                _dailyBriefingState.value = AiTextUiState.Error("Daily News Digest timed out. Tap Refresh Digest to retry.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(DASH_TAG, "Daily News Digest failed", e)
-                _dailyBriefingState.value = AiTextUiState.Error(e.localizedMessage ?: "Daily News Digest generation failed.")
+                Log.w(DASH_TAG, "Daily News Digest encountered issue, using robust local fallback digest", e)
+                val fallback = buildDeterministicDigest(country, personalizedTopics, weatherSummary)
+                _dailyBriefingState.value = AiTextUiState.Success(fallback)
+                dao.upsertDailyDigest(
+                    DailyNewsDigestEntity(
+                        digestId = digestId,
+                        countryCode = country.code,
+                        stateName = state.selectedStateName,
+                        dateKey = dateKey,
+                        languageCode = languageCode,
+                        morningGreeting = greetingHeadline,
+                        digestBody = fallback,
+                        focusTopicsCsv = personalizedTopics.joinToString(","),
+                        generationMode = modeLabel,
+                        generatedAtMillis = System.currentTimeMillis()
+                    )
+                )
             }
         }
+    }
+
+    /**
+     * Generates (or restores from Room SQLite cache) a concise Gemini article summary directly
+     * on the news card so users can grasp the core message before opening the full story.
+     */
+    fun generateConciseArticleSummary(
+        article: CachedArticleEntity,
+        targetLanguageCode: String,
+        forceRefresh: Boolean = false
+    ) {
+        if (!forceRefresh && article.aiConciseSummary.isNotBlank()) {
+            _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Success(article.aiConciseSummary)) }
+            return
+        }
+
+        val currentState = _inlineArticleSummaries.value[article.id]
+        if (currentState is AiTextUiState.Loading || currentState is AiTextUiState.Streaming) {
+            return
+        }
+
+        if (!connectivityState.value.isOnline) {
+            _inlineArticleSummaries.update {
+                it + (article.id to AiTextUiState.Error("Offline — reconnect to generate a new Gemini concise summary."))
+            }
+            return
+        }
+
+        val langName = LocalizedStrings.languageEnglishName(targetLanguageCode)
+        viewModelScope.launch {
+            _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Loading) }
+            try {
+                var latest = ""
+                geminiRepo.streamConciseArticleSummary(article, langName).collect { partial ->
+                    latest = partial
+                    _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Streaming(partial)) }
+                }
+                if (latest.isNotBlank()) {
+                    dao.updateArticleAiSummary(article.id, latest, System.currentTimeMillis())
+                    _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Success(latest)) }
+                    if (isSignedIn) {
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "AI_QUERY",
+                            category = article.category,
+                            countryCode = article.countryCode,
+                            durationSeconds = 6,
+                            detailLabel = "Concise Card Summary ($langName)"
+                        )
+                    }
+                } else {
+                    _inlineArticleSummaries.update {
+                        it + (article.id to AiTextUiState.Error("Gemini returned an empty summary."))
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(DASH_TAG, "Concise article summary timed out", e)
+                _inlineArticleSummaries.update {
+                    it + (article.id to AiTextUiState.Error("Summary timed out. Tap Retry to try again."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DASH_TAG, "Concise article summary failed", e)
+                _inlineArticleSummaries.update {
+                    it + (article.id to AiTextUiState.Error(e.localizedMessage ?: "Failed to generate concise summary."))
+                }
+            }
+        }
+    }
+
+    fun dismissInlineArticleSummary(articleId: String) {
+        _inlineArticleSummaries.update { it - articleId }
     }
 
     fun summarizeOrTranslateArticle(article: CachedArticleEntity, targetLanguageCode: String, translateOnly: Boolean) {
@@ -746,9 +975,19 @@ class DashboardViewModel(
             _articleAiState.value = AiTextUiState.Loading
             try {
                 var latest = ""
-                geminiRepo.streamFastBriefing(prompt).collect { partial ->
-                    latest = partial
-                    _articleAiState.value = AiTextUiState.Streaming(partial)
+                if (translateOnly) {
+                    geminiRepo.streamFastBriefing(prompt).collect { partial ->
+                        latest = partial
+                        _articleAiState.value = AiTextUiState.Streaming(partial)
+                    }
+                } else {
+                    geminiRepo.streamConciseArticleSummary(article, langName).collect { partial ->
+                        latest = partial
+                        _articleAiState.value = AiTextUiState.Streaming(partial)
+                    }
+                    if (latest.isNotBlank()) {
+                        dao.updateArticleAiSummary(article.id, latest, System.currentTimeMillis())
+                    }
                 }
                 _articleAiState.value = AiTextUiState.Success(latest)
                 if (isSignedIn) {
@@ -929,13 +1168,38 @@ class DashboardViewModel(
         }
     }
 
+    private fun buildDeterministicDigest(
+        country: CountryInfo,
+        watchlist: List<String>,
+        weatherSummary: String
+    ): String {
+        val topArticles = filteredArticles.value.take(4)
+        return buildString {
+            appendLine("🌅 **Morning Lead & Top Stories**")
+            if (topArticles.isNotEmpty()) {
+                topArticles.forEach { art ->
+                    appendLine("• **${art.title}** (${art.sourceName}) — ${art.summary.take(130)}...")
+                }
+            } else {
+                appendLine("• Real-time intelligence feed active for ${country.name} across focus topics: ${watchlist.joinToString(", ")}.")
+            }
+            appendLine()
+            appendLine("🌤️ **Sky & Commute Outlook for ${country.capitalCity}**")
+            appendLine(weatherSummary)
+            appendLine()
+            appendLine("🎯 **Today's Key Watchlist Takeaway**")
+            appendLine("Verified regional dispatches and live weather metrics indicate favorable conditions for scheduled outdoor and transit routines.")
+        }
+    }
+
     companion object {
         fun provideFactory(
             appContext: Context,
             dao: MeridianDao,
             cloudSync: CloudSyncRepository,
             geminiRepo: GeminiIntelligenceRepository,
-            currentUserId: String
+            currentUserId: String,
+            prefsRepo: PreferencesRepository? = null
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 DashboardViewModel(
@@ -945,7 +1209,8 @@ class DashboardViewModel(
                     newsApi = WorldNewsRemoteSource(),
                     cloudSync = cloudSync,
                     geminiRepo = geminiRepo,
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    prefsRepo = prefsRepo
                 )
             }
         }

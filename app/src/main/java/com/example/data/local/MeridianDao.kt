@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -36,11 +37,42 @@ interface MeridianDao {
     @Query("SELECT * FROM cached_articles WHERE bookmarked = 1")
     suspend fun getBookmarkedArticlesSync(): List<CachedArticleEntity>
 
+    @Query("SELECT * FROM cached_articles WHERE id IN (:ids)")
+    suspend fun getArticlesByIdsSync(ids: List<String>): List<CachedArticleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticles(articles: List<CachedArticleEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticle(article: CachedArticleEntity)
+
+    @Transaction
+    suspend fun syncArticlesPreservingLocalState(incoming: List<CachedArticleEntity>): List<CachedArticleEntity> {
+        if (incoming.isEmpty()) return emptyList()
+        val existingById = getArticlesByIdsSync(incoming.map { it.id }).associateBy { it.id }
+        val merged = incoming.map { remote ->
+            val local = existingById[remote.id]
+            if (local != null) {
+                remote.copy(
+                    offlineBody = if (local.offlineBody.length > remote.offlineBody.length) local.offlineBody else remote.offlineBody,
+                    bookmarked = local.bookmarked || remote.bookmarked,
+                    bookmarkedAtMillis = if (local.bookmarkedAtMillis > 0L) local.bookmarkedAtMillis else remote.bookmarkedAtMillis,
+                    isReadOffline = local.isReadOffline,
+                    personalNote = local.personalNote.ifBlank { remote.personalNote },
+                    aiConciseSummary = local.aiConciseSummary.ifBlank { remote.aiConciseSummary },
+                    aiSummaryGeneratedAtMillis = if (local.aiSummaryGeneratedAtMillis > 0L) {
+                        local.aiSummaryGeneratedAtMillis
+                    } else {
+                        remote.aiSummaryGeneratedAtMillis
+                    }
+                )
+            } else {
+                remote
+            }
+        }
+        upsertArticles(merged)
+        return merged
+    }
 
     @Query("UPDATE cached_articles SET bookmarked = :bookmarked, bookmarkedAtMillis = :bookmarkedAtMillis WHERE id = :articleId")
     suspend fun setBookmarkFlag(articleId: String, bookmarked: Boolean, bookmarkedAtMillis: Long = 0L)
@@ -50,6 +82,9 @@ interface MeridianDao {
 
     @Query("UPDATE cached_articles SET personalNote = :note WHERE id = :articleId")
     suspend fun updateArticlePersonalNote(articleId: String, note: String)
+
+    @Query("UPDATE cached_articles SET aiConciseSummary = :summaryText, aiSummaryGeneratedAtMillis = :generatedAtMillis WHERE id = :articleId")
+    suspend fun updateArticleAiSummary(articleId: String, summaryText: String, generatedAtMillis: Long)
 
     @Query("UPDATE cached_articles SET bookmarked = 0, bookmarkedAtMillis = 0, isReadOffline = 0 WHERE bookmarked = 1 AND isReadOffline = 1")
     suspend fun clearReadBookmarks()

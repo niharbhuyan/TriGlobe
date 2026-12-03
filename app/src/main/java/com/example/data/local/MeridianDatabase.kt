@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
         DecisionEvaluationEntity::class,
         DailyNewsDigestEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {

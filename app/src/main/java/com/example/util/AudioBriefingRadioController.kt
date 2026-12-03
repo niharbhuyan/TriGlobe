@@ -34,33 +34,37 @@ class AudioBriefingRadioController(context: Context) {
     private var playlist: List<RadioTrackItem> = emptyList()
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                isReady = true
-                tts?.language = Locale.US
-                tts?.setSpeechRate(1.02f)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        isPlaying = true
-                    }
+        tts = runCatching {
+            TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    isReady = true
+                    runCatching {
+                        tts?.language = Locale.US
+                        tts?.setSpeechRate(1.02f)
+                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                isPlaying = true
+                            }
 
-                    override fun onDone(utteranceId: String?) {
-                        val nextIdx = currentTrackIndex + 1
-                        if (nextIdx < playlist.size) {
-                            playTrackAt(nextIdx)
-                        } else {
-                            isPlaying = false
-                            currentTrackTitle = ""
-                        }
-                    }
+                            override fun onDone(utteranceId: String?) {
+                                val nextIdx = currentTrackIndex + 1
+                                if (nextIdx < playlist.size) {
+                                    playTrackAt(nextIdx)
+                                } else {
+                                    isPlaying = false
+                                    currentTrackTitle = ""
+                                }
+                            }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        isPlaying = false
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                isPlaying = false
+                            }
+                        })
                     }
-                })
+                }
             }
-        }
+        }.getOrNull()
     }
 
     fun startPlaylist(tracks: List<RadioTrackItem>, languageCode: String = "en") {
@@ -98,12 +102,14 @@ class AudioBriefingRadioController(context: Context) {
         currentTrackTitle = item.title
         isPlaying = true
         if (isReady) {
-            tts?.speak(
-                item.spokenScript,
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                "triglobe_track_$index"
-            )
+            runCatching {
+                tts?.speak(
+                    item.spokenScript,
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "triglobe_track_$index"
+                )
+            }
         }
     }
 

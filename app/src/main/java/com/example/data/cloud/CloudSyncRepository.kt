@@ -26,17 +26,26 @@ import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
 class CloudSyncRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = runCatching {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        }.getOrNull(),
+        auth = runCatching { Firebase.auth }.getOrNull()
     )
 
+    private fun requireDb(): FirebaseFirestore {
+        return checkNotNull(db) {
+            "Cloud Firestore is currently unavailable on this device."
+        }
+    }
+
     private fun requireUserId(): String {
-        val uid = auth.currentUser?.uid
+        val uid = auth?.currentUser?.uid
         check(!uid.isNullOrBlank()) {
             "User must be signed in with Google before accessing Firestore."
         }
@@ -49,13 +58,14 @@ class CloudSyncRepository(
     }
 
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(null)
             return@flow
         }
         val path = "users/$userId"
         emitAll(
-            db.collection("users").document(userId)
+            firestore.collection("users").document(userId)
                 .snapshots()
                 .map { snapshot ->
                     if (snapshot.exists()) {
@@ -71,7 +81,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.GET, path)
                     }
                     throw error
@@ -87,14 +97,14 @@ class CloudSyncRepository(
         return try {
             val uid = requireUserId()
             docPath = "users/$uid"
-            val docRef = db.collection("users").document(uid)
+            val docRef = requireDb().collection("users").document(uid)
             val existingSnap = docRef.get().await()
 
-            val safeName = (displayNameOverride ?: auth.currentUser?.displayName ?: "Meridian Reader")
+            val safeName = (displayNameOverride ?: auth?.currentUser?.displayName ?: "Meridian Reader")
                 .trim()
                 .ifBlank { "Meridian Reader" }
                 .take(80)
-            val safeEmail = auth.currentUser?.email?.trim()?.take(160)?.takeIf { it.isNotBlank() }
+            val safeEmail = auth?.currentUser?.email?.trim()?.take(160)?.takeIf { it.isNotBlank() }
             val safeCountry = settings.preferredCountry.uppercase(Locale.US).take(2).padEnd(2, 'U')
             val safeLang = settings.languageCode.lowercase(Locale.US).take(10).ifBlank { "en" }
             val safeTheme = settings.themeMode.uppercase(Locale.US).takeIf {
@@ -151,13 +161,14 @@ class CloudSyncRepository(
     }
 
     fun observeBookmarks(userId: String): Flow<List<CloudBookmark>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/bookmarks"
         emitAll(
-            db.collection("users").document(userId).collection("bookmarks")
+            firestore.collection("users").document(userId).collection("bookmarks")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -172,7 +183,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -186,7 +197,7 @@ class CloudSyncRepository(
             val uid = requireUserId()
             val docId = sanitizeDocId(article.id)
             docPath = "users/$uid/bookmarks/$docId"
-            val docRef = db.collection("users").document(uid)
+            val docRef = requireDb().collection("users").document(uid)
                 .collection("bookmarks").document(docId)
             val existing = docRef.get().await()
 
@@ -235,7 +246,7 @@ class CloudSyncRepository(
             val uid = requireUserId()
             val docId = sanitizeDocId(articleId)
             docPath = "users/$uid/bookmarks/$docId"
-            db.collection("users").document(uid)
+            requireDb().collection("users").document(uid)
                 .collection("bookmarks").document(docId)
                 .delete()
                 .await()
@@ -249,13 +260,14 @@ class CloudSyncRepository(
     }
 
     fun observeSavedLocations(userId: String): Flow<List<SavedLocation>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/saved_locations"
         emitAll(
-            db.collection("users").document(userId).collection("saved_locations")
+            firestore.collection("users").document(userId).collection("saved_locations")
                 .orderBy("displayOrder", Query.Direction.ASCENDING)
                 .snapshots()
                 .map { snapshot ->
@@ -270,7 +282,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -284,7 +296,7 @@ class CloudSyncRepository(
             val uid = requireUserId()
             val docId = sanitizeDocId("loc_${country.code.lowercase(Locale.US)}")
             docPath = "users/$uid/saved_locations/$docId"
-            val docRef = db.collection("users").document(uid)
+            val docRef = requireDb().collection("users").document(uid)
                 .collection("saved_locations").document(docId)
             val existing = docRef.get().await()
             if (!existing.exists()) {
@@ -325,7 +337,7 @@ class CloudSyncRepository(
             val uid = requireUserId()
             val docId = sanitizeDocId("loc_${countryCode.lowercase(Locale.US)}")
             docPath = "users/$uid/saved_locations/$docId"
-            db.collection("users").document(uid)
+            requireDb().collection("users").document(uid)
                 .collection("saved_locations").document(docId)
                 .delete()
                 .await()
@@ -339,13 +351,14 @@ class CloudSyncRepository(
     }
 
     fun observeAnalytics(userId: String): Flow<List<AnalyticsEvent>> = flow {
-        if (userId.isBlank()) {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
             emit(emptyList())
             return@flow
         }
         val path = "users/$userId/analytics_events"
         emitAll(
-            db.collection("users").document(userId).collection("analytics_events")
+            firestore.collection("users").document(userId).collection("analytics_events")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(100)
                 .snapshots()
@@ -361,7 +374,7 @@ class CloudSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == userId) {
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -384,7 +397,7 @@ class CloudSyncRepository(
                 "VIDEO_ANALYSIS", "AUDIO_TRANSCRIBE", "IMAGE_GEN", "REPORT_EXPORT", "ALERT_OPENED"
             )
             val safeType = if (eventType in allowedTypes) eventType else "ARTICLE_READ"
-            val docRef = db.collection("users").document(uid)
+            val docRef = requireDb().collection("users").document(uid)
                 .collection("analytics_events").document()
             docPath = docRef.path
             val payload = mapOf(
@@ -408,11 +421,11 @@ class CloudSyncRepository(
 
     suspend fun checkIsAdmin(): Boolean {
         return try {
-            val user = auth.currentUser ?: return false
+            val user = auth?.currentUser ?: return false
             if (user.email.equals("niharbhuyan@gmail.com", ignoreCase = true) && user.isEmailVerified) {
                 return true
             }
-            val snap = db.collection("admins").document(user.uid).get().await()
+            val snap = requireDb().collection("admins").document(user.uid).get().await()
             snap.exists()
         } catch (_: Exception) {
             false
@@ -421,7 +434,7 @@ class CloudSyncRepository(
 
     suspend fun fetchAdminUserCount(): Int {
         return try {
-            val snap = db.collection("users").limit(100).get().await()
+            val snap = requireDb().collection("users").limit(100).get().await()
             snap.size()
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, "users")

@@ -56,9 +56,12 @@ import androidx.fragment.app.FragmentActivity
 import com.example.data.local.UserSettingsState
 import com.example.security.BiometricSecurityManager
 import com.example.security.EnterpriseSecurityAndArchitectureEngine
+import com.example.sync.RealtimeSyncSnapshot
+import com.example.sync.SyncConsistencyStatus
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.SqlDatabaseStats
+import com.example.util.WorldClockFormatter
 import com.google.firebase.auth.FirebaseUser
 
 /**
@@ -75,10 +78,13 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
     currentUser: FirebaseUser?,
     isAdmin: Boolean,
     biometricUnlocked: Boolean,
+    totpStepUpVerified: Boolean = false,
     settings: UserSettingsState,
     sqlStats: SqlDatabaseStats,
     backgroundSyncState: String,
+    syncSnapshot: RealtimeSyncSnapshot = RealtimeSyncSnapshot(),
     onBiometricStepUpSuccess: () -> Unit,
+    onTotpStepUpSuccess: () -> Unit = {},
     onTriggerImmediateSync: () -> Unit,
     onSendTestBreakingAlert: () -> Unit,
     modifier: Modifier = Modifier
@@ -86,8 +92,7 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
     val context = LocalContext.current
     val activity = context as? FragmentActivity
 
-    var selectedTab by remember { mutableStateOf("AUTH_MFA_RBAC") } // "AUTH_MFA_RBAC" or "SYNC_ROOM_PUSH"
-    var totpStepUpVerified by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf("SYNC_ROOM_PUSH") } // "SYNC_ROOM_PUSH" or "AUTH_MFA_RBAC"
     var showTotpChallenge by remember { mutableStateOf(false) }
     var totpInput by remember { mutableStateOf("") }
     var mfaFeedbackMessage by remember { mutableStateOf<String?>(null) }
@@ -373,7 +378,7 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                                             seedIdentity = seedIdentity
                                         )
                                         if (ok) {
-                                            totpStepUpVerified = true
+                                            onTotpStepUpSuccess()
                                             showTotpChallenge = false
                                             mfaFeedbackMessage = "MFA Factor 2 (RFC 6238 TOTP) verified! Session elevated to ${rbacRole.badgeLabel}."
                                         } else {
@@ -442,27 +447,59 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                     }
                 }
             } else {
-                // Tab 2: Automated Data Sync, Offline Room Database & Real-Time Push Notification Architecture
+                // Tab 2: Real-Time Sync, Connectivity State Machine, Room SSOT & Push Architecture
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val lastSyncText = if (syncSnapshot.lastSuccessfulSyncMillis > 0L) {
+                        WorldClockFormatter.relativeTime(syncSnapshot.lastSuccessfulSyncMillis)
+                    } else {
+                        "Initial sync pending"
+                    }
+                    Surface(
+                        color = if (syncSnapshot.connectivity.isOnline) {
+                            MeridianEmeraldAccent.copy(alpha = 0.14f)
+                        } else {
+                            MeridianGoldAccent.copy(alpha = 0.16f)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${syncSnapshot.status.badgeLabel} • ${syncSnapshot.connectivity.transportLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (syncSnapshot.connectivity.isOnline) MeridianEmeraldAccent else MeridianGoldAccent
+                            )
+                            Text(
+                                text = "Last sync: $lastSyncText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     ArchitectureLayerTile(
                         icon = Icons.Filled.CloudSync,
-                        layerTitle = "1. Automated Background Data Sync (WorkManager)",
-                        layerSubtitle = "${archTelemetry.syncPipelineArchitecture} • Current Worker Status: $backgroundSyncState"
+                        layerTitle = "1. Real-Time Foreground & Automated Background Sync",
+                        layerSubtitle = "${archTelemetry.syncPipelineArchitecture} • Worker: $backgroundSyncState • Auto-Reconciliations: ${syncSnapshot.reconciliationCount}"
                     )
                     ArchitectureLayerTile(
                         icon = Icons.Filled.Storage,
-                        layerTitle = "2. Offline Caching with Room SQLite & 75 MB Coil Vault",
-                        layerSubtitle = "${archTelemetry.roomDatabaseEngineLabel} • Live Cached Rows: ${sqlStats.cachedArticlesCount} articles, ${sqlStats.weatherCacheCount} weather zones, ${sqlStats.worldClocksCount} world clocks, ${sqlStats.decisionEvaluationsCount} rubric scores, ${sqlStats.dailyNewsDigestsCount} morning digests"
-                    )
-                    ArchitectureLayerTile(
-                        icon = Icons.Filled.NotificationsActive,
-                        layerTitle = "3. Real-Time Push Notification Handling (Severe Weather & Breaking News)",
-                        layerSubtitle = archTelemetry.pushAlertChannelsLabel
+                        layerTitle = "2. Local Room SQLite SSOT & 75 MB Coil Vault",
+                        layerSubtitle = "${archTelemetry.roomDatabaseEngineLabel} • Live Rows: ${sqlStats.cachedArticlesCount} articles, ${sqlStats.weatherCacheCount} weather zones, ${sqlStats.worldClocksCount} clocks, ${sqlStats.decisionEvaluationsCount} rubric scores, ${sqlStats.dailyNewsDigestsCount} digests"
                     )
                     ArchitectureLayerTile(
                         icon = Icons.Filled.NetworkCheck,
-                        layerTitle = "4. Adaptive Bandwidth & Payload Optimization",
-                        layerSubtitle = "Transport: ${archTelemetry.networkTransportLabel} • Policy: ${archTelemetry.bandwidthOptimizationMode}"
+                        layerTitle = "3. Connectivity State Machine & Offline Consistency",
+                        layerSubtitle = "NetworkCallback monitors validated transport (${syncSnapshot.connectivity.transportLabel}). Offline reads serve Room directly; Offline→Online transitions trigger atomic @Transaction reconciliation without clobbering bookmarks, notes, or cached Gemini summaries. Policy: ${archTelemetry.bandwidthOptimizationMode}"
+                    )
+                    ArchitectureLayerTile(
+                        icon = Icons.Filled.NotificationsActive,
+                        layerTitle = "4. Real-Time Push Notification Handling (Severe Weather & Breaking News)",
+                        layerSubtitle = archTelemetry.pushAlertChannelsLabel
                     )
 
                     Row(

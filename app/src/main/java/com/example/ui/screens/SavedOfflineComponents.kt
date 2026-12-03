@@ -307,10 +307,13 @@ internal fun SavedArticleVaultCard(
     article: CachedArticleEntity,
     dataSaverMode: Boolean,
     isCurrentlySpeaking: Boolean,
+    inlineSummaryState: com.example.ui.viewmodel.AiTextUiState? = null,
     onOpenArticle: () -> Unit,
     onToggleReadStatus: () -> Unit,
     onEditNote: () -> Unit,
     onToggleListenAloud: () -> Unit,
+    onRequestConciseSummary: (Boolean) -> Unit = {},
+    onDismissConciseSummary: () -> Unit = {},
     onShare: () -> Unit,
     onRemoveBookmark: () -> Unit
 ) {
@@ -447,6 +450,15 @@ internal fun SavedArticleVaultCard(
                     }
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
+            com.example.ui.components.InlineGeminiSummarySection(
+                articleId = "saved_${article.id}",
+                cachedSummary = article.aiConciseSummary,
+                liveState = inlineSummaryState,
+                onRequestSummary = onRequestConciseSummary,
+                onDismissSummary = onDismissConciseSummary
+            )
 
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))

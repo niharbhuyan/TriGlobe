@@ -169,7 +169,9 @@ fun SavedWorldClocksAndConverterCard(
                 }
             }
         }
-        results.take(18)
+        results
+            .distinctBy { "${it.code}_${it.zoneId}_${it.capitalCity}" }
+            .take(18)
     }
 
     val sourceCityLabel = remember(sourceZoneId, activeCountry, pinnedClocks) {
@@ -618,7 +620,15 @@ fun SavedWorldClocksAndConverterCard(
                                     putExtra(Intent.EXTRA_SUBJECT, "TriGlobe World Clock Conversion")
                                     putExtra(Intent.EXTRA_TEXT, summaryText)
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share World Clock Times"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share World Clock Times"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No sharing app available on this device.",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.testTag("share_world_clock_conversion_button")

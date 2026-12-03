@@ -475,8 +475,16 @@ fun ArticleReaderContent(
             Spacer(modifier = Modifier.height(16.dp))
             OutlinedButton(
                 onClick = {
-                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
-                    context.startActivity(viewIntent)
+                    runCatching {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
+                        context.startActivity(viewIntent)
+                    }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Unable to open external link on this device.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()

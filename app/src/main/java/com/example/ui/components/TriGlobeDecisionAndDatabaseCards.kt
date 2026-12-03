@@ -610,6 +610,7 @@ fun InteractiveGoogleMapsPlatformCard(
                 ) {
                     Text(
                         text = "${activeCountry.flagEmoji} ${activeCountry.capitalCity} • %.3f°, %.3f°".format(
+                            java.util.Locale.US,
                             activeCountry.latitude,
                             activeCountry.longitude
                         ),

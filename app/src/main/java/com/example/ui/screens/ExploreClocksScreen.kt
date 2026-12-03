@@ -237,6 +237,7 @@ fun ExploreClocksScreen(
                                 )
                                 Text(
                                     text = "LAT %.2f • LON %.2f • %s".format(
+                                        java.util.Locale.US,
                                         activeCountry.latitude,
                                         activeCountry.longitude,
                                         activeCountry.zoneId
@@ -290,11 +291,19 @@ fun ExploreClocksScreen(
                                     try {
                                         context.startActivity(mapIntent)
                                     } catch (_: Exception) {
-                                        val webIntent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://maps.google.com/?q=${activeCountry.latitude},${activeCountry.longitude}")
-                                        )
-                                        context.startActivity(webIntent)
+                                        runCatching {
+                                            val webIntent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://maps.google.com/?q=${activeCountry.latitude},${activeCountry.longitude}")
+                                            )
+                                            context.startActivity(webIntent)
+                                        }.onFailure {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "No maps or browser app available on this device.",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),

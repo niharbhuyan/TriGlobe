@@ -92,25 +92,12 @@ class AutoSyncWorker(
                 country = primaryCountry,
                 category = "All",
                 dataSaverMode = lowBandwidthActive,
-                stateName = settings.preferredState
+                stateName = settings.preferredState,
+                languageCode = settings.languageCode
             ).onSuccess { fresh ->
                 anySuccess = true
-                val existingBookmarks = dao.getBookmarkedArticlesSync().associateBy { it.id }
-                val merged = fresh.map { article ->
-                    val saved = existingBookmarks[article.id]
-                    if (saved != null) {
-                        article.copy(
-                            offlineBody = if (saved.offlineBody.length > article.offlineBody.length) saved.offlineBody else article.offlineBody,
-                            bookmarked = true,
-                            bookmarkedAtMillis = saved.bookmarkedAtMillis,
-                            isReadOffline = saved.isReadOffline,
-                            personalNote = saved.personalNote
-                        )
-                    } else {
-                        article
-                    }
-                }
-                dao.upsertArticles(merged)
+                // Atomic Room @Transaction merge preserves bookmarks, notes, read state, and cached AI summaries
+                val merged = dao.syncArticlesPreservingLocalState(fresh)
 
                 // Adaptive prefetch into Coil's 75 MB disk cache: skip on Data Saver, cap at 2 on metered cellular, 6 on Wi-Fi
                 val prefetchCount = when {
@@ -155,6 +142,24 @@ class AutoSyncWorker(
     }
 
     companion object {
+        private fun ensureWorkManager(context: Context): WorkManager? {
+            val appCtx = context.applicationContext
+            return runCatching {
+                if (!WorkManager.isInitialized()) {
+                    WorkManager.initialize(
+                        appCtx,
+                        androidx.work.Configuration.Builder()
+                            .setMinimumLoggingLevel(Log.INFO)
+                            .build()
+                    )
+                }
+                WorkManager.getInstance(appCtx)
+            }.getOrElse { err ->
+                Log.w(WORK_TAG, "WorkManager unavailable: ${err.message}")
+                null
+            }
+        }
+
         fun schedule(
             context: Context,
             intervalMinutes: Int = 30,
@@ -162,9 +167,9 @@ class AutoSyncWorker(
             batteryNotLow: Boolean = false,
             replaceExisting: Boolean = false
         ) {
-            val wm = WorkManager.getInstance(context.applicationContext)
+            val wm = ensureWorkManager(context) ?: return
             if (!enabled) {
-                wm.cancelUniqueWork(UNIQUE_PERIODIC_WORK_NAME)
+                runCatching { wm.cancelUniqueWork(UNIQUE_PERIODIC_WORK_NAME) }
                 Log.d(WORK_TAG, "Periodic background sync paused by user.")
                 return
             }
@@ -187,11 +192,16 @@ class AutoSyncWorker(
                 ExistingPeriodicWorkPolicy.KEEP
             }
 
-            wm.enqueueUniquePeriodicWork(UNIQUE_PERIODIC_WORK_NAME, policy, request)
-            Log.d(WORK_TAG, "Periodic background sync scheduled every ${safeInterval}m (policy=$policy)")
+            runCatching {
+                wm.enqueueUniquePeriodicWork(UNIQUE_PERIODIC_WORK_NAME, policy, request)
+                Log.d(WORK_TAG, "Periodic background sync scheduled every ${safeInterval}m (policy=$policy)")
+            }.onFailure { err ->
+                Log.w(WORK_TAG, "Failed to schedule periodic background sync: ${err.message}")
+            }
         }
 
         fun enqueueImmediateSync(context: Context) {
+            val wm = ensureWorkManager(context) ?: return
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -200,18 +210,26 @@ class AutoSyncWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
                 .addTag(WORK_TAG)
                 .build()
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                UNIQUE_IMMEDIATE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
-            Log.d(WORK_TAG, "One-time background sync enqueued via WorkManager")
+            runCatching {
+                wm.enqueueUniqueWork(
+                    UNIQUE_IMMEDIATE_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+                Log.d(WORK_TAG, "One-time background sync enqueued via WorkManager")
+            }.onFailure { err ->
+                Log.w(WORK_TAG, "Failed to enqueue immediate sync: ${err.message}")
+            }
         }
 
         fun observeWorkState(context: Context): Flow<WorkInfo?> {
-            return WorkManager.getInstance(context.applicationContext)
-                .getWorkInfosForUniqueWorkFlow(UNIQUE_PERIODIC_WORK_NAME)
-                .map { infos -> infos.firstOrNull() }
+            val wm = ensureWorkManager(context) ?: return kotlinx.coroutines.flow.flowOf(null)
+            return runCatching {
+                wm.getWorkInfosForUniqueWorkFlow(UNIQUE_PERIODIC_WORK_NAME)
+                    .map { infos -> infos.firstOrNull() }
+            }.getOrElse {
+                kotlinx.coroutines.flow.flowOf(null)
+            }
         }
     }
 }

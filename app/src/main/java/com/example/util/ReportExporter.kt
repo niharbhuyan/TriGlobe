@@ -174,6 +174,8 @@ object ReportExporter {
         val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        runCatching {
+            context.startActivity(chooser)
+        }
     }
 }

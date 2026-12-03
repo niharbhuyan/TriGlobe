@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private const val WEATHER_TAG = "WeatherApi"
@@ -43,27 +44,33 @@ class WeatherApiService(
                         ?: return@withContext Result.failure(IllegalStateException("Empty weather body"))
                     val root = JSONObject(body)
                     val current = root.getJSONObject("current")
-                    val temp = current.optDouble("temperature_2m", 20.0)
-                    val feelsLike = current.optDouble("apparent_temperature", temp)
-                    val humidity = current.optInt("relative_humidity_2m", 50)
+                    val temp = current.optDouble("temperature_2m", 20.0).takeIf { !it.isNaN() } ?: 20.0
+                    val feelsLike = current.optDouble("apparent_temperature", temp).takeIf { !it.isNaN() } ?: temp
+                    val humidity = current.optInt("relative_humidity_2m", 50).coerceIn(0, 100)
                     val wmoCode = current.optInt("weather_code", 0)
-                    val wind = current.optDouble("wind_speed_10m", 8.0)
+                    val wind = current.optDouble("wind_speed_10m", 8.0).takeIf { !it.isNaN() } ?: 8.0
 
                     val hourlyObj = root.optJSONObject("hourly")
                     val hourlyTempsArray = hourlyObj?.optJSONArray("temperature_2m")
                     val hourlyUvArray = hourlyObj?.optJSONArray("uv_index")
                     val hourlyTemps = buildList {
-                        if (hourlyTempsArray != null) {
+                        if (hourlyTempsArray != null && hourlyTempsArray.length() > 0) {
                             val step = maxOf(1, hourlyTempsArray.length() / 12)
                             var idx = 0
                             while (idx < hourlyTempsArray.length() && size < 12) {
-                                add(hourlyTempsArray.optDouble(idx, temp))
+                                val sample = hourlyTempsArray.optDouble(idx, temp)
+                                add(if (sample.isNaN()) temp else sample)
                                 idx += step
                             }
                         }
                     }
-                    val uvIndex = if (hourlyUvArray != null && hourlyUvArray.length() > 12) {
-                        hourlyUvArray.optDouble(12, 3.0)
+                    val uvIndex = if (hourlyUvArray != null && hourlyUvArray.length() > 0) {
+                        var maxUv = -1.0
+                        for (i in 0 until hourlyUvArray.length()) {
+                            val v = hourlyUvArray.optDouble(i, Double.NaN)
+                            if (!v.isNaN() && v > maxUv) maxUv = v
+                        }
+                        if (maxUv >= 0.0) maxUv else 3.0
                     } else {
                         3.0
                     }
@@ -90,7 +97,7 @@ class WeatherApiService(
                             uvIndex = uvIndex,
                             severeAlertTitle = alertTitle,
                             severeAlertSeverity = alertSeverity,
-                            hourlyTempsCsv = hourlyTemps.joinToString(",") { "%.1f".format(it) },
+                            hourlyTempsCsv = hourlyTemps.joinToString(",") { "%.1f".format(Locale.US, it) },
                             fetchedAtMillis = System.currentTimeMillis()
                         )
                     )

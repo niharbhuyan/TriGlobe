@@ -124,6 +124,8 @@ fun PulseDashboardScreen(
     latestDailyDigest: DailyNewsDigestEntity? = null,
     dailyBriefingState: AiTextUiState,
     articleAiState: AiTextUiState,
+    inlineArticleSummaries: Map<String, AiTextUiState> = emptyMap(),
+    syncSnapshot: com.example.sync.RealtimeSyncSnapshot = com.example.sync.RealtimeSyncSnapshot(),
     isExpandedScreen: Boolean,
     currentUser: FirebaseUser?,
     isSigningIn: Boolean,
@@ -148,6 +150,8 @@ fun PulseDashboardScreen(
     onArticleSummarize: (CachedArticleEntity) -> Unit,
     onArticleTranslate: (CachedArticleEntity) -> Unit,
     onArticlePerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
+    onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
+    onDismissConciseSummary: (String) -> Unit = {},
     onUpdateWatchlistKeywords: (List<String>) -> Unit = {}
 ) {
     var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
@@ -176,6 +180,8 @@ fun PulseDashboardScreen(
                     decisionEvaluations = decisionEvaluations,
                     latestDailyDigest = latestDailyDigest,
                     dailyBriefingState = dailyBriefingState,
+                    inlineArticleSummaries = inlineArticleSummaries,
+                    syncSnapshot = syncSnapshot,
                     currentUser = currentUser,
                     isSigningIn = isSigningIn,
                     authErrorMessage = authErrorMessage,
@@ -195,6 +201,8 @@ fun PulseDashboardScreen(
                     onGenerateDailyBriefing = onGenerateDailyBriefing,
                     onGenerateTravelAdvisory = onGenerateTravelAdvisory,
                     onRunSortScoreAndDecide = onRunSortScoreAndDecide,
+                    onGenerateConciseSummary = onGenerateConciseSummary,
+                    onDismissConciseSummary = onDismissConciseSummary,
                     onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
                 )
             }
@@ -243,6 +251,8 @@ fun PulseDashboardScreen(
             decisionEvaluations = decisionEvaluations,
             latestDailyDigest = latestDailyDigest,
             dailyBriefingState = dailyBriefingState,
+            inlineArticleSummaries = inlineArticleSummaries,
+            syncSnapshot = syncSnapshot,
             currentUser = currentUser,
             isSigningIn = isSigningIn,
             authErrorMessage = authErrorMessage,
@@ -262,6 +272,8 @@ fun PulseDashboardScreen(
             onGenerateDailyBriefing = onGenerateDailyBriefing,
             onGenerateTravelAdvisory = onGenerateTravelAdvisory,
             onRunSortScoreAndDecide = onRunSortScoreAndDecide,
+            onGenerateConciseSummary = onGenerateConciseSummary,
+            onDismissConciseSummary = onDismissConciseSummary,
             onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
         )
 
@@ -296,6 +308,8 @@ private fun DashboardFeedColumn(
     decisionEvaluations: List<DecisionEvaluationEntity>,
     latestDailyDigest: DailyNewsDigestEntity?,
     dailyBriefingState: AiTextUiState,
+    inlineArticleSummaries: Map<String, AiTextUiState>,
+    syncSnapshot: com.example.sync.RealtimeSyncSnapshot,
     currentUser: FirebaseUser?,
     isSigningIn: Boolean,
     authErrorMessage: String?,
@@ -315,6 +329,8 @@ private fun DashboardFeedColumn(
     onGenerateDailyBriefing: (deepThinking: Boolean, searchGrounded: Boolean) -> Unit,
     onGenerateTravelAdvisory: () -> Unit,
     onRunSortScoreAndDecide: () -> Unit,
+    onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit,
+    onDismissConciseSummary: (String) -> Unit,
     onUpdateWatchlistKeywords: (List<String>) -> Unit
 ) {
     val context = LocalContext.current
@@ -327,6 +343,7 @@ private fun DashboardFeedColumn(
         CountryCatalog.statesForCountry(filterState.selectedCountryCode)
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
+    var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val (liveTime, _, _) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
     val tempDisplay = weather?.let {
         WorldClockFormatter.formatTemperature(it.tempCelsius, settings.temperatureUnit)
@@ -339,6 +356,13 @@ private fun DashboardFeedColumn(
             onSelectCountryAndState = onSelectCountryAndState,
             onAutoDetectClick = onAutoDetectLocation,
             onDismiss = { showDirectoryDialog = false }
+        )
+    }
+
+    sharingArticle?.let { articleToShare ->
+        ShareArticleBottomSheet(
+            article = articleToShare,
+            onDismiss = { sharingArticle = null }
         )
     }
 
@@ -388,13 +412,9 @@ private fun DashboardFeedColumn(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (isOnline) {
-                                        if (settings.autoSyncEnabled) {
-                                            "Auto-Sync • Every ${settings.autoSyncIntervalMinutes}m"
-                                        } else {
-                                            "Online • Auto-Sync Paused"
-                                        }
+                                        "${syncSnapshot.status.badgeLabel} • ${syncSnapshot.connectivity.transportLabel}"
                                     } else {
-                                        "Offline Cache Mode"
+                                        "Offline Room SSOT • Auto-reconciles online"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -887,8 +907,12 @@ private fun DashboardFeedColumn(
                     article = article,
                     isLeadStory = index == 0,
                     dataSaverMode = settings.dataSaverMode,
+                    inlineSummaryState = inlineArticleSummaries[article.id],
                     onOpen = { onOpenArticle(article) },
                     onToggleBookmark = { onToggleBookmark(article) },
+                    onShare = { sharingArticle = article },
+                    onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                    onDismissConciseSummary = { onDismissConciseSummary(article.id) },
                     onTagClick = onToggleTag
                 )
             }
@@ -1100,8 +1124,8 @@ private fun WeatherAndClockHeroCard(
                         val diffHrs = targetOffsetHrs - baseTzOffsetHrs
                         val relLabel = when {
                             kotlin.math.abs(diffHrs) < 0.05 -> "Local"
-                            diffHrs > 0 -> "+${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(diffHrs)}h"
-                            else -> "${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(diffHrs)}h"
+                            diffHrs > 0 -> "+${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(java.util.Locale.US, diffHrs)}h"
+                            else -> "${if (diffHrs % 1.0 == 0.0) diffHrs.toInt().toString() else "%.1f".format(java.util.Locale.US, diffHrs)}h"
                         }
                         Surface(
                             color = Color.White.copy(alpha = 0.11f),
@@ -1411,11 +1435,14 @@ private fun EditorialArticleCard(
     article: CachedArticleEntity,
     isLeadStory: Boolean,
     dataSaverMode: Boolean,
+    inlineSummaryState: AiTextUiState?,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
+    onShare: () -> Unit,
+    onRequestConciseSummary: (Boolean) -> Unit,
+    onDismissConciseSummary: () -> Unit,
     onTagClick: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val wordCount = remember(article.offlineBody) {
         article.offlineBody.split("\\s+".toRegex()).size
     }
@@ -1615,7 +1642,7 @@ private fun EditorialArticleCard(
                         )
                     }
                     IconButton(
-                        onClick = { shareArticleExternally(context, article) },
+                        onClick = onShare,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("share_button_${article.id}")
@@ -1645,6 +1672,16 @@ private fun EditorialArticleCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            com.example.ui.components.InlineGeminiSummarySection(
+                articleId = article.id,
+                cachedSummary = article.aiConciseSummary,
+                liveState = inlineSummaryState,
+                onRequestSummary = onRequestConciseSummary,
+                onDismissSummary = onDismissConciseSummary
             )
 
             Spacer(modifier = Modifier.height(10.dp))

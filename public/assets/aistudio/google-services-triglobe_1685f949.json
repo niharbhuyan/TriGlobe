@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "78753363230",
+    "project_id": "triglobe-5bd0f",
+    "storage_bucket": "triglobe-5bd0f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:78753363230:android:25666a82326d54471bc50f",
+        "android_client_info": {
+          "package_name": "COM.NIHARSALES.TRIGLOBE"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCx9mXUIq-DgccaLvn02cTXlygox9NVjeA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:78753363230:android:5270f30dc4b237881bc50f",
+        "android_client_info": {
+          "package_name": "com.niharsales.triglobe"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCx9mXUIq-DgccaLvn02cTXlygox9NVjeA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

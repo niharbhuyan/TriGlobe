@@ -4,23 +4,31 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryInfo
 import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.WeatherCacheEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
@@ -28,6 +36,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val AI_TAG = "GeminiIntelligence"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
 
 enum class AspectRatioOption(val label: String) {
     RATIO_1_1("1:1"),
@@ -42,10 +65,58 @@ enum class AspectRatioOption(val label: String) {
 
 class GeminiIntelligenceRepository {
 
-    // 1. Low-Latency model for fast daily summaries & instant multilingual translations
+    // 1. Primary concise news summarizer (gemini-4-hydrogen + LOW thinking) paired with fastLiteModel fallback
+    private val conciseSummaryInstruction by lazy {
+        content {
+            text(
+                "You are TriGlobe's concise news editor. Distill any news story into its core message so busy mobile readers " +
+                    "can grasp what happened and why it matters in under 10 seconds before reading the full story. " +
+                    "Output strictly:\n" +
+                    "Core Takeaway: <1 crisp sentence>\n" +
+                    "• <Key fact or figure 1>\n" +
+                    "• <Key fact or impact 2>\n" +
+                    "Keep total length under 70 words. No markdown headings or filler."
+            )
+        }
+    }
+
+    private val primaryConciseSummaryModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+                temperature = 0.25f
+                maxOutputTokens = 1024
+            },
+            systemInstruction = conciseSummaryInstruction
+        )
+    }
+
+    private val fallbackConciseSummaryModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+                temperature = 0.25f
+                maxOutputTokens = 1024
+            },
+            systemInstruction = conciseSummaryInstruction
+        )
+    }
+
+    // 2. Low-Latency model for fast daily summaries & instant multilingual translations
     private val fastLiteModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are TriGlobe's ultra-fast global news and weather briefing editor. " +
@@ -55,10 +126,15 @@ class GeminiIntelligenceRepository {
         )
     }
 
-    // 2. General Multimodal & Multi-Turn Analyst model (Chat, Video Understanding, Audio Transcription)
+    // 3. General Multimodal & Multi-Turn Analyst model (Chat, Video Understanding, Audio Transcription)
     private val generalMultimodalModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are TriGlobe AI, a senior global journalist, meteorologist, and multimedia analyst. " +
@@ -68,11 +144,16 @@ class GeminiIntelligenceRepository {
         )
     }
 
-    // 3. Google Search & Maps Grounded model for live up-to-date world news, weather, and regional places verification
+    // 4. Google Search & Maps Grounded model for live up-to-date world news, weather, and regional places verification
     private val searchGroundedModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
             tools = listOf(Tool.googleSearch()),
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
             systemInstruction = content {
                 text(
                     "Use Google Search and geospatial location context to retrieve the latest verified world news, weather developments, " +
@@ -82,10 +163,15 @@ class GeminiIntelligenceRepository {
         )
     }
 
-    // 4. Deep Reasoning / High-Thinking model for complex geopolitical & climate analysis
+    // 5. Deep Reasoning / High-Thinking model for complex geopolitical & climate analysis
     private val deepThinkingModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-argon",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are a deep geopolitical, macroeconomic, and atmospheric risk analyst for TriGlobe. " +
@@ -95,7 +181,7 @@ class GeminiIntelligenceRepository {
         )
     }
 
-    // 5. Sort, Score & Decide Structured JSON Rubric Scorer (Calibrated Yes/No checks, Categorization & 0-100 Rubric Scoring)
+    // 6. Sort, Score & Decide Structured JSON Rubric Scorer (Calibrated Yes/No checks, Categorization & 0-100 Rubric Scoring)
     private val decisionRubricSchema by lazy {
         Schema.obj(
             mapOf(
@@ -130,11 +216,15 @@ class GeminiIntelligenceRepository {
 
     private val decisionScorerModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = decisionRubricSchema
+                maxOutputTokens = 4096
                 temperature = 0.2f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
             systemInstruction = content {
                 text(
@@ -146,26 +236,119 @@ class GeminiIntelligenceRepository {
         )
     }
 
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        if ("servicedisabled" in message || "vertex ai in firebase api" in message || "app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            return false
+        }
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private fun formatAiExceptionMessage(e: Exception): String {
+        val msg = e.message.orEmpty()
+        return if ("servicedisabled" in msg.lowercase() || "vertex ai in firebase api" in msg.lowercase()) {
+            "Firebase Vertex AI API is not enabled yet. Please enable 'Vertex AI in Firebase API' in your Firebase Console (https://console.firebase.google.com/project/triglobe-5bd0f/ailogic)."
+        } else {
+            msg.ifBlank { e.toString() }
+        }
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(AI_TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(AI_TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
     fun startAnalystChat(initialHistory: List<Content> = emptyList()): Chat {
         return generalMultimodalModel.startChat(history = initialHistory)
+    }
+
+    /**
+     * Streams a concise news summary via Firebase AI (gemini-4-hydrogen with LOW thinking
+     * and automatic split-timeout failover to gemini-3.5-flash-lite with MINIMAL thinking)
+     * so users grasp the core message quickly before reading the full story.
+     */
+    fun streamConciseArticleSummary(
+        article: CachedArticleEntity,
+        languageName: String
+    ): Flow<String> = flow {
+        try {
+            val bodyContext = article.offlineBody.ifBlank { article.summary }.take(3200)
+            val prompt = """
+                Summarize this news article concisely in $languageName for a reader deciding whether to read the full story.
+                Headline: ${article.title}
+                Source: ${article.sourceName} (${article.countryCode} • ${article.category})
+                Content: $bodyContext
+            """.trimIndent()
+
+            val finalText = runWithFallback(
+                primary = primaryConciseSummaryModel,
+                fallback = fallbackConciseSummaryModel
+            ) { model ->
+                val accumulated = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                        emit(accumulated.toString())
+                    }
+                }
+                accumulated.toString()
+            }
+            if (finalText.isBlank()) {
+                throw IllegalStateException("Gemini returned an empty concise summary.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(formatAiExceptionMessage(e), e)
+        }
     }
 
     /**
      * Low-latency streaming daily briefing or article translation.
      */
     fun streamFastBriefing(prompt: String): Flow<String> = flow {
-        val accumulated = StringBuilder()
-        withTimeout(45_000L) {
-            fastLiteModel.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text.orEmpty()
-                if (delta.isNotEmpty()) {
-                    accumulated.append(delta)
-                    emit(accumulated.toString())
+        try {
+            val accumulated = StringBuilder()
+            withTimeout(45_000L) {
+                fastLiteModel.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text.orEmpty()
+                    if (delta.isNotEmpty()) {
+                        accumulated.append(delta)
+                        emit(accumulated.toString())
+                    }
                 }
             }
-        }
-        if (accumulated.isBlank()) {
-            throw IllegalStateException("Model returned an empty briefing.")
+            if (accumulated.isBlank()) {
+                throw IllegalStateException("Model returned an empty briefing.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(formatAiExceptionMessage(e), e)
         }
     }
 
@@ -190,7 +373,7 @@ class GeminiIntelligenceRepository {
             throw e
         } catch (e: Exception) {
             Log.e(AI_TAG, "Search-grounded generation failed", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatAiExceptionMessage(e), e))
         }
     }
 
@@ -282,7 +465,7 @@ class GeminiIntelligenceRepository {
             if (fallback.isNotEmpty()) {
                 Result.success(fallback)
             } else {
-                Result.failure(e)
+                Result.failure(IllegalStateException(formatAiExceptionMessage(e), e))
             }
         }
     }
@@ -409,18 +592,24 @@ class GeminiIntelligenceRepository {
      * Streaming multi-turn chat message.
      */
     fun streamChatMessage(chat: Chat, message: String): Flow<String> = flow {
-        val accumulated = StringBuilder()
-        withTimeout(60_000L) {
-            chat.sendMessageStream(message).collect { chunk ->
-                val delta = chunk.text.orEmpty()
-                if (delta.isNotEmpty()) {
-                    accumulated.append(delta)
-                    emit(accumulated.toString())
+        try {
+            val accumulated = StringBuilder()
+            withTimeout(60_000L) {
+                chat.sendMessageStream(message).collect { chunk ->
+                    val delta = chunk.text.orEmpty()
+                    if (delta.isNotEmpty()) {
+                        accumulated.append(delta)
+                        emit(accumulated.toString())
+                    }
                 }
             }
-        }
-        if (accumulated.isBlank()) {
-            throw IllegalStateException("Assistant returned an empty response.")
+            if (accumulated.isBlank()) {
+                throw IllegalStateException("Assistant returned an empty response.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(formatAiExceptionMessage(e), e)
         }
     }
 
@@ -428,18 +617,24 @@ class GeminiIntelligenceRepository {
      * High-thinking deep analysis via gemini-4-argon (streaming).
      */
     fun streamDeepThinkingAnalysis(prompt: String): Flow<String> = flow {
-        val accumulated = StringBuilder()
-        withTimeout(60_000L) {
-            deepThinkingModel.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text.orEmpty()
-                if (delta.isNotEmpty()) {
-                    accumulated.append(delta)
-                    emit(accumulated.toString())
+        try {
+            val accumulated = StringBuilder()
+            withTimeout(60_000L) {
+                deepThinkingModel.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text.orEmpty()
+                    if (delta.isNotEmpty()) {
+                        accumulated.append(delta)
+                        emit(accumulated.toString())
+                    }
                 }
             }
-        }
-        if (accumulated.isBlank()) {
-            throw IllegalStateException("Deep analysis returned an empty response.")
+            if (accumulated.isBlank()) {
+                throw IllegalStateException("Deep analysis returned an empty response.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(formatAiExceptionMessage(e), e)
         }
     }
 

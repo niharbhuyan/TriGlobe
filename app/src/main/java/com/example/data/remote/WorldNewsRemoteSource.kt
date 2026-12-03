@@ -28,10 +28,11 @@ class WorldNewsRemoteSource(
         country: CountryInfo,
         category: String = "All",
         dataSaverMode: Boolean = false,
-        stateName: String = ""
+        stateName: String = "",
+        languageCode: String = "en"
     ): Result<List<CachedArticleEntity>> = withContext(Dispatchers.IO) {
         try {
-            val url = buildFeedUrl(country, category, stateName)
+            val url = buildFeedUrl(country, category, stateName, languageCode)
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "MeridianPulseAndroid/1.0")
@@ -60,12 +61,13 @@ class WorldNewsRemoteSource(
         }
     }
 
-    private fun buildFeedUrl(country: CountryInfo, category: String, stateName: String): String {
+    private fun buildFeedUrl(country: CountryInfo, category: String, stateName: String, languageCode: String): String {
         val gl = country.code.uppercase(Locale.US)
-        val hl = "en-$gl"
-        val ceid = "$gl:en"
+        val lang = languageCode.trim().lowercase(Locale.US).ifBlank { "en" }
+        val hl = "$lang-$gl"
+        val ceid = "$gl:$lang"
         if (stateName.isNotBlank()) {
-            val catTerm = if (category != "All") "+$category" else ""
+            val catTerm = if (category != "All") "+${java.net.URLEncoder.encode(category, "UTF-8")}" else ""
             val encodedQuery = java.net.URLEncoder.encode("${stateName.trim()} ${country.name}", "UTF-8")
             return "https://news.google.com/rss/search?q=$encodedQuery$catTerm&hl=$hl&gl=$gl&ceid=$ceid"
         }
@@ -76,7 +78,10 @@ class WorldNewsRemoteSource(
             "Science" -> "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=$hl&gl=$gl&ceid=$ceid"
             "Health" -> "https://news.google.com/rss/headlines/section/topic/HEALTH?hl=$hl&gl=$gl&ceid=$ceid"
             "Sports" -> "https://news.google.com/rss/headlines/section/topic/SPORTS?hl=$hl&gl=$gl&ceid=$ceid"
-            "Weather" -> "https://news.google.com/rss/search?q=weather+storm+climate+${country.name}&hl=$hl&gl=$gl&ceid=$ceid"
+            "Weather" -> {
+                val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
+                "https://news.google.com/rss/search?q=weather+storm+climate+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
+            }
             else -> "https://news.google.com/rss?hl=$hl&gl=$gl&ceid=$ceid"
         }
     }
@@ -262,7 +267,7 @@ class WorldNewsRemoteSource(
     private fun stableArticleId(countryCode: String, headline: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$countryCode|$headline".toByteArray(Charsets.UTF_8))
-        val hex = digest.take(12).joinToString("") { "%02x".format(it) }
+        val hex = digest.take(12).joinToString("") { "%02x".format(Locale.US, it) }
         return "art_${countryCode.lowercase(Locale.US)}_$hex"
     }
 }

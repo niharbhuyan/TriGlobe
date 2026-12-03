@@ -88,13 +88,16 @@ fun ControlPanelScreen(
     isAdmin: Boolean,
     adminMonitoredUsers: Int,
     biometricUnlocked: Boolean,
+    totpStepUpVerified: Boolean = false,
     statusBanner: String?,
     analyticsSummary: AnalyticsSummary,
     bookmarks: List<CachedArticleEntity>,
     sqlDatabaseStats: SqlDatabaseStats = SqlDatabaseStats(),
+    syncSnapshot: com.example.sync.RealtimeSyncSnapshot = com.example.sync.RealtimeSyncSnapshot(),
     onRunRubricScorer: () -> Unit = {},
     onGoogleSignIn: () -> Unit,
     onBiometricUnlocked: (Boolean) -> Unit,
+    onTotpStepUpVerified: (Boolean) -> Unit = {},
     onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit,
     onSyncNow: () -> Unit,
     onTestNotification: () -> Unit,
@@ -395,10 +398,13 @@ fun ControlPanelScreen(
                 currentUser = currentUser,
                 isAdmin = isAdmin,
                 biometricUnlocked = biometricUnlocked,
+                totpStepUpVerified = totpStepUpVerified,
                 settings = settings,
                 sqlStats = sqlDatabaseStats,
                 backgroundSyncState = backgroundSyncState,
+                syncSnapshot = syncSnapshot,
                 onBiometricStepUpSuccess = { onBiometricUnlocked(true) },
+                onTotpStepUpSuccess = { onTotpStepUpVerified(true) },
                 onTriggerImmediateSync = onSyncNow,
                 onSendTestBreakingAlert = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -688,13 +694,39 @@ fun ControlPanelScreen(
 
                     SettingToggleRow(
                         title = "Breaking News Alerts",
-                        subtitle = "Major country headlines (respects Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)",
+                        subtitle = if (settings.quietHoursStart == settings.quietHoursEnd) {
+                            "Major country headlines (Quiet Hours off — 24/7 delivery)"
+                        } else {
+                            "Major country headlines (respects Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)"
+                        },
                         checked = settings.breakingNewsAlerts,
                         testTag = "toggle_breaking_news",
                         onCheckedChange = { checked ->
                             onUpdateSetting { it.copy(breakingNewsAlerts = checked) }
                         }
                     )
+
+                    Text("Quiet Hours Window", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val quietPresets = listOf(
+                            Triple(22, 7, "22:00–07:00"),
+                            Triple(23, 6, "23:00–06:00"),
+                            Triple(0, 8, "00:00–08:00"),
+                            Triple(0, 0, "Off (24/7)")
+                        )
+                        items(quietPresets, key = { it.third }) { (startHr, endHr, label) ->
+                            FilterChip(
+                                selected = settings.quietHoursStart == startHr && settings.quietHoursEnd == endHr,
+                                onClick = {
+                                    onUpdateSetting {
+                                        it.copy(quietHoursStart = startHr, quietHoursEnd = endHr)
+                                    }
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("quiet_hours_${startHr}_${endHr}")
+                            )
+                        }
+                    }
 
                     SettingToggleRow(
                         title = "Low-Bandwidth Data Saver",

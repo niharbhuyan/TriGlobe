@@ -181,9 +181,10 @@ object EnterpriseSecurityAndArchitectureEngine {
         context: Context,
         settings: UserSettingsState
     ): SyncArchitectureTelemetry {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNet = cm?.activeNetwork
-        val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+        val caps = runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        }.getOrNull()
 
         val isUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
         val transport = when {
@@ -208,8 +209,8 @@ object EnterpriseSecurityAndArchitectureEngine {
             networkTransportLabel = transport,
             isUnmeteredNetwork = isUnmetered,
             bandwidthOptimizationMode = bandwidthPolicy,
-            syncPipelineArchitecture = "WorkManager Periodic + Immediate CoroutineWorker • Exponential Backoff (30s base) • 24h Ephemeral Cache Pruning",
-            roomDatabaseEngineLabel = "Room SQLite v3 (5 Tables: cached_articles, weather_cache, world_clock_cities, decision_evaluations, daily_news_digests)",
+            syncPipelineArchitecture = "Real-Time NetworkCallback Reconciler (5m Wi-Fi / 12m Cellular) + WorkManager Periodic CoroutineWorker • Exponential Backoff (30s) • 24h Ephemeral Pruning",
+            roomDatabaseEngineLabel = "Room SQLite v5 Single Source of Truth (5 Tables • Atomic @Transaction Merge Preserving Bookmarks, Notes & Cached Gemini Briefs)",
             pushAlertChannelsLabel = "IMPORTANCE_HIGH Severe Weather Channel (Critical Bypass) + IMPORTANCE_DEFAULT Breaking News Channel (Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)"
         )
     }

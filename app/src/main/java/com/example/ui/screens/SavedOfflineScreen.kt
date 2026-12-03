@@ -76,6 +76,7 @@ fun SavedOfflineScreen(
     isOnline: Boolean,
     languageCode: String,
     articleAiState: AiTextUiState,
+    inlineArticleSummaries: Map<String, AiTextUiState> = emptyMap(),
     isSignedIn: Boolean,
     isSigningIn: Boolean,
     onGoogleSignIn: () -> Unit,
@@ -88,7 +89,9 @@ fun SavedOfflineScreen(
     onClearArticleAi: () -> Unit,
     onSummarize: (CachedArticleEntity) -> Unit,
     onTranslate: (CachedArticleEntity) -> Unit,
-    onPerspectiveMatrix: (CachedArticleEntity) -> Unit = {}
+    onPerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
+    onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
+    onDismissConciseSummary: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -431,6 +434,7 @@ fun SavedOfflineScreen(
                         article = article,
                         dataSaverMode = dataSaverMode,
                         isCurrentlySpeaking = isSpeakingThis,
+                        inlineSummaryState = inlineArticleSummaries[article.id],
                         onOpenArticle = {
                             onClearArticleAi()
                             readingArticle = article
@@ -450,6 +454,8 @@ fun SavedOfflineScreen(
                                 audioRadio.playSingleScript(article.title, script, languageCode)
                             }
                         },
+                        onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                        onDismissConciseSummary = { onDismissConciseSummary(article.id) },
                         onShare = { sharingArticle = article },
                         onRemoveBookmark = {
                             if (isSpeakingThis) audioRadio.stop()

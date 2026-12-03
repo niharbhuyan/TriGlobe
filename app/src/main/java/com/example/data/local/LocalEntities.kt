@@ -26,7 +26,9 @@ data class CachedArticleEntity(
     val breaking: Boolean = false,
     val bookmarkedAtMillis: Long = 0L,
     val isReadOffline: Boolean = false,
-    val personalNote: String = ""
+    val personalNote: String = "",
+    val aiConciseSummary: String = "",
+    val aiSummaryGeneratedAtMillis: Long = 0L
 ) {
     fun tagList(): List<String> =
         tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(10)
@@ -37,7 +39,7 @@ data class CachedArticleEntity(
     }
 
     fun estimatedOfflineBytes(): Int =
-        (title.length + summary.length + offlineBody.length + personalNote.length + sourceName.length + tagsCsv.length) * 2
+        (title.length + summary.length + offlineBody.length + personalNote.length + aiConciseSummary.length + sourceName.length + tagsCsv.length) * 2
 }
 
 @Entity(tableName = "weather_cache")
@@ -59,7 +61,7 @@ data class WeatherCacheEntity(
     val fetchedAtMillis: Long
 ) {
     fun hourlyTemperatures(): List<Double> =
-        hourlyTempsCsv.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+        hourlyTempsCsv.split(",").mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }
 }
 
 @Entity(tableName = "world_clock_cities")

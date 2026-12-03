@@ -1,12 +1,15 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -63,9 +66,12 @@ import com.example.firebase.authStateFlow
 import com.example.firebase.configureAppCheck
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.signOutUser
+import com.example.ads.AdMobConfig
+import com.example.ads.AdMobManager
 import com.example.sync.AlertNotificationManager
 import com.example.sync.AutoSyncWorker
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.AdMobAdaptiveBannerSlot
 import com.example.ui.components.TriGlobeLogoBadge
 import com.example.ui.components.TriGlobeScreenWatermark
 import com.example.ui.screens.AiStudioScreen
@@ -78,9 +84,12 @@ import com.example.ui.viewmodel.AiStudioViewModel
 import com.example.ui.viewmodel.ControlViewModel
 import com.example.ui.viewmodel.DashboardViewModel
 import com.example.util.LocalizedStrings
+import androidx.lifecycle.lifecycleScope
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 private const val ROUTE_PULSE = "pulse"
 private const val ROUTE_EXPLORE = "explore"
@@ -104,15 +113,20 @@ class MainActivity : FragmentActivity() {
         // STEP 1: Mandatory Firebase App Check configuration with launch intent BEFORE UI or Firebase calls
         configureAppCheck(this, intent)
 
-        // STEP 2: Initialize offline-first image cache, notification channels & WorkManager periodic sync
+        // STEP 2: Initialize offline-first image cache, notification channels, AdMob SDK & WorkManager periodic sync
         CoilCacheProvider.initialize(this)
         AlertNotificationManager.ensureChannels(this)
-        AutoSyncWorker.schedule(
-            context = this,
-            intervalMinutes = 30,
-            enabled = true,
-            replaceExisting = false
-        )
+        AdMobManager.initializeAsync(this)
+        lifecycleScope.launch {
+            val initialPrefs = PreferencesRepository(applicationContext).settingsFlow.first()
+            AutoSyncWorker.schedule(
+                context = applicationContext,
+                intervalMinutes = initialPrefs.autoSyncIntervalMinutes,
+                enabled = initialPrefs.autoSyncEnabled,
+                batteryNotLow = initialPrefs.dataSaverMode,
+                replaceExisting = false
+            )
+        }
 
         enableEdgeToEdge()
 
@@ -133,18 +147,21 @@ private fun MeridianAppRoot(widthSizeClass: WindowWidthSizeClass) {
         initialValue = com.example.data.local.UserSettingsState()
     )
 
-    val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember { runCatching { Firebase.auth }.getOrNull() }
+    val authFlow = remember(auth) { auth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null) }
+    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
 
     // Silently restore existing Google session on startup without blocking offline/live access
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {},
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(auth) {
+        if (auth != null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {},
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     MeridianPulseTheme(themeMode = localSettings.themeMode) {
@@ -186,7 +203,8 @@ private fun MeridianMainShell(
             dao = dao,
             cloudSync = cloudSync,
             geminiRepo = geminiRepo,
-            currentUserId = currentUserId
+            currentUserId = currentUserId,
+            prefsRepo = prefsRepo
         )
     )
     val aiStudioVm: AiStudioViewModel = viewModel(
@@ -230,8 +248,8 @@ private fun MeridianMainShell(
     val settings by controlVm.settings.collectAsStateWithLifecycle()
     val backgroundSyncState by controlVm.backgroundSyncStateLabel.collectAsStateWithLifecycle()
 
-    val runAutoDetection: () -> Unit = {
-        dashboardVm.autoDetectCountryAndState(settings) { detectedCountry, detectedState ->
+    val runAutoDetection: (com.example.data.local.UserSettingsState) -> Unit = { targetSettings ->
+        dashboardVm.autoDetectCountryAndState(targetSettings) { detectedCountry, detectedState ->
             controlVm.updateSetting {
                 it.copy(
                     preferredCountry = detectedCountry,
@@ -244,12 +262,12 @@ private fun MeridianMainShell(
     val locationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        runAutoDetection()
+        runAutoDetection(settings)
     }
 
     val triggerAutoDetectLocation: () -> Unit = {
         if (com.example.util.LocationAutoDetector.hasLocationPermission(context)) {
-            runAutoDetection()
+            runAutoDetection(settings)
         } else {
             locationPermissionLauncher.launch(
                 arrayOf(
@@ -260,14 +278,16 @@ private fun MeridianMainShell(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (settings.autoDetectLocation) {
-            runAutoDetection()
+    LaunchedEffect(prefsRepo) {
+        val initialSettings = prefsRepo.settingsFlow.first()
+        if (initialSettings.autoDetectLocation) {
+            runAutoDetection(initialSettings)
         }
     }
     val isAdmin by controlVm.isAdmin.collectAsStateWithLifecycle()
     val adminMonitoredUsers by controlVm.adminMonitoredUsers.collectAsStateWithLifecycle()
     val biometricUnlocked by controlVm.biometricUnlocked.collectAsStateWithLifecycle()
+    val totpStepUpVerified by controlVm.totpStepUpVerified.collectAsStateWithLifecycle()
     val statusBanner by controlVm.statusBanner.collectAsStateWithLifecycle()
     val analyticsSummary by controlVm.analyticsSummary.collectAsStateWithLifecycle()
 
@@ -284,6 +304,8 @@ private fun MeridianMainShell(
     val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
     val dailyBriefingState by dashboardVm.dailyBriefingState.collectAsStateWithLifecycle()
     val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
+    val inlineArticleSummaries by dashboardVm.inlineArticleSummaries.collectAsStateWithLifecycle()
+    val syncSnapshot by dashboardVm.syncSnapshot.collectAsStateWithLifecycle()
     val mapsInsightState by dashboardVm.mapsInsightState.collectAsStateWithLifecycle()
 
     val chatMessages by aiStudioVm.chatMessages.collectAsStateWithLifecycle()
@@ -326,41 +348,50 @@ private fun MeridianMainShell(
     val isExpandedScreen = widthSizeClass == WindowWidthSizeClass.Expanded
 
     val unreadBookmarkCount = remember(bookmarks) { bookmarks.count { !it.isReadOffline } }
+    val hostActivity = context as? Activity
+    val activeBannerUnitId = remember(currentRoute) { AdMobConfig.bannerForRoute(currentRoute) }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (!useNavigationRail) {
-                NavigationBar(modifier = Modifier.testTag("bottom_navigation_bar")) {
-                    destinations.forEach { item ->
-                        val selected = currentRoute == item.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { navigateTo(item.route) },
-                            icon = {
-                                if (item.route == ROUTE_SAVED && unreadBookmarkCount > 0) {
-                                    BadgedBox(
-                                        badge = {
-                                            Badge {
-                                                Text(if (unreadBookmarkCount > 99) "99+" else unreadBookmarkCount.toString())
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AdMobAdaptiveBannerSlot(
+                        adUnitId = activeBannerUnitId,
+                        isOnline = isOnline,
+                        dataSaverMode = settings.dataSaverMode
+                    )
+                    NavigationBar(modifier = Modifier.testTag("bottom_navigation_bar")) {
+                        destinations.forEach { item ->
+                            val selected = currentRoute == item.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTo(item.route) },
+                                icon = {
+                                    if (item.route == ROUTE_SAVED && unreadBookmarkCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text(if (unreadBookmarkCount > 99) "99+" else unreadBookmarkCount.toString())
+                                                }
                                             }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = item.label
+                                            )
                                         }
-                                    ) {
+                                    } else {
                                         Icon(
                                             imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                             contentDescription = item.label
                                         )
                                     }
-                                } else {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = item.label
-                                    )
-                                }
-                            },
-                            label = { Text(item.label, maxLines = 1) },
-                            modifier = Modifier.testTag("nav_item_${item.route}")
-                        )
+                                },
+                                label = { Text(item.label, maxLines = 1) },
+                                modifier = Modifier.testTag("nav_item_${item.route}")
+                            )
+                        }
                     }
                 }
             }
@@ -415,12 +446,13 @@ private fun MeridianMainShell(
                 }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                TriGlobeScreenWatermark()
-                NavHost(
-                    navController = navController,
-                    startDestination = ROUTE_PULSE
-                ) {
+            Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    TriGlobeScreenWatermark()
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_PULSE
+                    ) {
                     composable(ROUTE_PULSE) {
                         PulseDashboardScreen(
                             filterState = filterState,
@@ -435,6 +467,8 @@ private fun MeridianMainShell(
                             latestDailyDigest = latestDailyDigest,
                             dailyBriefingState = dailyBriefingState,
                             articleAiState = articleAiState,
+                            inlineArticleSummaries = inlineArticleSummaries,
+                            syncSnapshot = syncSnapshot,
                             isExpandedScreen = isExpandedScreen,
                             currentUser = currentUser,
                             isSigningIn = isSigningIn,
@@ -460,7 +494,10 @@ private fun MeridianMainShell(
                             onRefresh = { dashboardVm.refreshCurrentCountry(settings) },
                             onDismissAlert = dashboardVm::dismissAlert,
                             onToggleBookmark = dashboardVm::toggleBookmark,
-                            onArticleOpened = dashboardVm::logArticleRead,
+                            onArticleOpened = { art ->
+                                dashboardVm.logArticleRead(art)
+                                AdMobManager.onArticleOpened(hostActivity, isOnline, settings.dataSaverMode)
+                            },
                             onClearArticleAi = dashboardVm::clearArticleAiState,
                             onGenerateDailyBriefing = { deep, search ->
                                 dashboardVm.generateDailyBriefing(
@@ -486,6 +523,10 @@ private fun MeridianMainShell(
                             onArticlePerspectiveMatrix = { art ->
                                 dashboardVm.analyzeArticlePerspectiveMatrix(art, settings.languageCode)
                             },
+                            onGenerateConciseSummary = { art, force ->
+                                dashboardVm.generateConciseArticleSummary(art, settings.languageCode, forceRefresh = force)
+                            },
+                            onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary,
                             onUpdateWatchlistKeywords = { updatedKeywords ->
                                 controlVm.updateSetting {
                                     it.copy(watchlistKeywordsCsv = updatedKeywords.joinToString(","))
@@ -529,6 +570,7 @@ private fun MeridianMainShell(
                             isOnline = isOnline,
                             languageCode = settings.languageCode,
                             articleAiState = articleAiState,
+                            inlineArticleSummaries = inlineArticleSummaries,
                             isSignedIn = currentUser != null,
                             isSigningIn = isSigningIn,
                             onGoogleSignIn = triggerGoogleSignIn,
@@ -539,7 +581,10 @@ private fun MeridianMainShell(
                                 dashboardVm.prefetchAllBookmarksForOffline(onDone)
                             },
                             onClearReadBookmarks = dashboardVm::clearReadBookmarks,
-                            onArticleOpened = dashboardVm::logArticleRead,
+                            onArticleOpened = { art ->
+                                dashboardVm.logArticleRead(art)
+                                AdMobManager.onArticleOpened(hostActivity, isOnline, settings.dataSaverMode)
+                            },
                             onClearArticleAi = dashboardVm::clearArticleAiState,
                             onSummarize = { art ->
                                 dashboardVm.summarizeOrTranslateArticle(art, settings.languageCode, translateOnly = false)
@@ -549,7 +594,11 @@ private fun MeridianMainShell(
                             },
                             onPerspectiveMatrix = { art ->
                                 dashboardVm.analyzeArticlePerspectiveMatrix(art, settings.languageCode)
-                            }
+                            },
+                            onGenerateConciseSummary = { art, force ->
+                                dashboardVm.generateConciseArticleSummary(art, settings.languageCode, forceRefresh = force)
+                            },
+                            onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary
                         )
                     }
 
@@ -594,16 +643,19 @@ private fun MeridianMainShell(
                             isAdmin = isAdmin,
                             adminMonitoredUsers = adminMonitoredUsers,
                             biometricUnlocked = biometricUnlocked,
+                            totpStepUpVerified = totpStepUpVerified,
                             statusBanner = statusBanner,
                             analyticsSummary = analyticsSummary,
                             bookmarks = bookmarks,
                             sqlDatabaseStats = sqlDatabaseStats,
+                            syncSnapshot = syncSnapshot,
                             onRunRubricScorer = {
                                 dashboardVm.runSortScoreAndDecide(settings.languageCode)
                                 controlVm.showStatus("Running Sort, Score & Decide rubric engine into SQLite…")
                             },
                             onGoogleSignIn = triggerGoogleSignIn,
                             onBiometricUnlocked = controlVm::markBiometricUnlocked,
+                            onTotpStepUpVerified = controlVm::markTotpStepUpVerified,
                             onUpdateSetting = controlVm::updateSetting,
                             onSyncNow = controlVm::triggerBackgroundSyncNow,
                             onTestNotification = controlVm::sendTestSevereWeatherNotification,
@@ -611,11 +663,20 @@ private fun MeridianMainShell(
                             onExportPdf = { controlVm.exportPdf(context, bookmarks) },
                             onSignOut = {
                                 controlVm.markBiometricUnlocked(false)
+                                controlVm.markTotpStepUpVerified(false)
                                 signOutUser(credentialManager, scope)
                             }
                         )
                     }
                 }
+            }
+            if (useNavigationRail) {
+                AdMobAdaptiveBannerSlot(
+                    adUnitId = activeBannerUnitId,
+                    isOnline = isOnline,
+                    dataSaverMode = settings.dataSaverMode
+                )
+            }
             }
         }
     }

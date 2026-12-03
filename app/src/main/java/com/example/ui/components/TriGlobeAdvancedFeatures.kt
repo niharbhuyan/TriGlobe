@@ -925,7 +925,15 @@ fun GlobalMeetingPlannerAndComparatorCard(
                                 putExtra(Intent.EXTRA_SUBJECT, "TriGlobe Global Meeting Slot")
                                 putExtra(Intent.EXTRA_TEXT, inviteText)
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Meeting Time"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(shareIntent, "Share Meeting Time"))
+                            }.onFailure {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "No sharing app available on this device.",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier

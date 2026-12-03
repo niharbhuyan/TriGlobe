@@ -43,8 +43,11 @@ object AlertNotificationManager {
         }
     }
 
-    fun isInQuietHours(settings: UserSettingsState): Boolean {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    fun isInQuietHours(
+        settings: UserSettingsState,
+        currentHour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    ): Boolean {
+        val hour = currentHour.coerceIn(0, 23)
         val start = settings.quietHoursStart
         val end = settings.quietHoursEnd
         if (start == end) return false

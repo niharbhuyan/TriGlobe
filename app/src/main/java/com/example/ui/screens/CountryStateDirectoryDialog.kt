@@ -122,7 +122,9 @@ fun CountryStateDirectoryDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.minimumInteractiveComponentSize()
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("directory_close_button")
                     ) {
                         Icon(Icons.Filled.Close, contentDescription = "Close directory")
                     }
@@ -386,6 +388,7 @@ private fun StateDirectoryRow(
                 )
                 Text(
                     text = "Hub: ${state.capitalCity} • ${state.zoneId} • (%.2f, %.2f)".format(
+                        java.util.Locale.US,
                         state.latitude,
                         state.longitude
                     ),

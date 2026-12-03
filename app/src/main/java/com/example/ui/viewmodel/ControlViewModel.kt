@@ -76,6 +76,9 @@ class ControlViewModel(
     private val _biometricUnlocked = MutableStateFlow(false)
     val biometricUnlocked: StateFlow<Boolean> = _biometricUnlocked.asStateFlow()
 
+    private val _totpStepUpVerified = MutableStateFlow(false)
+    val totpStepUpVerified: StateFlow<Boolean> = _totpStepUpVerified.asStateFlow()
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
@@ -83,25 +86,20 @@ class ControlViewModel(
     val analyticsEvents: StateFlow<List<AnalyticsEvent>> = _analyticsEvents.asStateFlow()
 
     val analyticsSummary: StateFlow<AnalyticsSummary> = _analyticsEvents
-        .let { flow ->
-            MutableStateFlow(AnalyticsSummary()).also { summaryFlow ->
-                viewModelScope.launch {
-                    flow.collect { events ->
-                        val catCounts = events.groupingBy { it.category }.eachCount()
-                            .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
-                        val countryCounts = events.groupingBy { it.countryCode }.eachCount()
-                            .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
-                        summaryFlow.value = AnalyticsSummary(
-                            totalEvents = events.size,
-                            totalActiveMinutes = (events.sumOf { it.durationSeconds } / 60L).toInt(),
-                            categoryBreakdown = catCounts,
-                            countryBreakdown = countryCounts,
-                            recentEvents = events.take(15)
-                        )
-                    }
-                }
-            }
+        .map { events ->
+            val catCounts = events.groupingBy { it.category }.eachCount()
+                .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
+            val countryCounts = events.groupingBy { it.countryCode }.eachCount()
+                .entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
+            AnalyticsSummary(
+                totalEvents = events.size,
+                totalActiveMinutes = (events.sumOf { it.durationSeconds } / 60L).toInt(),
+                categoryBreakdown = catCounts,
+                countryBreakdown = countryCounts,
+                recentEvents = events.take(15)
+            )
         }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AnalyticsSummary())
 
     init {
         if (isSignedIn) {
@@ -173,6 +171,10 @@ class ControlViewModel(
 
     fun markBiometricUnlocked(unlocked: Boolean) {
         _biometricUnlocked.value = unlocked
+    }
+
+    fun markTotpStepUpVerified(verified: Boolean) {
+        _totpStepUpVerified.value = verified
     }
 
     fun showStatus(message: String) {
