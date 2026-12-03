@@ -2,7 +2,8 @@ name: Build Signed Play Store AAB
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - '**'
   workflow_dispatch:
 
 permissions:
@@ -23,6 +24,9 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Set up Android SDK & Licenses
+        uses: android-actions/setup-android@v3
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -38,14 +42,12 @@ jobs:
           fi
           if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
             echo "$UPLOAD_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-            echo "SIGNING_MODE=production_secret" >> "$GITHUB_ENV"
           else
             keytool -genkeypair -v -keystore my-upload-key.jks -storetype PKCS12 \
               -keyalg RSA -keysize 2048 -validity 10000 -alias upload \
               -storepass "${SECRET_STORE_PASSWORD:-android}" \
-              -keypass "${SECRET_KEY_PASSWORD:-android}" \
+              -keypass "${KEY_PASSWORD:-android}" \
               -dname "CN=TriGlobe, OU=Mobile, O=NiharSales, L=Global, ST=State, C=US"
-            echo "SIGNING_MODE=ci_generated_key" >> "$GITHUB_ENV"
           fi
           echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD:-android}" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD:-android}" >> "$GITHUB_ENV"
@@ -59,14 +61,14 @@ jobs:
       - name: Verify AAB signature and assemble Play Store kit
         run: |
           jarsigner -verify app/build/outputs/bundle/release/app-release.aab
-          mkdir -p play_store_kit
-          cp app/build/outputs/bundle/release/app-release.aab play_store_kit/triglobe-release.aab
-          cp app-ads.txt play_store_kit/app-ads.txt
-          cp public/privacy-policy.html play_store_kit/privacy-policy.html
-          if command -v convert >/dev/null 2>&1 && [ -f app/src/main/res/drawable/ic_triglobe_official_logo.png ]; then
-            convert app/src/main/res/drawable/ic_triglobe_official_logo.png -resize 512x512! PNG32:play_store_kit/app_icon_512.png
+          mkdir -p play_store_release_kit
+          cp app/build/outputs/bundle/release/app-release.aab play_store_release_kit/app-release.aab
+          cp app-ads.txt play_store_release_kit/app-ads.txt
+          cp public/privacy-policy.html play_store_release_kit/privacy-policy.html
+          if [ -f app_icon_512.png ]; then
+            cp app_icon_512.png play_store_release_kit/app_icon_512.png
           fi
-          ls -lh play_store_kit/
+          ls -lh play_store_release_kit/
 
       - name: Upload Signed AAB Artifact
         uses: actions/upload-artifact@v4
@@ -79,5 +81,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: triglobe-play-store-release-kit
-          path: play_store_kit/
+          path: play_store_release_kit/
           if-no-files-found: error
