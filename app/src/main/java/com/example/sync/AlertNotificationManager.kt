@@ -20,6 +20,7 @@ object AlertNotificationManager {
 
     const val CHANNEL_WEATHER = "severe_weather_alerts"
     const val CHANNEL_BREAKING = "breaking_news_alerts"
+    const val CHANNEL_FX_ALERTS = "fx_rate_alerts"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -38,8 +39,16 @@ object AlertNotificationManager {
             ).apply {
                 description = "Real-time breaking story alerts for your monitored countries."
             }
+            val fxChannel = NotificationChannel(
+                CHANNEL_FX_ALERTS,
+                "Custom FX Rate Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Instant notifications when tracked USD exchange rates cross your target thresholds."
+            }
             nm.createNotificationChannel(weatherChannel)
             nm.createNotificationChannel(newsChannel)
+            nm.createNotificationChannel(fxChannel)
         }
     }
 
@@ -80,6 +89,15 @@ object AlertNotificationManager {
         if (!settings.breakingNewsAlerts) return false
         if (!bypassQuietHours && isInQuietHours(settings)) return false
         return notifyInternal(context, CHANNEL_BREAKING, 4201, title, body, false)
+    }
+
+    fun postFxRateAlert(
+        context: Context,
+        title: String,
+        body: String,
+        notificationId: Int = 4301
+    ): Boolean {
+        return notifyInternal(context, CHANNEL_FX_ALERTS, notificationId, title, body, true)
     }
 
     private fun notifyInternal(

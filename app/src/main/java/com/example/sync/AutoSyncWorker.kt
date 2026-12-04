@@ -16,12 +16,16 @@ import androidx.work.WorkerParameters
 import com.example.data.local.CountryCatalog
 import com.example.data.local.MeridianDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.TravelAlertsAndPackRepository
 import com.example.data.remote.CoilCacheProvider
+import com.example.data.remote.CurrencyAndHazardRemoteSource
 import com.example.data.remote.WeatherApiService
 import com.example.data.remote.WorldNewsRemoteSource
+import com.example.widget.TriGlobeWidgetProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private const val WORK_TAG = "MeridianAutoSync"
@@ -124,6 +128,43 @@ class AutoSyncWorker(
                     )
                 }
             }
+
+            // 3. Evaluate Custom FX Exchange Rate Alerts
+            val alertsRepo = TravelAlertsAndPackRepository(applicationContext)
+            val fxRules = alertsRepo.fxAlertsFlow.first().filter { it.enabled }
+            if (fxRules.isNotEmpty()) {
+                val cooldownMs = TimeUnit.HOURS.toMillis(6)
+                val now = System.currentTimeMillis()
+                CurrencyAndHazardRemoteSource().fetchLiveUsdRates().onSuccess { snapshot ->
+                    val triggeredIds = mutableSetOf<String>()
+                    fxRules.forEach { rule ->
+                        val rate = snapshot.rates[rule.targetCurrency] ?: return@forEach
+                        if ((now - rule.lastTriggeredMillis) >= cooldownMs && rule.matchesRate(rate)) {
+                            val dirWord = if (rule.direction.equals("ABOVE", true)) "rose above" else "dipped below"
+                            AlertNotificationManager.postFxRateAlert(
+                                context = applicationContext,
+                                title = "FX Target Hit: USD → ${rule.targetCurrency}",
+                                body = String.format(
+                                    Locale.US,
+                                    "1 USD = %.4f %s (%s %.4f target).",
+                                    rate,
+                                    rule.targetCurrency,
+                                    dirWord,
+                                    rule.thresholdRate
+                                ),
+                                notificationId = 4300 + (rule.targetCurrency.hashCode() and 0xFF)
+                            )
+                            triggeredIds.add(rule.id)
+                        }
+                    }
+                    if (triggeredIds.isNotEmpty()) {
+                        alertsRepo.markAlertsTriggered(triggeredIds, now)
+                    }
+                }
+            }
+
+            // 4. Refresh Home Screen World Pulse Widget
+            TriGlobeWidgetProvider.refreshAllWidgets(applicationContext)
 
             if (anySuccess) {
                 prefsRepo.recordLastSync()

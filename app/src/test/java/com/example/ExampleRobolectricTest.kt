@@ -221,4 +221,109 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("open_privacy_policy_button").assertExists()
   }
+
+  @Test
+  fun `air quality classification, fx alerts, and preflight pack repository persist accurately`() = runBlocking<Unit> {
+    assertEquals("Good", com.example.data.remote.CurrencyAndHazardRemoteSource.classifyUsAqi(32).first)
+    assertEquals("Moderate", com.example.data.remote.CurrencyAndHazardRemoteSource.classifyUsAqi(75).first)
+    assertEquals("Hazardous", com.example.data.remote.CurrencyAndHazardRemoteSource.classifyUsAqi(240).first)
+
+    val aboveRule = com.example.data.local.FxRateAlertRule(
+      id = "r1",
+      targetCurrency = "INR",
+      direction = "ABOVE",
+      thresholdRate = 85.0
+    )
+    assertTrue(aboveRule.matchesRate(85.5))
+    assertFalse(aboveRule.matchesRate(84.2))
+
+    val belowRule = com.example.data.local.FxRateAlertRule(
+      id = "r2",
+      targetCurrency = "EUR",
+      direction = "BELOW",
+      thresholdRate = 0.90
+    )
+    assertTrue(belowRule.matchesRate(0.88))
+    assertFalse(belowRule.matchesRate(0.92))
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.local.TravelAlertsAndPackRepository(context)
+    repo.addFxAlert("JPY", "ABOVE", 152.5)
+    val savedAlert = repo.fxAlertsFlow.first().firstOrNull { it.targetCurrency == "JPY" }
+    assertTrue("Expected persisted JPY alert rule", savedAlert != null)
+    savedAlert?.let { repo.deleteFxAlert(it.id) }
+
+    val pack = com.example.data.local.PreFlightPackRecord(
+      countryCode = "JP",
+      countryName = "Japan",
+      cityName = "Tokyo",
+      articleCount = 14,
+      weatherSummary = "18°C • Clear Sky",
+      aqiSummary = "US AQI 28 (Good)",
+      fxSummary = "1 USD = 151.40 JPY",
+      estimatedBytes = 64_000L,
+      downloadedAtMillis = 1_700_000_000_000L
+    )
+    repo.upsertPreFlightPack(pack)
+    val packs = repo.preFlightPacksFlow.first()
+    assertTrue(packs.any { it.countryCode == "JP" && it.cityName == "Tokyo" })
+    repo.removePreFlightPack("JP")
+  }
+
+  @Test
+  fun `qr briefing encodes bitmap and decodes exact trip payload round trip`() {
+    val payload = com.example.util.QrBriefingPayload(
+      countryCode = "JP",
+      countryName = "Japan",
+      capitalCity = "Tokyo",
+      zoneId = "Asia/Tokyo",
+      temperatureLabel = "19°C",
+      conditionLabel = "Clear Sky",
+      aqiLabel = "Good (28)",
+      fxSummary = "USD / JPY"
+    )
+    val encoded = com.example.util.QrBriefingHelper.encodePayloadString(payload)
+    val bitmap = com.example.util.QrBriefingHelper.generateQrBitmap(encoded, 360)
+    assertTrue("QR bitmap should generate non-null matrix", bitmap != null)
+
+    val decoded = com.example.util.QrBriefingHelper.decodeQrFromBitmap(bitmap!!).getOrThrow()
+    assertEquals("JP", decoded.countryCode)
+    assertEquals("Tokyo", decoded.capitalCity)
+    assertEquals("Asia/Tokyo", decoded.zoneId)
+    assertEquals("19°C", decoded.temperatureLabel)
+  }
+
+  @Test
+  fun `explore air quality tab and saved preflight plus qr briefing cards render cleanly`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("global_intelligence_expansion_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_air_quality").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("preflight_offline_pack_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("download_preflight_pack_button").assertExists()
+
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("qr_briefing_handoff_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("qr_briefing_bitmap_preview").assertExists()
+    composeTestRule.onNodeWithTag("share_qr_briefing_button").assertExists()
+    composeTestRule.onNodeWithTag("scan_qr_photo_picker_button").assertExists()
+
+    composeTestRule.onNodeWithTag("toggle_qr_paste_importer_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("qr_paste_payload_input")
+      .performTextInput("""{"c":"IN","n":"India","city":"New Delhi","tz":"Asia/Kolkata","temp":"31°C"}""")
+    composeTestRule.onNodeWithTag("decode_pasted_qr_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("decoded_qr_brief_banner").assertExists()
+  }
 }

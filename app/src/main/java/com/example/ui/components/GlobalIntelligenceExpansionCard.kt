@@ -16,11 +16,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -53,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.CountryInfo
 import com.example.data.local.EncryptedJournalRepository
+import com.example.data.local.TravelAlertsAndPackRepository
+import com.example.data.remote.AirQualitySnapshot
 import com.example.data.remote.CurrencyAndHazardRemoteSource
 import com.example.data.remote.CurrencyRatesSnapshot
 import com.example.data.remote.SeismicHazardEvent
@@ -71,13 +74,19 @@ fun GlobalIntelligenceExpansionCard(
     val scope = rememberCoroutineScope()
     val remoteSource = remember { CurrencyAndHazardRemoteSource() }
     val journalRepo = remember(context) { EncryptedJournalRepository(context.applicationContext) }
+    val alertsRepo = remember(context) { TravelAlertsAndPackRepository(context.applicationContext) }
     val journalEntries by journalRepo.entriesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val fxAlerts by alertsRepo.fxAlertsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var activeTab by remember { mutableStateOf("FX") } // FX, SEISMIC, JOURNAL
+    var activeTab by remember { mutableStateOf("FX") } // FX, AQI, SEISMIC, JOURNAL
     var usdAmountInput by remember { mutableStateOf("100") }
     var fxSnapshot by remember { mutableStateOf<CurrencyRatesSnapshot?>(null) }
     var fxLoading by remember { mutableStateOf(false) }
     var fxError by remember { mutableStateOf<String?>(null) }
+
+    var aqiSnapshot by remember { mutableStateOf<AirQualitySnapshot?>(null) }
+    var aqiLoading by remember { mutableStateOf(false) }
+    var aqiError by remember { mutableStateOf<String?>(null) }
 
     var seismicEvents by remember { mutableStateOf<List<SeismicHazardEvent>>(emptyList()) }
     var seismicLoading by remember { mutableStateOf(false) }
@@ -97,6 +106,17 @@ fun GlobalIntelligenceExpansionCard(
         }
     }
 
+    fun loadAqi() {
+        scope.launch {
+            aqiLoading = true
+            aqiError = null
+            remoteSource.fetchLiveAirQuality(activeCountry.latitude, activeCountry.longitude)
+                .onSuccess { aqiSnapshot = it }
+                .onFailure { aqiError = it.localizedMessage ?: "Unable to fetch Open-Meteo Air Quality." }
+            aqiLoading = false
+        }
+    }
+
     fun loadSeismic() {
         scope.launch {
             seismicLoading = true
@@ -108,9 +128,11 @@ fun GlobalIntelligenceExpansionCard(
         }
     }
 
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(activeTab, activeCountry.code) {
         if (activeTab == "FX" && fxSnapshot == null && !fxLoading) {
             loadFx()
+        } else if (activeTab == "AQI") {
+            loadAqi()
         } else if (activeTab == "SEISMIC" && seismicEvents.isEmpty() && !seismicLoading) {
             loadSeismic()
         }
@@ -153,6 +175,7 @@ fun GlobalIntelligenceExpansionCard(
                     Text(
                         text = when (activeTab) {
                             "FX" -> "Live FX Currency & Economic Pulse"
+                            "AQI" -> "Live Air Quality & Respiratory Index"
                             "SEISMIC" -> "USGS Live Seismic & Hazard Radar"
                             else -> "AES-256 Encrypted Travel Journal"
                         },
@@ -161,7 +184,13 @@ fun GlobalIntelligenceExpansionCard(
                 }
                 if (activeTab != "JOURNAL") {
                     IconButton(
-                        onClick = { if (activeTab == "FX") loadFx() else loadSeismic() },
+                        onClick = {
+                            when (activeTab) {
+                                "FX" -> loadFx()
+                                "AQI" -> loadAqi()
+                                else -> loadSeismic()
+                            }
+                        },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("global_module_refresh_button")
@@ -179,6 +208,15 @@ fun GlobalIntelligenceExpansionCard(
                         leadingIcon = { Icon(Icons.Filled.CurrencyExchange, null, Modifier.size(16.dp)) },
                         label = { Text("FX Rates") },
                         modifier = Modifier.testTag("tab_fx_pulse")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeTab == "AQI",
+                        onClick = { activeTab = "AQI" },
+                        leadingIcon = { Icon(Icons.Filled.Air, null, Modifier.size(16.dp)) },
+                        label = { Text("Air Quality") },
+                        modifier = Modifier.testTag("tab_air_quality")
                     )
                 }
                 item {
@@ -303,7 +341,28 @@ fun GlobalIntelligenceExpansionCard(
                                 }
                             }
                         }
+
+                        FxThresholdAlertsSection(
+                            targetCurrency = targetCurrency,
+                            currentRates = rates,
+                            alerts = fxAlerts,
+                            onAddAlert = { curr, dir, rate ->
+                                scope.launch { alertsRepo.addFxAlert(curr, dir, rate) }
+                            },
+                            onDeleteAlert = { id ->
+                                scope.launch { alertsRepo.deleteFxAlert(id) }
+                            }
+                        )
                     }
+                }
+
+                "AQI" -> {
+                    AirQualityHealthPanel(
+                        country = activeCountry,
+                        aqiState = aqiSnapshot,
+                        isLoading = aqiLoading,
+                        error = aqiError
+                    )
                 }
 
                 "SEISMIC" -> {

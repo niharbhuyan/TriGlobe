@@ -24,6 +24,17 @@ data class SeismicHazardEvent(
     val infoUrl: String
 )
 
+data class AirQualitySnapshot(
+    val usAqi: Int,
+    val europeanAqi: Int,
+    val pm25: Double,
+    val pm10: Double,
+    val ozone: Double,
+    val categoryLabel: String,
+    val healthGuidance: String,
+    val fetchedAtMillis: Long
+)
+
 class CurrencyAndHazardRemoteSource(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -117,7 +128,55 @@ class CurrencyAndHazardRemoteSource(
         }
     }
 
+    /**
+     * Fetches live Air Quality Index (US AQI, EU AQI, PM2.5, PM10, Ozone) from Open-Meteo.
+     */
+    suspend fun fetchLiveAirQuality(latitude: Double, longitude: Double): Result<AirQualitySnapshot> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://air-quality-api.open-meteo.com/v1/air-quality" +
+                    "?latitude=$latitude&longitude=$longitude" +
+                    "&current=us_aqi,european_aqi,pm10,pm2_5,ozone" +
+                    "&timezone=auto"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        error("Open-Meteo Air Quality unavailable (HTTP ${response.code})")
+                    }
+                    val body = response.body?.string().orEmpty()
+                    val root = JSONObject(body)
+                    val current = root.getJSONObject("current")
+                    val usAqi = current.optInt("us_aqi", 35).coerceIn(0, 500)
+                    val euAqi = current.optInt("european_aqi", 25).coerceIn(0, 500)
+                    val pm25 = current.optDouble("pm2_5", 8.0).takeIf { !it.isNaN() } ?: 8.0
+                    val pm10 = current.optDouble("pm10", 14.0).takeIf { !it.isNaN() } ?: 14.0
+                    val ozone = current.optDouble("ozone", 42.0).takeIf { !it.isNaN() } ?: 42.0
+                    val (label, advice) = classifyUsAqi(usAqi)
+                    AirQualitySnapshot(
+                        usAqi = usAqi,
+                        europeanAqi = euAqi,
+                        pm25 = pm25,
+                        pm10 = pm10,
+                        ozone = ozone,
+                        categoryLabel = label,
+                        healthGuidance = advice,
+                        fetchedAtMillis = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+
     companion object {
+        fun classifyUsAqi(usAqi: Int): Pair<String, String> = when {
+            usAqi <= 50 -> "Good" to "Clean air quality. Ideal for outdoor transit, exercise, and walking tours."
+            usAqi <= 100 -> "Moderate" to "Acceptable air quality. Sensitive individuals should monitor prolonged exertion."
+            usAqi <= 150 -> "Sensitive Risk" to "Reduce heavy outdoor exertion if you have asthma or respiratory sensitivity."
+            usAqi <= 200 -> "Unhealthy" to "Wear a fitted N95/FFP2 mask outdoors and minimize sustained outdoor activity."
+            else -> "Hazardous" to "Stay indoors with air filtration and reschedule non-essential outdoor transit."
+        }
         fun currencyForCountry(countryCode: String): String = when (countryCode.uppercase()) {
             "US" -> "USD"
             "IN" -> "INR"

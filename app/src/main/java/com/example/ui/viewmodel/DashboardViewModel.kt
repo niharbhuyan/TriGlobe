@@ -28,6 +28,7 @@ import com.example.sync.RealtimeSyncSnapshot
 import com.example.sync.SyncConsistencyStatus
 import com.example.sync.observeNetworkConnectivityState
 import com.example.util.LocalizedStrings
+import com.example.widget.TriGlobeWidgetProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -547,6 +548,7 @@ class DashboardViewModel(
             if (!bothFailed) {
                 prefsRepo?.recordLastSync(now)
             }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
             _syncSnapshot.update { current ->
                 current.copy(
                     status = when {
@@ -740,6 +742,7 @@ class DashboardViewModel(
                     cloudSync.saveLocation(country, order)
                 }
             }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }
     }
 
@@ -749,6 +752,7 @@ class DashboardViewModel(
                 val c = CountryCatalog.byCode(clock.countryCode)
                 weatherApi.fetchLiveWeather(c).onSuccess { dao.upsertWeather(it) }
             }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }
     }
 

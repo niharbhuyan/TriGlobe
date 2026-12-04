@@ -58,6 +58,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ai.GeminiIntelligenceRepository
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.CountryCatalog
 import com.example.data.local.MeridianDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.CoilCacheProvider
@@ -598,7 +599,22 @@ private fun MeridianMainShell(
                             onGenerateConciseSummary = { art, force ->
                                 dashboardVm.generateConciseArticleSummary(art, settings.languageCode, forceRefresh = force)
                             },
-                            onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary
+                            onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary,
+                            activeCountry = CountryCatalog.resolveRegionTarget(
+                                filterState.selectedCountryCode,
+                                filterState.selectedStateName
+                            ),
+                            activeWeather = weather,
+                            tempUnit = settings.temperatureUnit,
+                            onSelectCountry = { code ->
+                                dashboardVm.selectCountry(code, settings)
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                                navController.navigate(ROUTE_PULSE) {
+                                    popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
                         )
                     }
 

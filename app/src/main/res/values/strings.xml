@@ -15,4 +15,13 @@
     <string name="biometric_unlock_title">Unlock Secure Control Panel</string>
     <string name="biometric_unlock_subtitle">Verify with fingerprint, face, or device credential to manage security, notifications, and analytics.</string>
     <string name="biometric_unlock_button">Verify Identity</string>
+    <string name="widget_triglobe_name">TriGlobe World Pulse</string>
+    <string name="widget_triglobe_description">Pinned world clocks, live temperatures, and severe weather alerts at a glance.</string>
+    <string name="widget_triglobe_logo_desc">TriGlobe emblem</string>
+    <string name="widget_triglobe_header">TRIGLOBE WORLD PULSE</string>
+    <string name="widget_default_sync_label">Offline Ready</string>
+    <string name="widget_default_primary_city">🇺🇸 Washington, D.C.</string>
+    <string name="widget_default_primary_weather">22°C • Clear Sky</string>
+    <string name="widget_default_secondary_city">🇬🇧 London</string>
+    <string name="widget_default_time">--:--</string>
 </resources>

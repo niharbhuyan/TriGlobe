@@ -48,7 +48,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryCatalog
+import com.example.data.local.CountryInfo
+import com.example.data.local.TravelAlertsAndPackRepository
+import com.example.data.local.WeatherCacheEntity
+import com.example.ui.components.PreFlightOfflinePackCard
+import com.example.ui.components.QrBriefingHandoffCard
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.util.ArticleShareHelper
@@ -91,10 +98,16 @@ fun SavedOfflineScreen(
     onTranslate: (CachedArticleEntity) -> Unit,
     onPerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
-    onDismissConciseSummary: (String) -> Unit = {}
+    onDismissConciseSummary: (String) -> Unit = {},
+    activeCountry: CountryInfo = CountryCatalog.byCode("US"),
+    activeWeather: WeatherCacheEntity? = null,
+    tempUnit: String = "C",
+    onSelectCountry: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
+    val alertsPackRepo = remember(context) { TravelAlertsAndPackRepository(context.applicationContext) }
+    val preFlightPacks by alertsPackRepo.preFlightPacksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var filterQuery by remember { mutableStateOf("") }
     var readFilter by remember { mutableStateOf(VaultReadFilter.ALL) }
@@ -232,6 +245,25 @@ fun SavedOfflineScreen(
                         )
                     },
                     onRequestClearRead = { confirmClearReadDialog = true }
+                )
+            }
+
+            item {
+                PreFlightOfflinePackCard(
+                    activeCountry = activeCountry,
+                    packs = preFlightPacks,
+                    dataSaverMode = dataSaverMode,
+                    isOnline = isOnline,
+                    onSelectCountry = onSelectCountry
+                )
+            }
+
+            item {
+                QrBriefingHandoffCard(
+                    activeCountry = activeCountry,
+                    weather = activeWeather,
+                    tempUnit = tempUnit,
+                    onApplyDecodedCountry = onSelectCountry
                 )
             }
 
