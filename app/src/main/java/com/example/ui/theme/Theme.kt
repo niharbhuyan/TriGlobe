@@ -28,9 +28,14 @@ private val LightColorScheme = lightColorScheme(
     onSurface = InkPrimary,
     surfaceVariant = PaperSurfaceVariant,
     onSurfaceVariant = InkSecondary,
+    surfaceContainerLow = PaperSurfaceContainerLow,
+    surfaceContainer = PaperSurfaceContainer,
+    surfaceContainerHigh = PaperSurfaceContainerHigh,
     outline = HairlineLight,
     error = AlertCrimsonLight,
-    errorContainer = AlertCrimsonContainerLight
+    onError = MeridianOnPrimaryLight,
+    errorContainer = AlertCrimsonContainerLight,
+    onErrorContainer = AlertOnCrimsonContainerLight
 )
 
 private val DarkColorScheme = darkColorScheme(
@@ -52,9 +57,14 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = IceTextPrimary,
     surfaceVariant = ObsidianSurfaceVariant,
     onSurfaceVariant = IceTextSecondary,
+    surfaceContainerLow = ObsidianSurfaceContainerLow,
+    surfaceContainer = ObsidianSurfaceContainer,
+    surfaceContainerHigh = ObsidianSurfaceContainerHigh,
     outline = HairlineDark,
     error = AlertCrimsonDark,
-    errorContainer = AlertCrimsonContainerDark
+    onError = AlertOnErrorDark,
+    errorContainer = AlertCrimsonContainerDark,
+    onErrorContainer = AlertOnCrimsonContainerDark
 )
 
 val MeridianShapes = Shapes(

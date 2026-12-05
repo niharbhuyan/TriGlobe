@@ -165,14 +165,21 @@ object WorldClockFormatter {
         }
     }
 
-    fun relativeTime(millis: Long): String {
-        val diffMin = ((System.currentTimeMillis() - millis) / 60_000L).coerceAtLeast(0L)
+    fun relativeTime(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        if (millis <= 0L) return "Never"
+        val diffMin = ((nowMillis - millis) / 60_000L).coerceAtLeast(0L)
         return when {
             diffMin < 1 -> "Just now"
             diffMin < 60 -> "${diffMin}m ago"
             diffMin < 1440 -> "${diffMin / 60}h ago"
             else -> "${diffMin / 1440}d ago"
         }
+    }
+
+    fun formatShortClockTime(millis: Long): String {
+        if (millis <= 0L) return "--:--"
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        return fmt.format(Date(millis))
     }
 }
 

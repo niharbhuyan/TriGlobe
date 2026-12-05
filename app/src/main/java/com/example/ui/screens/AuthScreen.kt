@@ -313,7 +313,7 @@ private fun AuthFeaturePill(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF94A3B8)
+                color = com.example.ui.theme.IceTextSecondary
             )
         }
     }

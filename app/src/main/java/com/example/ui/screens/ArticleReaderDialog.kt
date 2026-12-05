@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.TextDecrease
+import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -42,13 +44,16 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +64,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlin.math.max
+import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -140,18 +147,41 @@ fun ArticleReaderContent(
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
     var showShareSheet by remember(article.id) { mutableStateOf(false) }
+    var bodyFontScale by remember(article.id) { mutableFloatStateOf(1.0f) }
+    val scrollState = rememberScrollState()
+    val readProgress by remember {
+        derivedStateOf {
+            if (scrollState.maxValue <= 0) 0f
+            else (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+    val estimatedMinutes = remember(article.offlineBody) {
+        val words = article.offlineBody.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+        max(1, (words / 200.0).roundToInt())
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LinearProgressIndicator(
+            progress = { readProgress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .testTag("reader_reading_progress"),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(20.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     color = MeridianEmeraldAccent.copy(alpha = 0.14f),
@@ -250,11 +280,52 @@ fun ArticleReaderContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = "${article.sourceName} • ${article.countryCode} • ${WorldClockFormatter.relativeTime(article.publishedAtMillis)}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "${article.sourceName} • ${article.countryCode} • ~$estimatedMinutes min read • ${WorldClockFormatter.relativeTime(article.publishedAtMillis)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { bodyFontScale = (bodyFontScale - 0.1f).coerceAtLeast(0.85f) },
+                    enabled = bodyFontScale > 0.86f,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reader_font_decrease")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.TextDecrease,
+                        contentDescription = "Decrease article text size",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = "${(bodyFontScale * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("reader_font_scale_label")
+                )
+                IconButton(
+                    onClick = { bodyFontScale = (bodyFontScale + 0.1f).coerceAtMost(1.35f) },
+                    enabled = bodyFontScale < 1.34f,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reader_font_increase")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.TextIncrease,
+                        contentDescription = "Increase article text size",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
 
         if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
             Spacer(modifier = Modifier.height(14.dp))
@@ -449,9 +520,13 @@ fun ArticleReaderContent(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
+        val baseBodyStyle = MaterialTheme.typography.bodyLarge
         Text(
             text = article.offlineBody,
-            style = MaterialTheme.typography.bodyLarge,
+            style = baseBodyStyle.copy(
+                fontSize = baseBodyStyle.fontSize * bodyFontScale,
+                lineHeight = baseBodyStyle.lineHeight * bodyFontScale
+            ),
             color = MaterialTheme.colorScheme.onSurface
         )
 
@@ -513,6 +588,7 @@ fun ArticleReaderContent(
         TriGlobeInlineWatermark(
             subtitle = "Global Intelligence Across Time, Sky, and Story."
         )
+        }
     }
 
     if (showShareSheet) {

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,15 +21,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -34,21 +42,27 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
@@ -169,46 +183,80 @@ fun SavedOfflineScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val jumpScope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    }
+    val bookmarksJumpIndex = 5 + (if (cloudSync != null) 1 else 0) + (if (!isSignedIn) 1 else 0)
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp)
                 .testTag("saved_offline_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = copy.offlineSavedTitle,
-                            style = MaterialTheme.typography.headlineLarge
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.OfflinePin,
-                                contentDescription = "Offline vault storage status",
-                                tint = MeridianEmeraldAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = if (isSignedIn) {
-                                    "Saved locally in SQLite & mirrored to Firestore"
-                                } else {
-                                    "Stored locally in SQLite for offline reading"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = copy.offlineSavedTitle,
+                                style = MaterialTheme.typography.headlineLarge,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.OfflinePin,
+                                    contentDescription = "Offline vault storage status",
+                                    tint = MeridianEmeraldAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isSignedIn) {
+                                        "Saved locally in SQLite & mirrored to Firestore"
+                                    } else {
+                                        "Stored locally in SQLite for offline reading"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("saved_quick_jump_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val jumpSections = listOf(
+                            "Pre-Flight" to 2,
+                            "QR Handoff" to 3,
+                            "Trip Budget" to 4,
+                            "Bookmarks" to bookmarksJumpIndex
+                        )
+                        items(jumpSections, key = { it.first }) { (label, idx) ->
+                            AssistChip(
+                                onClick = { jumpScope.launch { listState.animateScrollToItem(idx) } },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("saved_jump_${label.lowercase().replace(" ", "_").replace("-", "_")}")
                             )
                         }
                     }
@@ -522,6 +570,41 @@ fun SavedOfflineScreen(
                             if (isSpeakingThis) audioRadio.stop()
                             onToggleBookmark(article)
                         }
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showScrollToTop,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp)
+        ) {
+            SmallFloatingActionButton(
+                onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
+                shape = RoundedCornerShape(50),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("saved_scroll_to_top_fab")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = "Scroll back to top",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Top",
+                        style = MaterialTheme.typography.labelMedium
                     )
                 }
             }

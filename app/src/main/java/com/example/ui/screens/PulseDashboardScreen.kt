@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,26 +27,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.LocationCity
-import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
@@ -52,20 +63,26 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +97,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -100,6 +119,7 @@ import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.ui.components.TriGlobeLogoBadge
 import com.example.ui.components.TriGlobePillarBar
 import com.example.ui.components.TriGlobeSkyCyan
+import com.example.ui.components.WorldAZAtlasDialog
 import com.example.ui.theme.MeridianDeepNavy
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
@@ -109,6 +129,7 @@ import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
 import com.example.util.rememberAudioBriefingRadio
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.launch
 
 @Composable
 fun PulseDashboardScreen(
@@ -298,6 +319,7 @@ fun PulseDashboardScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DashboardFeedColumn(
     filterState: DashboardFilterState,
@@ -347,6 +369,7 @@ private fun DashboardFeedColumn(
         CountryCatalog.statesForCountry(filterState.selectedCountryCode)
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
+    var showWorldAzAtlas by remember { mutableStateOf(false) }
     var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val (liveTime, _, _) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
     val tempDisplay = weather?.let {
@@ -363,6 +386,16 @@ private fun DashboardFeedColumn(
         )
     }
 
+    if (showWorldAzAtlas) {
+        WorldAZAtlasDialog(
+            activeCountryCode = filterState.selectedCountryCode,
+            languageCode = settings.languageCode,
+            isOnline = isOnline,
+            onSelectCountry = onSelectCountry,
+            onDismiss = { showWorldAzAtlas = false }
+        )
+    }
+
     sharingArticle?.let { articleToShare ->
         ShareArticleBottomSheet(
             article = articleToShare,
@@ -370,162 +403,80 @@ private fun DashboardFeedColumn(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("pulse_dashboard_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // 1. TriGlobe Command Masthead + Triad Pillar Bar (TIME • SKY • STORY)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+    val listState = rememberLazyListState()
+    val jumpScope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(
+            isRefreshing = filterState.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("pulse_pull_to_refresh")
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("pulse_dashboard_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+            // 1. Signature 3-Pillar Triad Bar + Quick Section-Jump Pills
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TriGlobePillarBar(
+                        liveTime = liveTime,
+                        tempDisplay = tempDisplay,
+                        storyCount = articles.size,
+                        regionLabel = activeCountry.code
+                    )
+
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pulse_quick_jump_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TriGlobeLogoBadge(
-                            size = 54.dp,
-                            cornerRadius = 15.dp
+                        val jumpTargets = listOf(
+                            "News Feed" to 9,
+                            "Sky & Clock" to 3,
+                            "7-Day & AQI" to 5,
+                            "AI Briefing" to 6,
+                            "Decision Rubric" to 7
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "TriGlobe",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = MaterialTheme.colorScheme.onBackground
+                        items(jumpTargets, key = { it.first }) { (label, targetIndex) ->
+                            AssistChip(
+                                onClick = {
+                                    jumpScope.launch { listState.animateScrollToItem(targetIndex) }
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("pulse_jump_${label.lowercase().replace(" ", "_").replace("&", "and")}")
                             )
-                            Text(
-                                text = "Global Intelligence Across Time, Sky, and Story.",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (isOnline) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
-                                    contentDescription = if (isOnline) "Online and synced" else "Offline cache active",
-                                    tint = if (isOnline) MeridianEmeraldAccent else MeridianGoldAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isOnline) {
-                                        "${syncSnapshot.status.badgeLabel} • ${syncSnapshot.connectivity.transportLabel}"
-                                    } else {
-                                        "Offline Room SSOT • Auto-reconciles online"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (currentUser == null) {
-                            FilledTonalButton(
-                                onClick = onGoogleSignIn,
-                                enabled = !isSigningIn,
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("dashboard_google_sign_in_button")
-                            ) {
-                                if (isSigningIn) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(15.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Signing in…", style = MaterialTheme.typography.labelMedium)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Login,
-                                        contentDescription = "Sign in with Google",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Sign in", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = onOpenAccountSettings,
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                                ),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("dashboard_account_chip")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AccountCircle,
-                                    contentDescription = "Google account synced",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = currentUser.displayName?.substringBefore(" ")?.take(12) ?: "Synced",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("dashboard_refresh_button")
+                    if (!authErrorMessage.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (filterState.isRefreshing) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Refresh news and weather"
-                                )
-                            }
+                            Text(
+                                text = authErrorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
                         }
-                    }
-                }
-
-                // Signature 3-Pillar Triad Bar: TIME • SKY • STORY
-                TriGlobePillarBar(
-                    liveTime = liveTime,
-                    tempDisplay = tempDisplay,
-                    storyCount = articles.size,
-                    regionLabel = activeCountry.code
-                )
-
-                if (!authErrorMessage.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = authErrorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
                     }
                 }
             }
-        }
 
         // 2. Active Region Navigator Card (All 195+ Countries & All States + Auto-Detect)
         item {
@@ -539,30 +490,30 @@ private fun DashboardFeedColumn(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ACTIVE REGION & STATE RADAR",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = buildString {
-                                    append("${activeCountry.flagEmoji} ${activeCountry.name}")
-                                    if (filterState.selectedStateName.isNotBlank()) {
-                                        append(" • ${filterState.selectedStateName}")
-                                    }
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "ACTIVE REGION & STATE RADAR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Text(
+                            text = buildString {
+                                append("${activeCountry.flagEmoji} ${activeCountry.name}")
+                                if (filterState.selectedStateName.isNotBlank()) {
+                                    append(" • ${filterState.selectedStateName}")
+                                }
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
                             AssistChip(
                                 onClick = onAutoDetectLocation,
                                 leadingIcon = {
@@ -577,7 +528,9 @@ private fun DashboardFeedColumn(
                                 },
                                 modifier = Modifier.testTag("auto_detect_location_chip")
                             )
+                        }
 
+                        item {
                             AssistChip(
                                 onClick = { showDirectoryDialog = true },
                                 leadingIcon = {
@@ -587,6 +540,19 @@ private fun DashboardFeedColumn(
                                     Text("All ${CountryCatalog.countries.size}")
                                 },
                                 modifier = Modifier.testTag("open_country_state_directory_chip")
+                            )
+                        }
+
+                        item {
+                            AssistChip(
+                                onClick = { showWorldAzAtlas = true },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.MenuBook, contentDescription = "World A to Z Atlas", modifier = Modifier.size(15.dp))
+                                },
+                                label = {
+                                    Text("World A–Z Atlas")
+                                },
+                                modifier = Modifier.testTag("pulse_world_az_atlas_chip")
                             )
                         }
                     }
@@ -808,9 +774,39 @@ private fun DashboardFeedColumn(
             )
         }
 
-        // 6. Search Bar + Category Filter Chips
+        // 6. News Feed Header + Search Bar + Horizontal Scrollable Category Filter Chip Row
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(id = R.string.news_feed_header),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Text(
+                            text = "${activeCountry.name} • ${filterState.selectedCategory} (${articles.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    if (filterState.selectedCategory != "All") {
+                        TextButton(
+                            onClick = { onSelectCategory("All") },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("clear_category_filter_button")
+                        ) {
+                            Text("All Topics")
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = filterState.searchQuery,
                     onValueChange = onSearchQueryChange,
@@ -837,14 +833,47 @@ private fun DashboardFeedColumn(
 
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("category_filter_row")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("category_filter_row")
                 ) {
-                    items(CountryCatalog.categories) { category ->
+                    items(CountryCatalog.categories, key = { it }) { category ->
+                        val selected = filterState.selectedCategory.equals(category, ignoreCase = true)
+                        val categoryIcon = when (category) {
+                            "World" -> Icons.Filled.Public
+                            "Tech" -> Icons.Filled.Memory
+                            "Science" -> Icons.Filled.Science
+                            "Environment" -> Icons.Filled.Eco
+                            "Business" -> Icons.AutoMirrored.Filled.TrendingUp
+                            "Weather" -> Icons.Filled.WbSunny
+                            "Health" -> Icons.Filled.HealthAndSafety
+                            "Sports" -> Icons.Filled.SportsSoccer
+                            else -> Icons.Filled.DynamicFeed
+                        }
                         FilterChip(
-                            selected = filterState.selectedCategory == category,
+                            selected = selected,
                             onClick = { onSelectCategory(category) },
-                            label = { Text(category) },
-                            modifier = Modifier.testTag("category_chip_$category")
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = categoryIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = category,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("category_chip_$category")
                         )
                     }
                 }
@@ -894,7 +923,11 @@ private fun DashboardFeedColumn(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = if (filterState.isRefreshing) "Fetching live stories for ${activeCountry.name}…" else "No stories match your current filter.",
+                            text = when {
+                                filterState.isRefreshing -> "Fetching ${filterState.selectedCategory} stories for ${activeCountry.name}…"
+                                filterState.selectedCategory != "All" -> "No ${filterState.selectedCategory} stories cached yet."
+                                else -> "No stories match your current filter."
+                            },
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -903,6 +936,17 @@ private fun DashboardFeedColumn(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (filterState.selectedCategory != "All") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { onSelectCategory("All") },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("reset_category_filter_button")
+                            ) {
+                                Text("Show All Categories")
+                            }
+                        }
                     }
                 }
             }
@@ -923,6 +967,43 @@ private fun DashboardFeedColumn(
             }
         }
     }
+    }
+
+        AnimatedVisibility(
+            visible = showScrollToTop,
+            enter = scaleIn() + fadeIn(),
+            exit = scaleOut() + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp)
+        ) {
+            SmallFloatingActionButton(
+                onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
+                shape = RoundedCornerShape(50),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("pulse_scroll_to_top_fab")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = "Scroll back to top",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Top",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -938,20 +1019,21 @@ private fun WeatherAndClockHeroCard(
     isOnline: Boolean
 ) {
     val (liveTime, liveDate, utcOffset) = WorldClockFormatter.formatClock(zoneId, nowMillis)
+    val localHour = liveTime.substringBefore(":").toIntOrNull() ?: 12
+    val solarHeroGradient = remember(localHour) {
+        when (localHour) {
+            in 5..7 -> listOf(Color(0xFF1F1638), Color(0xFF3E244D), Color(0xFF5A3342))
+            in 8..16 -> listOf(MeridianDeepNavy, Color(0xFF102A5C), Color(0xFF15427E))
+            in 17..19 -> listOf(Color(0xFF1A1B3D), Color(0xFF2D2356), Color(0xFF472C4B))
+            else -> listOf(Color(0xFF070D1C), Color(0xFF0E1B36), Color(0xFF152749))
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MeridianDeepNavy,
-                        Color(0xFF10254D),
-                        Color(0xFF173673)
-                    )
-                )
-            )
+            .background(Brush.linearGradient(colors = solarHeroGradient))
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
@@ -1031,7 +1113,7 @@ private fun WeatherAndClockHeroCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = liveTime,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                             color = Color.White
                         )
                     }
@@ -1469,7 +1551,11 @@ private fun EditorialArticleCard(
                         shape = RoundedCornerShape(22.dp)
                     )
                 } else {
-                    Modifier
+                    Modifier.border(
+                        width = 0.8.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(22.dp)
+                    )
                 }
             )
             .clickable(onClick = onOpen)
@@ -1593,7 +1679,8 @@ private fun EditorialArticleCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.semantics(mergeDescendants = true) {}
                 ) {
                     if (isLeadStory) {
                         Surface(
@@ -1709,9 +1796,10 @@ private fun EditorialArticleCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     tags.forEach { tag ->
                         Surface(
+                            onClick = { onTagClick(tag) },
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clickable { onTagClick(tag) }
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Text(
                                 text = "#$tag",

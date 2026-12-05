@@ -19,6 +19,12 @@ interface MeridianDao {
     )
     fun observeArticlesByCountry(countryCode: String): Flow<List<CachedArticleEntity>>
 
+    @Query("SELECT * FROM cached_articles WHERE countryCode = :countryCode")
+    suspend fun getArticlesByCountrySync(countryCode: String): List<CachedArticleEntity>
+
+    @Query("SELECT MAX(fetchedAtMillis) FROM cached_articles WHERE countryCode = :countryCode")
+    suspend fun getLatestArticleFetchTimeSync(countryCode: String): Long?
+
     @Query(
         """
         SELECT * FROM cached_articles
@@ -161,4 +167,7 @@ interface MeridianDao {
 
     @Query("SELECT COUNT(*) FROM daily_news_digests")
     fun observeDailyNewsDigestCount(): Flow<Int>
+
+    @Query("DELETE FROM daily_news_digests WHERE generatedAtMillis < :cutoffMillis")
+    suspend fun purgeOldDailyDigests(cutoffMillis: Long)
 }

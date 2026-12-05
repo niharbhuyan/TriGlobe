@@ -73,14 +73,18 @@ class WorldNewsRemoteSource(
         }
         return when (category) {
             "World" -> "https://news.google.com/rss/headlines/section/topic/WORLD?hl=$hl&gl=$gl&ceid=$ceid"
-            "Technology" -> "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=$hl&gl=$gl&ceid=$ceid"
+            "Tech", "Technology" -> "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=$hl&gl=$gl&ceid=$ceid"
             "Business" -> "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=$hl&gl=$gl&ceid=$ceid"
             "Science" -> "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=$hl&gl=$gl&ceid=$ceid"
+            "Environment" -> {
+                val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
+                "https://news.google.com/rss/search?q=environment+climate+renewable+conservation+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
+            }
             "Health" -> "https://news.google.com/rss/headlines/section/topic/HEALTH?hl=$hl&gl=$gl&ceid=$ceid"
             "Sports" -> "https://news.google.com/rss/headlines/section/topic/SPORTS?hl=$hl&gl=$gl&ceid=$ceid"
             "Weather" -> {
                 val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
-                "https://news.google.com/rss/search?q=weather+storm+climate+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
+                "https://news.google.com/rss/search?q=weather+storm+forecast+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
             }
             else -> "https://news.google.com/rss?hl=$hl&gl=$gl&ceid=$ceid"
         }
@@ -237,15 +241,29 @@ class WorldNewsRemoteSource(
     }
 
     private fun inferCategory(headline: String, requested: String): String {
-        if (requested != "All") return requested
+        if (requested != "All") {
+            return if (requested.equals("Technology", ignoreCase = true)) "Tech" else requested
+        }
         val h = headline.lowercase(Locale.US)
         return when {
-            h.contains("storm") || h.contains("weather") || h.contains("climate") || h.contains("hurricane") || h.contains("rain") -> "Weather"
-            h.contains("ai") || h.contains("tech") || h.contains("chip") || h.contains("cyber") || h.contains("app") -> "Technology"
-            h.contains("market") || h.contains("bank") || h.contains("stock") || h.contains("economy") || h.contains("trade") -> "Business"
-            h.contains("space") || h.contains("nasa") || h.contains("science") || h.contains("research") -> "Science"
-            h.contains("health") || h.contains("medical") || h.contains("vaccine") || h.contains("hospital") -> "Health"
-            h.contains("cup") || h.contains("league") || h.contains("olympic") || h.contains("match") || h.contains("sport") -> "Sports"
+            h.contains("environment") || h.contains("climate") || h.contains("carbon") ||
+                h.contains("emission") || h.contains("renewable") || h.contains("conservation") ||
+                h.contains("ecosystem") || h.contains("wildlife") || h.contains("wildfire") ||
+                h.contains("pollution") || h.contains("sustainability") -> "Environment"
+            h.contains("storm") || h.contains("weather") || h.contains("hurricane") ||
+                h.contains("rain") || h.contains("tornado") || h.contains("heatwave") ||
+                h.contains("forecast") -> "Weather"
+            h.contains("ai") || h.contains("tech") || h.contains("chip") ||
+                h.contains("cyber") || h.contains("app") || h.contains("software") ||
+                h.contains("quantum") -> "Tech"
+            h.contains("market") || h.contains("bank") || h.contains("stock") ||
+                h.contains("economy") || h.contains("trade") -> "Business"
+            h.contains("space") || h.contains("nasa") || h.contains("science") ||
+                h.contains("research") -> "Science"
+            h.contains("health") || h.contains("medical") || h.contains("vaccine") ||
+                h.contains("hospital") -> "Health"
+            h.contains("cup") || h.contains("league") || h.contains("olympic") ||
+                h.contains("match") || h.contains("sport") -> "Sports"
             else -> "World"
         }
     }

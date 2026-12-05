@@ -476,6 +476,77 @@ class GeminiIntelligenceRepository {
     }
 
     /**
+     * Search-grounded local directory guide for pharmacies (allopathic/homeopathy/ayurvedic),
+     * kirana/grocery/malls/electronics, government offices/officials, and restaurants/street food.
+     */
+    suspend fun generateLocalDirectoryDeepGuide(
+        localityLabel: String,
+        countryName: String,
+        categoryLabel: String,
+        categoryScope: String,
+        specificQuery: String,
+        languageName: String
+    ): Result<String> {
+        val focusNote = specificQuery.trim().ifBlank { categoryScope }
+        val prompt = """
+            Provide an accurate, verified local directory guide using live Google Search for $localityLabel, $countryName.
+            Category: $categoryLabel ($focusNote).
+            Include:
+            1. Prominent verified establishments, markets, or institutions matching this category (with neighborhood/road locations and typical hours)
+            2. Relevant details such as services/specialties (e.g., allopathic/homeopathic/ayurvedic availability, supermarket/mall/electronics hubs, civic/government office functions & official titles, or signature food courts & street food corridors)
+            3. Official citizen/customer websites or helpline info where publicly available
+            Respond clearly in $languageName with concise structured sections.
+        """.trimIndent()
+        return generateSearchGroundedBrief(prompt)
+    }
+
+    /**
+     * Generates a complete A-Z World Information Dossier for any sovereign country or territory,
+     * grounded with live Google Search via Firebase AI Logic.
+     */
+    suspend fun generateWorldAZEncyclopediaDossier(
+        countryName: String,
+        capitalCity: String,
+        languageName: String
+    ): Result<String> {
+        val prompt = """
+            Build a comprehensive A-Z World Reference Dossier for $countryName (Capital: $capitalCity) using live verified sources.
+            Organize cleanly with concise bullet points across these sections:
+            - A-C (Administration & Civics): System of government, current head of state/government, parliament, capital & major provinces
+            - D-G (Demographics & Geography): Population, languages, religions, major rivers, mountain ranges, climate zones & bordering neighbors
+            - H-M (History & Milestones): Concise historical timeline from ancient/colonial era to modern statehood
+            - N-S (Economy, Science & Society): GDP drivers, major exports/industries, agriculture, space/tech hubs & education
+            - T-Z (Tourism, Culture, Cuisine & Transit): UNESCO heritage sites, festivals, national dishes, major international airports & visa/entry notes
+            Respond clearly and factually in $languageName.
+        """.trimIndent()
+        return generateSearchGroundedBrief(prompt)
+    }
+
+    /**
+     * Generates an A-Z World Topic Encyclopedia briefing for any global subject
+     * (geography, history, science, international organizations, treaties, landmarks, or cultures).
+     */
+    suspend fun generateWorldTopicEncyclopediaGuide(
+        topicQuery: String,
+        languageName: String
+    ): Result<String> {
+        val clean = topicQuery.trim()
+        if (clean.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a topic or country to research."))
+        }
+        val prompt = """
+            Act as an authoritative World A-Z Encyclopedia editor. Using live Google Search, explain "$clean" in comprehensive, structured detail in $languageName:
+            1. Overview & Definition
+            2. Origins / Historical Background
+            3. Key Facts, Figures & Geography (where applicable)
+            4. Global Significance & Current Status
+            5. Related Topics to Explore Next
+            Keep sections crisp, accurate, and well-formatted for mobile reading.
+        """.trimIndent()
+        return generateSearchGroundedBrief(prompt)
+    }
+
+    /**
      * Sort, Score & Decide: Calibrated Yes/No checks, categorization, and 0-100 rubric scoring
      * on regional news dispatches and live weather telemetry, saved to SQLite.
      */

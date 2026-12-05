@@ -2,6 +2,11 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,11 +22,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LocationOn
@@ -44,13 +52,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +72,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CountryCatalog
@@ -70,16 +83,19 @@ import com.example.data.local.WorldClockEntity
 import com.example.ui.components.EmergencyAndPhrasesCard
 import com.example.ui.components.GoldenHourUvStargazingCard
 import com.example.ui.components.JetLagCoachCard
+import com.example.ui.components.LocalPlacesDirectoryCard
 import com.example.ui.components.SolarPhaseBadge
 import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.ui.components.TriGlobeLogoBadge
 import com.example.ui.components.TriGlobeSkyCyan
+import com.example.ui.components.WorldAZEncyclopediaCard
 import com.example.ui.components.isDaylightHour
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun ExploreClocksScreen(
@@ -91,6 +107,8 @@ fun ExploreClocksScreen(
     pinnedClocks: List<WorldClockEntity>,
     allWeather: List<WeatherCacheEntity>,
     mapsInsightState: AiTextUiState,
+    languageCode: String = "en",
+    isOnline: Boolean = true,
     onSelectCountry: (String) -> Unit,
     onSelectState: (String) -> Unit,
     onAutoDetectLocation: () -> Unit,
@@ -129,47 +147,86 @@ fun ExploreClocksScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("explore_clocks_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    val listState = rememberLazyListState()
+    val jumpScope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TriGlobeLogoBadge(size = 44.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = copy.worldClocksTitle,
-                            style = MaterialTheme.typography.headlineLarge
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 840.dp)
+                .testTag("explore_clocks_list"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TriGlobeLogoBadge(size = 44.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = copy.worldClocksTitle,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                Text(
+                                    text = "Deterministic offline world clocks, A–Z encyclopedia & directories",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onRefreshAllWeather,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("explore_refresh_weather_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh world weather")
+                        }
+                    }
+
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("explore_quick_jump_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val sections = listOf(
+                            "World A–Z" to 2,
+                            "Time & Converter" to 3,
+                            "Local Places" to 5,
+                            "Safety & Phrases" to 8,
+                            "All 195 Clocks" to 11
                         )
-                        Text(
-                            text = "Deterministic offline world clocks & Google Maps insights",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        items(sections, key = { it.first }) { (label, idx) ->
+                            AssistChip(
+                                onClick = { jumpScope.launch { listState.animateScrollToItem(idx) } },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("explore_jump_$idx")
+                            )
+                        }
                     }
                 }
-                IconButton(
-                    onClick = onRefreshAllWeather,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("explore_refresh_weather_button")
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh world weather")
-                }
             }
-        }
 
         // World Radar & Google Maps Grounding Hero Card
         item {
@@ -252,7 +309,7 @@ fun ExploreClocksScreen(
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     text = activeTime,
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
                                     color = Color.White
                                 )
                                 Text(
@@ -359,6 +416,16 @@ fun ExploreClocksScreen(
             }
         }
 
+        // Complete World A-Z Encyclopedia & Nation Atlas
+        item {
+            WorldAZEncyclopediaCard(
+                activeCountry = activeCountry,
+                languageCode = languageCode,
+                isOnline = isOnline,
+                onSelectCountry = onSelectCountry
+            )
+        }
+
         // Saved Multi-City World Clocks & Interactive Time-Zone Converter Suite
         item {
             com.example.ui.components.SavedWorldClocksAndConverterCard(
@@ -391,6 +458,15 @@ fun ExploreClocksScreen(
                 pinnedClocks = pinnedClocks,
                 onSelectCountry = onSelectCountry,
                 onRequestMapsGroundedBrief = onFetchMapsInsight
+            )
+        }
+
+        // Essential Places & Civic Directory (Pharmacies/Meds, Stores/Malls/Electronics, Gov Offices, Restaurants/Street Food)
+        item {
+            LocalPlacesDirectoryCard(
+                activeCountry = activeCountry,
+                languageCode = languageCode,
+                isOnline = isOnline
             )
         }
 
@@ -611,7 +687,7 @@ fun ExploreClocksScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = liveTime,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.width(6.dp))
@@ -631,5 +707,41 @@ fun ExploreClocksScreen(
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showScrollToTop,
+        enter = fadeIn() + scaleIn(),
+        exit = fadeOut() + scaleOut(),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 10.dp)
+    ) {
+        SmallFloatingActionButton(
+            onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
+            shape = RoundedCornerShape(50),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("explore_scroll_to_top_fab")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ArrowUpward,
+                    contentDescription = "Scroll back to top",
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Top",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+    }
     }
 }

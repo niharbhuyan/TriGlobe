@@ -24,4 +24,11 @@
     <string name="widget_default_primary_weather">22°C • Clear Sky</string>
     <string name="widget_default_secondary_city">🇬🇧 London</string>
     <string name="widget_default_time">--:--</string>
+    <string name="sync_status_online">Online</string>
+    <string name="sync_status_offline">Offline</string>
+    <string name="sync_status_syncing">Syncing…</string>
+    <string name="sync_last_prefix">Synced</string>
+    <string name="sync_never">Not synced</string>
+    <string name="sync_now_action">Sync now</string>
+    <string name="news_feed_header">WORLD NEWS FEED</string>
 </resources>

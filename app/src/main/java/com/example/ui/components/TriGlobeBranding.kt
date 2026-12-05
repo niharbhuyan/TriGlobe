@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -135,7 +136,9 @@ private fun PillarMetricItem(
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier.padding(horizontal = 4.dp),
+        modifier = modifier
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -161,7 +164,7 @@ private fun PillarMetricItem(
             )
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                 color = Color.White,
                 maxLines = 1
             )
@@ -226,15 +229,15 @@ fun BoxScope.TriGlobeScreenWatermark() {
             .alpha(0.045f)
     )
 
-    // Subtle bottom-end floating TriGlobe watermark pill
+    // Subtle bottom-start floating TriGlobe watermark pill (keeps bottom-end clear for Back-to-Top FAB)
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.76f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         shape = RoundedCornerShape(999.dp),
-        tonalElevation = 2.dp,
+        tonalElevation = 1.dp,
         modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = 14.dp, bottom = 10.dp)
-            .alpha(0.82f)
+            .align(Alignment.BottomStart)
+            .padding(start = 14.dp, bottom = 10.dp)
+            .alpha(0.75f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

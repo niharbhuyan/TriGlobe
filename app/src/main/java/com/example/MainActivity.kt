@@ -4,6 +4,9 @@ import android.app.Activity
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,9 +28,12 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -45,7 +51,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.credentials.CredentialManager
 import androidx.fragment.app.FragmentActivity
@@ -75,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.components.AdMobAdaptiveBannerSlot
 import com.example.ui.components.TriGlobeLogoBadge
 import com.example.ui.components.TriGlobeScreenWatermark
+import com.example.ui.components.TriGlobeSyncTopAppBar
 import com.example.ui.screens.AiStudioScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.ExploreClocksScreen
@@ -333,8 +342,10 @@ private fun MeridianMainShell(
         )
     }
 
+    val haptics = LocalHapticFeedback.current
     val navigateTo: (String) -> Unit = { route ->
         if (route != currentRoute) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             navController.navigate(route) {
                 popUpTo(navController.graph.findStartDestination().id) {
                     saveState = true
@@ -352,8 +363,36 @@ private fun MeridianMainShell(
     val hostActivity = context as? Activity
     val activeBannerUnitId = remember(currentRoute) { AdMobConfig.bannerForRoute(currentRoute) }
 
+    val currentSectionSubtitle = remember(currentRoute, copy) {
+        when (currentRoute) {
+            ROUTE_EXPLORE -> copy.worldClocksTitle
+            ROUTE_SAVED -> copy.offlineSavedTitle
+            ROUTE_AI_LAB -> copy.navAiLab
+            ROUTE_CONTROL -> copy.navControl
+            else -> "Time • Sky • Story"
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TriGlobeSyncTopAppBar(
+                sectionSubtitle = currentSectionSubtitle,
+                isOnline = isOnline,
+                isRefreshing = filterState.isRefreshing,
+                syncSnapshot = syncSnapshot,
+                persistedLastSyncMillis = settings.lastSyncMillis,
+                nowMillis = nowMillis,
+                currentUser = currentUser,
+                isSigningIn = isSigningIn,
+                onRefreshClick = {
+                    dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                    controlVm.triggerBackgroundSyncNow()
+                },
+                onGoogleSignIn = triggerGoogleSignIn,
+                onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) }
+            )
+        },
         bottomBar = {
             if (!useNavigationRail) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -362,12 +401,24 @@ private fun MeridianMainShell(
                         isOnline = isOnline,
                         dataSaverMode = settings.dataSaverMode
                     )
-                    NavigationBar(modifier = Modifier.testTag("bottom_navigation_bar")) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.testTag("bottom_navigation_bar")
+                    ) {
                         destinations.forEach { item ->
                             val selected = currentRoute == item.route
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateTo(item.route) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 icon = {
                                     if (item.route == ROUTE_SAVED && unreadBookmarkCount > 0) {
                                         BadgedBox(
@@ -452,7 +503,11 @@ private fun MeridianMainShell(
                     TriGlobeScreenWatermark()
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_PULSE
+                        startDestination = ROUTE_PULSE,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
                     ) {
                     composable(ROUTE_PULSE) {
                         PulseDashboardScreen(
@@ -492,7 +547,7 @@ private fun MeridianMainShell(
                             onSelectCategory = { cat -> dashboardVm.selectCategory(cat, settings) },
                             onSearchQueryChange = dashboardVm::updateSearchQuery,
                             onToggleTag = dashboardVm::toggleTagFilter,
-                            onRefresh = { dashboardVm.refreshCurrentCountry(settings) },
+                            onRefresh = { dashboardVm.refreshCurrentCountry(settings, forceRefresh = true) },
                             onDismissAlert = dashboardVm::dismissAlert,
                             onToggleBookmark = dashboardVm::toggleBookmark,
                             onArticleOpened = { art ->
@@ -549,6 +604,8 @@ private fun MeridianMainShell(
                             pinnedClocks = pinnedClocks,
                             allWeather = allWeather,
                             mapsInsightState = mapsInsightState,
+                            languageCode = settings.languageCode,
+                            isOnline = isOnline,
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
                                 controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }

@@ -1,10 +1,18 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,18 +32,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -55,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +79,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.ai.AspectRatioOption
@@ -119,7 +133,8 @@ fun AiStudioScreen(
                 Column {
                     Text(
                         text = "Gemini Intelligence Lab",
-                        style = MaterialTheme.typography.headlineLarge
+                        style = MaterialTheme.typography.headlineLarge,
+                        modifier = Modifier.semantics { heading() }
                     )
                     Text(
                         text = "Multi-model chat, voice, video & aspect-ratio visuals",
@@ -160,29 +175,38 @@ fun AiStudioScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        when (activeTab) {
-            0 -> AnalystChatPane(
-                messages = chatMessages,
-                mode = chatMode,
-                busy = chatBusy,
-                error = chatError,
-                onSelectMode = onSelectChatMode,
-                onSend = onSendMessage
-            )
+        AnimatedContent(
+            targetState = activeTab,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+            },
+            label = "aiStudioTabTransition",
+            modifier = Modifier.weight(1f)
+        ) { tabIndex ->
+            when (tabIndex) {
+                0 -> AnalystChatPane(
+                    messages = chatMessages,
+                    mode = chatMode,
+                    busy = chatBusy,
+                    error = chatError,
+                    onSelectMode = onSelectChatMode,
+                    onSend = onSendMessage
+                )
 
-            1 -> VoiceAndVideoPane(
-                audioState = audioState,
-                videoState = videoState,
-                onTranscribeAudio = onTranscribeAudio,
-                onAnalyzeVideo = onAnalyzeVideo
-            )
+                1 -> VoiceAndVideoPane(
+                    audioState = audioState,
+                    videoState = videoState,
+                    onTranscribeAudio = onTranscribeAudio,
+                    onAnalyzeVideo = onAnalyzeVideo
+                )
 
-            else -> VisualStudioPane(
-                selectedRatio = selectedAspectRatio,
-                imageState = imageGenState,
-                onSelectRatio = onSelectAspectRatio,
-                onGenerate = onGenerateImage
-            )
+                else -> VisualStudioPane(
+                    selectedRatio = selectedAspectRatio,
+                    imageState = imageGenState,
+                    onSelectRatio = onSelectAspectRatio,
+                    onGenerate = onGenerateImage
+                )
+            }
         }
     }
 }
@@ -196,7 +220,15 @@ private fun AnalystChatPane(
     onSelectMode: (ChatEngineMode) -> Unit,
     onSend: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+    val chatListState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty()) {
+            chatListState.animateScrollToItem(messages.lastIndex)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         LazyRow(
@@ -214,6 +246,7 @@ private fun AnalystChatPane(
         }
 
         LazyColumn(
+            state = chatListState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -233,12 +266,39 @@ private fun AnalystChatPane(
                         modifier = Modifier.fillMaxWidth(0.88f)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            if (!msg.fromUser && msg.modeLabel.isNotBlank()) {
-                                Text(
-                                    text = msg.modeLabel.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                            if (!msg.fromUser) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = msg.modeLabel.ifBlank { "TRIGLOBE AI" }.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (!msg.streaming && msg.text.isNotBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                                clipboard?.setPrimaryClip(
+                                                    ClipData.newPlainText("TriGlobe AI Response", msg.text)
+                                                )
+                                                Toast.makeText(context, "Copied response", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .testTag("ai_copy_message_${msg.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy response",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Spacer(Modifier.height(4.dp))
                             }
                             if (msg.streaming && msg.text.isBlank()) {
@@ -261,6 +321,30 @@ private fun AnalystChatPane(
                         }
                     }
                 }
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .testTag("ai_starter_prompts_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val starterPrompts = listOf(
+                "World briefing" to "Give me a crisp 5-point global news and economic briefing for today.",
+                "Travel weather" to "What key weather and travel advisories should I watch this week?",
+                "Country A–Z" to "Compare history, economy, and culture of Japan and India concisely.",
+                "Tech pulse" to "Summarize the biggest breakthroughs in AI, science, and clean energy."
+            )
+            items(starterPrompts, key = { it.first }) { (label, promptText) ->
+                AssistChip(
+                    onClick = { input = promptText },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("ai_starter_${label.lowercase().replace(" ", "_").replace("–", "_")}")
+                )
             }
         }
 

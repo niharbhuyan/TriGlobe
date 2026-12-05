@@ -134,13 +134,25 @@ object CountryCatalog {
     val categories: List<String> = listOf(
         "All",
         "World",
-        "Weather",
-        "Technology",
-        "Business",
+        "Tech",
         "Science",
+        "Environment",
+        "Business",
+        "Weather",
         "Health",
         "Sports"
     )
+
+    fun categoryMatches(articleCategory: String, selectedCategory: String): Boolean {
+        if (selectedCategory.equals("All", ignoreCase = true)) return true
+        if (articleCategory.equals(selectedCategory, ignoreCase = true)) return true
+        if (selectedCategory.equals("Tech", ignoreCase = true) &&
+            articleCategory.equals("Technology", ignoreCase = true)
+        ) {
+            return true
+        }
+        return false
+    }
 
     fun byCode(code: String): CountryInfo =
         countries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: countries.first()

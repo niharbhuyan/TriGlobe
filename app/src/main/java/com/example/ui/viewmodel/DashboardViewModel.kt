@@ -54,6 +54,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 private const val DASH_TAG = "DashboardVM"
+private const val WEATHER_CACHE_TTL_MS = 15L * 60L * 1000L // 15 min SWR weather TTL
+private const val NEWS_CACHE_TTL_MS = 10L * 60L * 1000L    // 10 min SWR news TTL
+private const val EPHEMERAL_ARTICLE_RETENTION_MS = 48L * 60L * 60L * 1000L
+private const val DIGEST_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
 
 sealed interface AiTextUiState {
     data object Idle : AiTextUiState
@@ -174,8 +178,7 @@ class DashboardViewModel(
         _filterState
     ) { articles, filter ->
         articles.filter { article ->
-            val catMatch = filter.selectedCategory == "All" ||
-                article.category.equals(filter.selectedCategory, ignoreCase = true)
+            val catMatch = CountryCatalog.categoryMatches(article.category, filter.selectedCategory)
             val tagMatch = filter.selectedTag.isNullOrBlank() ||
                 article.tagList().any { it.equals(filter.selectedTag, ignoreCase = true) }
             val q = filter.searchQuery.trim()
@@ -200,6 +203,16 @@ class DashboardViewModel(
         viewModelScope.launch {
             val initialSettings = prefsRepo?.settingsFlow?.first() ?: UserSettingsState()
             lastActiveSettings = initialSettings
+            if (initialSettings.lastSyncMillis > 0L) {
+                _syncSnapshot.update { current ->
+                    current.copy(
+                        lastSuccessfulSyncMillis = maxOf(
+                            current.lastSuccessfulSyncMillis,
+                            initialSettings.lastSyncMillis
+                        )
+                    )
+                }
+            }
             _filterState.update {
                 it.copy(
                     selectedCountryCode = initialSettings.preferredCountry,
@@ -209,6 +222,15 @@ class DashboardViewModel(
             refreshCurrentCountry(initialSettings)
             prefsRepo?.settingsFlow?.collect { latest ->
                 lastActiveSettings = latest
+                if (latest.lastSyncMillis > 0L) {
+                    _syncSnapshot.update { current ->
+                        if (latest.lastSyncMillis > current.lastSuccessfulSyncMillis) {
+                            current.copy(lastSuccessfulSyncMillis = latest.lastSyncMillis)
+                        } else {
+                            current
+                        }
+                    }
+                }
             }
         }
     }
@@ -244,7 +266,11 @@ class DashboardViewModel(
                         )
                     }
                     if (needsReconnectSync) {
-                        refreshCurrentCountry(lastActiveSettings, isReconnectReconciliation = true)
+                        refreshCurrentCountry(
+                            settings = lastActiveSettings,
+                            isReconnectReconciliation = true,
+                            forceRefresh = true
+                        )
                     }
                 }
             }
@@ -459,7 +485,8 @@ class DashboardViewModel(
 
     fun refreshCurrentCountry(
         settings: UserSettingsState,
-        isReconnectReconciliation: Boolean = false
+        isReconnectReconciliation: Boolean = false,
+        forceRefresh: Boolean = false
     ) {
         lastActiveSettings = settings
         val state = _filterState.value
@@ -484,6 +511,51 @@ class DashboardViewModel(
                 return@launch
             }
 
+            val nowCheck = System.currentTimeMillis()
+            val cachedWeather = dao.getWeatherSync(country.code)
+            val weatherCityMatch = cachedWeather?.cityName?.contains(
+                country.capitalCity.substringBefore(","),
+                ignoreCase = true
+            ) == true
+            val isWeatherFresh = !forceRefresh &&
+                !isReconnectReconciliation &&
+                cachedWeather != null &&
+                weatherCityMatch &&
+                (nowCheck - cachedWeather.fetchedAtMillis) < WEATHER_CACHE_TTL_MS
+
+            val cachedCountryArticles = dao.getArticlesByCountrySync(country.code)
+            val matchingCategoryArticles = cachedCountryArticles.filter {
+                CountryCatalog.categoryMatches(it.category, state.selectedCategory)
+            }
+            val latestCategoryFetch = matchingCategoryArticles.maxOfOrNull { it.fetchedAtMillis } ?: 0L
+            val isNewsFresh = !forceRefresh &&
+                !isReconnectReconciliation &&
+                activeStateName.isBlank() &&
+                matchingCategoryArticles.isNotEmpty() &&
+                (nowCheck - latestCategoryFetch) < NEWS_CACHE_TTL_MS
+
+            if (isWeatherFresh && isNewsFresh) {
+                _syncSnapshot.update { current ->
+                    current.copy(
+                        status = SyncConsistencyStatus.LIVE_CONSISTENT,
+                        connectivity = net,
+                        lastSuccessfulSyncMillis = maxOf(
+                            current.lastSuccessfulSyncMillis,
+                            maxOf(cachedWeather!!.fetchedAtMillis, latestCategoryFetch)
+                        ),
+                        pendingOfflineRefresh = false
+                    )
+                }
+                _filterState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        syncStatusMessage = null
+                    )
+                }
+                ensureMorningDailyNewsDigest(settings = settings)
+                return@launch
+            }
+
             _filterState.update { it.copy(isRefreshing = true, syncStatusMessage = null) }
             _syncSnapshot.update {
                 it.copy(
@@ -496,56 +568,73 @@ class DashboardViewModel(
                 )
             }
 
-            val weatherResult = weatherApi.fetchLiveWeather(country)
-            weatherResult.onSuccess { weather ->
-                dao.upsertWeather(weather)
-                if (isSignedIn) {
-                    cloudSync.logAnalyticsEvent(
-                        eventType = "WEATHER_CHECK",
-                        category = "Weather",
-                        countryCode = country.code,
-                        durationSeconds = 3,
-                        detailLabel = "${country.capitalCity}: ${weather.conditionLabel}"
-                    )
-                }
-                if (!weather.severeAlertTitle.isNullOrBlank()) {
-                    AlertNotificationManager.postSevereWeatherAlert(
-                        context = appContext,
-                        settings = settings,
-                        title = "Severe Weather • ${country.capitalCity}",
-                        body = weather.severeAlertTitle
-                    )
+            val weatherResult: Result<WeatherCacheEntity>? = if (isWeatherFresh) {
+                null
+            } else {
+                weatherApi.fetchLiveWeather(country).onSuccess { weather ->
+                    dao.upsertWeather(weather)
+                    if (isSignedIn) {
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "WEATHER_CHECK",
+                            category = "Weather",
+                            countryCode = country.code,
+                            durationSeconds = 3,
+                            detailLabel = "${country.capitalCity}: ${weather.conditionLabel}"
+                        )
+                    }
+                    if (!weather.severeAlertTitle.isNullOrBlank()) {
+                        AlertNotificationManager.postSevereWeatherAlert(
+                            context = appContext,
+                            settings = settings,
+                            title = "Severe Weather • ${country.capitalCity}",
+                            body = weather.severeAlertTitle
+                        )
+                    }
                 }
             }
 
-            val newsResult = newsApi.fetchCountryNews(
-                country = country,
-                category = state.selectedCategory,
-                dataSaverMode = settings.dataSaverMode || !net.isUnmetered,
-                stateName = activeStateName,
-                languageCode = settings.languageCode
-            )
-            newsResult.onSuccess { fetched ->
-                // Atomic Room @Transaction merge guarantees zero data loss for bookmarks, notes, and cached AI summaries
-                val merged = dao.syncArticlesPreservingLocalState(fetched)
-                if (!settings.dataSaverMode) {
-                    val prefetchLimit = if (net.isUnmetered) 5 else 2
-                    merged.take(prefetchLimit).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
-                }
-                merged.firstOrNull { it.breaking }?.let { breaking ->
-                    AlertNotificationManager.postBreakingNewsAlert(
-                        context = appContext,
-                        settings = settings,
-                        title = "Breaking • ${country.name}",
-                        body = breaking.title
-                    )
+            val newsResult: Result<List<CachedArticleEntity>>? = if (isNewsFresh) {
+                null
+            } else {
+                newsApi.fetchCountryNews(
+                    country = country,
+                    category = state.selectedCategory,
+                    dataSaverMode = settings.dataSaverMode || !net.isUnmetered,
+                    stateName = activeStateName,
+                    languageCode = settings.languageCode
+                ).onSuccess { fetched ->
+                    // Atomic Room @Transaction merge guarantees zero data loss for bookmarks, notes, and cached AI summaries
+                    val merged = dao.syncArticlesPreservingLocalState(fetched)
+                    if (!settings.dataSaverMode) {
+                        val prefetchLimit = if (net.isUnmetered) 5 else 2
+                        merged.take(prefetchLimit).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
+                    }
+                    merged.firstOrNull { it.breaking }?.let { breaking ->
+                        AlertNotificationManager.postBreakingNewsAlert(
+                            context = appContext,
+                            settings = settings,
+                            title = "Breaking • ${country.name}",
+                            body = breaking.title
+                        )
+                    }
                 }
             }
 
             val now = System.currentTimeMillis()
-            val bothFailed = weatherResult.isFailure && newsResult.isFailure
-            val partialSuccess = weatherResult.isFailure != newsResult.isFailure
-            if (!bothFailed) {
+            if (newsResult?.isSuccess == true) {
+                dao.purgeStaleEphemeralArticles(now - EPHEMERAL_ARTICLE_RETENTION_MS)
+                dao.purgeOldDailyDigests(now - DIGEST_RETENTION_MS)
+            }
+
+            val weatherFailed = weatherResult?.isFailure == true
+            val newsFailed = newsResult?.isFailure == true
+            val bothAttemptedAndFailed = (weatherResult == null || weatherFailed) &&
+                (newsResult == null || newsFailed) &&
+                (weatherFailed || newsFailed)
+            val partialSuccess = (weatherFailed != newsFailed) && !bothAttemptedAndFailed
+            val anySuccess = weatherResult?.isSuccess == true || newsResult?.isSuccess == true
+
+            if (anySuccess) {
                 prefsRepo?.recordLastSync(now)
             }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
@@ -553,27 +642,27 @@ class DashboardViewModel(
                 current.copy(
                     status = when {
                         !connectivityState.value.isOnline -> SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE
-                        bothFailed -> SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE
+                        bothAttemptedAndFailed -> SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE
                         partialSuccess -> SyncConsistencyStatus.PARTIAL_CACHE
                         else -> SyncConsistencyStatus.LIVE_CONSISTENT
                     },
                     connectivity = connectivityState.value,
-                    lastSuccessfulSyncMillis = if (!bothFailed) now else current.lastSuccessfulSyncMillis,
-                    reconciliationCount = if (isReconnectReconciliation && !bothFailed) {
+                    lastSuccessfulSyncMillis = if (anySuccess) now else current.lastSuccessfulSyncMillis,
+                    reconciliationCount = if (isReconnectReconciliation && anySuccess) {
                         current.reconciliationCount + 1
                     } else {
                         current.reconciliationCount
                     },
-                    pendingOfflineRefresh = bothFailed
+                    pendingOfflineRefresh = bothAttemptedAndFailed
                 )
             }
 
             val statusMsg = when {
-                bothFailed ->
+                bothAttemptedAndFailed ->
                     "Showing offline cached data (network unavailable)."
-                newsResult.isFailure ->
+                newsFailed ->
                     "Weather updated • Showing cached news."
-                weatherResult.isFailure ->
+                weatherFailed ->
                     "News updated • Showing cached weather."
                 isReconnectReconciliation ->
                     "Reconnected via ${net.transportLabel} • Room cache reconciled."

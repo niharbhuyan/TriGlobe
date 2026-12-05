@@ -12,6 +12,7 @@ import com.example.util.ArticleShareHelper
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import com.example.data.local.MeridianDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -453,5 +454,479 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("saved_offline_list")
       .performScrollToNode(hasTestTag("shared_trip_workspace_card"))
     composeTestRule.waitForIdle()
+  }
+
+  @Test
+  fun `top app bar sync status displays online offline state and last sync timestamp`() {
+    composeTestRule.waitForIdle()
+    val barNode = composeTestRule.onNodeWithTag("triglobe_top_app_bar").assertExists()
+    val brandNode = composeTestRule.onNodeWithTag("top_bar_centered_brand").assertExists()
+    composeTestRule.onNodeWithTag("top_bar_app_logo").assertExists()
+    composeTestRule.onNodeWithTag("top_bar_app_name").assertExists()
+    val syncNode = composeTestRule.onNodeWithTag("top_bar_sync_status").assertExists()
+    composeTestRule.onNodeWithTag("top_bar_sync_state_label", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithTag("top_bar_last_sync_label", useUnmergedTree = true).assertExists()
+
+    val barBounds = barNode.fetchSemanticsNode().boundsInRoot
+    val brandBounds = brandNode.fetchSemanticsNode().boundsInRoot
+    val horizontalCenterDelta = kotlin.math.abs((brandBounds.left + brandBounds.right) / 2f - (barBounds.left + barBounds.right) / 2f)
+    assertTrue("Centered brand delta too large: $horizontalCenterDelta", horizontalCenterDelta <= 6f)
+    assertTrue("Brand lockup should be within top app bar vertical bounds", brandBounds.top >= barBounds.top && brandBounds.bottom <= barBounds.bottom)
+
+    composeTestRule.onNodeWithTag("top_bar_sync_status").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_sync_details_menu").assertExists()
+    composeTestRule.onNodeWithTag("top_bar_sync_now_menu_item").assertExists()
+
+    val baseNow = 1_700_000_000_000L
+    assertEquals("Never", com.example.util.WorldClockFormatter.relativeTime(0L, baseNow))
+    assertEquals("Just now", com.example.util.WorldClockFormatter.relativeTime(baseNow - 20_000L, baseNow))
+    assertEquals("5m ago", com.example.util.WorldClockFormatter.relativeTime(baseNow - 5 * 60_000L, baseNow))
+  }
+
+  @Test
+  fun `news feed horizontal category chip row filters World Tech Science and Environment`() {
+    assertTrue(com.example.data.local.CountryCatalog.categories.contains("World"))
+    assertTrue(com.example.data.local.CountryCatalog.categories.contains("Tech"))
+    assertTrue(com.example.data.local.CountryCatalog.categories.contains("Science"))
+    assertTrue(com.example.data.local.CountryCatalog.categories.contains("Environment"))
+
+    assertTrue(com.example.data.local.CountryCatalog.categoryMatches("Technology", "Tech"))
+    assertTrue(com.example.data.local.CountryCatalog.categoryMatches("Tech", "Tech"))
+    assertTrue(com.example.data.local.CountryCatalog.categoryMatches("Environment", "Environment"))
+    assertFalse(com.example.data.local.CountryCatalog.categoryMatches("Sports", "Science"))
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("category_filter_row"))
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("category_chip_World").assertExists()
+    composeTestRule.onNodeWithTag("category_chip_Tech").assertExists()
+    composeTestRule.onNodeWithTag("category_chip_Science").assertExists()
+    composeTestRule.onNodeWithTag("category_filter_row")
+      .performScrollToNode(hasTestTag("category_chip_Environment"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("category_chip_Environment").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("clear_category_filter_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+  }
+
+  @Test
+  fun `swr ephemeral cache pruning preserves bookmarks and talkback headings exist`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dao = MeridianDatabase.getInstance(context).meridianDao()
+    val oldStaleTs = 1_600_000_000_000L
+    val freshTs = 1_800_000_000_000L
+
+    val oldUnbookmarked = CachedArticleEntity(
+      id = "swr_old_ephemeral",
+      countryCode = "FR",
+      title = "Old Stale Unbookmarked Dispatch",
+      summary = "Should be pruned after 48h",
+      offlineBody = "Body",
+      category = "World",
+      tagsCsv = "world,fr",
+      imageUrl = null,
+      videoUrl = null,
+      sourceName = "QA",
+      sourceUrl = null,
+      publishedAtMillis = oldStaleTs,
+      fetchedAtMillis = oldStaleTs,
+      bookmarked = false
+    )
+    val oldBookmarked = oldUnbookmarked.copy(
+      id = "swr_old_bookmarked",
+      title = "Old Bookmarked Offline Story",
+      bookmarked = true,
+      bookmarkedAtMillis = oldStaleTs
+    )
+    val freshUnbookmarked = oldUnbookmarked.copy(
+      id = "swr_fresh_ephemeral",
+      title = "Fresh Dispatch",
+      fetchedAtMillis = freshTs
+    )
+    dao.upsertArticles(listOf(oldUnbookmarked, oldBookmarked, freshUnbookmarked))
+    dao.purgeStaleEphemeralArticles(cutoffMillis = 1_700_000_000_000L)
+
+    val remainingIds = dao.getArticlesByCountrySync("FR").map { it.id }
+    assertFalse("Old unbookmarked article must be pruned", remainingIds.contains("swr_old_ephemeral"))
+    assertTrue("Old bookmarked article must be retained", remainingIds.contains("swr_old_bookmarked"))
+    assertTrue("Fresh unbookmarked article must be retained", remainingIds.contains("swr_fresh_ephemeral"))
+    assertEquals(freshTs, dao.getLatestArticleFetchTimeSync("FR"))
+    dao.setBookmarkFlag("swr_old_bookmarked", false, 0L)
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_pull_to_refresh").assertExists()
+    val headingNodes = composeTestRule.onAllNodes(
+      androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(
+        androidx.compose.ui.semantics.SemanticsProperties.Heading
+      )
+    ).fetchSemanticsNodes()
+    assertTrue("Expected TalkBack heading semantics nodes on Pulse dashboard", headingNodes.isNotEmpty())
+  }
+
+  @Test
+  fun `local directory overpass parser classifies pharmacies retail gov offices and street food cleanly`() {
+    val source = com.example.data.remote.LocalDirectoryRemoteSource()
+
+    val pharmacyQuery = source.buildOverpassQuery(
+      com.example.data.remote.DirectoryCategory.PHARMACY_MEDICINE,
+      28.6139,
+      77.2090,
+      12_000
+    )
+    assertTrue(pharmacyQuery.contains("\"amenity\"=\"pharmacy\""))
+    assertTrue(pharmacyQuery.contains("\"shop\"=\"chemist\""))
+    assertTrue(pharmacyQuery.contains("\"shop\"=\"herbalist\""))
+    assertTrue(pharmacyQuery.contains("\"healthcare\"=\"alternative\""))
+
+    val pharmacyJson = """
+      {
+        "elements": [
+          {
+            "type": "node",
+            "id": 101,
+            "lat": 28.6145,
+            "lon": 77.2095,
+            "tags": {
+              "name": "Patanjali Ayurved Kendra",
+              "shop": "herbalist",
+              "addr:street": "Janpath Road",
+              "addr:city": "New Delhi",
+              "phone": "+91-11-23450001",
+              "opening_hours": "Mo-Sa 09:00-21:00"
+            }
+          },
+          {
+            "type": "node",
+            "id": 102,
+            "lat": 28.6155,
+            "lon": 77.2105,
+            "tags": {
+              "name": "Dr Batra Homeopathy Pharmacy",
+              "healthcare": "alternative",
+              "healthcare:speciality": "homeopathy",
+              "addr:full": "Connaught Place Block B, New Delhi"
+            }
+          },
+          {
+            "type": "node",
+            "id": 103,
+            "lat": 28.6165,
+            "lon": 77.2115,
+            "tags": {
+              "name": "Apollo Pharmacy 24x7",
+              "amenity": "pharmacy",
+              "dispensing": "yes",
+              "wheelchair": "yes"
+            }
+          },
+          {
+            "type": "node",
+            "id": 104,
+            "lat": 28.6175,
+            "lon": 77.2125,
+            "tags": {
+              "name": "City Chemist & Druggist",
+              "shop": "chemist"
+            }
+          }
+        ]
+      }
+    """.trimIndent()
+    val medPlaces = source.parseOverpassJson(
+      pharmacyJson,
+      com.example.data.remote.DirectoryCategory.PHARMACY_MEDICINE,
+      28.6139,
+      77.2090
+    )
+    assertEquals(4, medPlaces.size)
+    assertEquals("Ayurvedic & Herbal Medicines", medPlaces[0].subcategory)
+    assertEquals("+91-11-23450001", medPlaces[0].phone)
+    assertEquals("Homeopathy Clinic & Medicines", medPlaces[1].subcategory)
+    assertEquals("Allopathic Pharmacy & Medicines", medPlaces[2].subcategory)
+    assertTrue(medPlaces[2].extraDetails.contains("Rx Dispensing"))
+    assertEquals("Chemist & Druggist Store", medPlaces[3].subcategory)
+
+    val retailJson = """
+      {
+        "elements": [
+          {"type":"node","id":201,"lat":28.614,"lon":77.209,"tags":{"name":"Gupta Kirana Store","shop":"convenience","payment:upi":"yes"}},
+          {"type":"way","id":202,"center":{"lat":28.62,"lon":77.21},"tags":{"name":"Select Citywalk Mall","shop":"mall"}},
+          {"type":"node","id":203,"lat":28.625,"lon":77.22,"tags":{"name":"Croma Electronics","shop":"electronics"}},
+          {"type":"node","id":204,"lat":28.63,"lon":77.23,"tags":{"name":"Havells Electrical Mart","shop":"electrical"}}
+        ]
+      }
+    """.trimIndent()
+    val retailPlaces = source.parseOverpassJson(
+      retailJson,
+      com.example.data.remote.DirectoryCategory.RETAIL_AND_ELECTRONICS,
+      28.6139,
+      77.2090
+    )
+    assertEquals("Kirana & Convenience Store", retailPlaces[0].subcategory)
+    assertTrue(retailPlaces[0].extraDetails.contains("Digital Payments"))
+    assertEquals("Shopping Mall", retailPlaces[1].subcategory)
+    assertEquals("Electronics Store", retailPlaces[2].subcategory)
+    assertEquals("Electrical Supplies Store", retailPlaces[3].subcategory)
+
+    val govAndFoodJson = """
+      {
+        "elements": [
+          {"type":"node","id":301,"lat":28.614,"lon":77.209,"tags":{"name":"NDMC Municipal Civic Center","amenity":"townhall","government":"municipal","operator":"New Delhi Municipal Council"}}
+        ]
+      }
+    """.trimIndent()
+    val govPlaces = source.parseOverpassJson(
+      govAndFoodJson,
+      com.example.data.remote.DirectoryCategory.GOVERNMENT_CIVIC,
+      28.6139,
+      77.2090
+    )
+    assertEquals("Municipal & Civic Office", govPlaces.first().subcategory)
+    assertTrue(govPlaces.first().operatorOrOfficial.contains("New Delhi Municipal Council"))
+
+    val foodJson = """
+      {
+        "elements": [
+          {"type":"node","id":401,"lat":28.614,"lon":77.209,"tags":{"name":"Chandni Chowk Chaat Corner","amenity":"street_vendor","cuisine":"indian;chaat","diet:vegetarian":"only","takeaway":"yes"}}
+        ]
+      }
+    """.trimIndent()
+    val foodPlaces = source.parseOverpassJson(
+      foodJson,
+      com.example.data.remote.DirectoryCategory.DINING_AND_STREET_FOOD,
+      28.6139,
+      77.2090
+    )
+    assertEquals("Street Food Vendor", foodPlaces.first().subcategory)
+    assertTrue(foodPlaces.first().extraDetails.contains("Veg Options"))
+    assertTrue(foodPlaces.first().extraDetails.contains("Takeaway"))
+  }
+
+  @Test
+  fun `explore local places directory card renders and switches all four categories`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("local_places_directory_card"))
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("fetch_local_directory_button").assertExists()
+    composeTestRule.onNodeWithTag("ai_local_directory_button").assertExists()
+    composeTestRule.onNodeWithTag("maps_local_directory_button").assertExists()
+
+    composeTestRule.onNodeWithTag("directory_subtype_filter_row")
+      .performScrollToNode(hasTestTag("directory_subtype_ayurvedic"))
+    composeTestRule.onNodeWithTag("directory_subtype_ayurvedic").assertExists()
+
+    composeTestRule.onNodeWithTag("directory_cat_retail_and_electronics").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("directory_subtype_kirana").assertExists()
+
+    composeTestRule.onNodeWithTag("directory_category_tabs")
+      .performScrollToNode(hasTestTag("directory_cat_government_civic"))
+    composeTestRule.onNodeWithTag("directory_cat_government_civic").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("directory_subtype_court").assertExists()
+
+    composeTestRule.onNodeWithTag("directory_category_tabs")
+      .performScrollToNode(hasTestTag("directory_cat_dining_and_street_food"))
+    composeTestRule.onNodeWithTag("directory_cat_dining_and_street_food").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("directory_subtype_filter_row")
+      .performScrollToNode(hasTestTag("directory_subtype_street food"))
+    composeTestRule.onNodeWithTag("directory_subtype_street food").assertExists()
+  }
+
+  @Test
+  fun `world encyclopedia a to z index parser and offline cache handle all details`() = runBlocking<Unit> {
+    val source = com.example.data.remote.WorldEncyclopediaRemoteSource()
+
+    val jCountries = com.example.data.remote.WorldEncyclopediaRemoteSource.countriesByAlphabetAndContinent(
+      letterFilter = "J",
+      continentFilter = "ALL"
+    )
+    assertTrue(jCountries.any { it.code == "JP" })
+    assertTrue(jCountries.all { it.name.startsWith("J", ignoreCase = true) })
+
+    val asiaCountries = com.example.data.remote.WorldEncyclopediaRemoteSource.countriesByAlphabetAndContinent(
+      letterFilter = "ALL",
+      continentFilter = "Asia"
+    )
+    assertTrue(asiaCountries.any { it.code == "IN" })
+    assertTrue(asiaCountries.any { it.code == "JP" })
+
+    val wikiTopic = source.parseWikipediaSummaryJson(
+      """
+        {
+          "title": "Japan",
+          "description": "Island country in East Asia",
+          "extract": "Japan is an island country in East Asia separated from the Asian mainland by the Sea of Japan.",
+          "content_urls": { "mobile": { "page": "https://en.m.wikipedia.org/wiki/Japan" } }
+        }
+      """.trimIndent(),
+      1_700_000_000_000L
+    )
+    assertEquals("Japan", wikiTopic?.title)
+    assertEquals("Island country in East Asia", wikiTopic?.subtitle)
+
+    val restJson = org.json.JSONObject(
+      """
+        {
+          "name": {
+            "common": "Japan",
+            "official": "Japan",
+            "nativeName": { "jpn": { "common": "日本", "official": "日本国" } }
+          },
+          "capital": ["Tokyo"],
+          "region": "Asia",
+          "subregion": "Eastern Asia",
+          "continents": ["Asia"],
+          "population": 123294513,
+          "area": 377930.0,
+          "languages": { "jpn": "Japanese" },
+          "currencies": { "JPY": { "name": "Japanese yen", "symbol": "¥" } },
+          "idd": { "root": "+8", "suffixes": ["1"] },
+          "timezones": ["UTC+09:00"],
+          "car": { "side": "left" },
+          "startOfWeek": "monday",
+          "tld": [".jp"],
+          "independent": true,
+          "unMember": true,
+          "landlocked": false
+        }
+      """.trimIndent()
+    )
+
+    val jpInfo = com.example.data.local.CountryCatalog.byCode("JP")
+    val dossier = source.parseCombinedDossier(jpInfo, restJson, wikiTopic, 1_700_000_000_000L)
+    assertEquals("Japan", dossier.commonName)
+    assertEquals("日本", dossier.nativeName)
+    assertEquals("Tokyo", dossier.capitalCity)
+    assertEquals("Japanese", dossier.languages)
+    assertTrue(dossier.currencies.contains("JPY"))
+    assertEquals("+81", dossier.callingCode)
+    assertEquals("Left", dossier.drivingSide)
+    assertEquals(".jp", dossier.tld)
+    assertTrue(dossier.unMember)
+    assertFalse(dossier.landlocked)
+    assertTrue(dossier.wikiExtract.contains("East Asia"))
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val cacheRepo = com.example.data.remote.WorldEncyclopediaCacheRepository(context)
+    cacheRepo.saveDossier(dossier)
+    val cached = cacheRepo.observeDossier("JP").first()
+    assertEquals("Tokyo", cached?.capitalCity)
+    assertEquals("+81", cached?.callingCode)
+  }
+
+  @Test
+  fun `explore world a to z encyclopedia card and pulse launcher open global atlas dialog`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_world_az_atlas_chip").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_az_atlas_dialog").assertExists()
+
+    composeTestRule.onNodeWithTag("az_letter_row")
+      .performScrollToNode(hasTestTag("az_letter_chip_J"))
+    composeTestRule.onNodeWithTag("az_letter_chip_J").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_az_country_list")
+      .performScrollToNode(hasTestTag("atlas_country_row_JP"))
+    composeTestRule.onNodeWithTag("atlas_country_row_JP").assertExists()
+
+    composeTestRule.onNodeWithTag("world_az_mode_topics").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("search_world_topics_button").assertExists()
+    composeTestRule.onNodeWithTag("ai_world_topic_guide_button").assertExists()
+
+    composeTestRule.onNodeWithTag("world_az_atlas_close_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("world_az_encyclopedia_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("open_full_world_az_atlas_button").assertExists()
+    composeTestRule.onNodeWithTag("generate_country_az_ai_dossier_button").assertExists()
+    composeTestRule.onNodeWithTag("toggle_az_dossier_details_button").performClick()
+    composeTestRule.waitForIdle()
+  }
+
+  @Test
+  fun `quick section jump strips and back to top fabs work on pulse and explore tabs`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_quick_jump_row").assertExists()
+    composeTestRule.onNodeWithTag("pulse_jump_news_feed").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("pulse_scroll_to_top_fab").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("pulse_scroll_to_top_fab").assertExists().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("pulse_scroll_to_top_fab").fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.onNodeWithTag("pulse_quick_jump_row").assertExists()
+
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_quick_jump_row").assertExists()
+    composeTestRule.onNodeWithTag("explore_jump_8").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("explore_scroll_to_top_fab").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("explore_scroll_to_top_fab").assertExists().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("explore_scroll_to_top_fab").fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.onNodeWithTag("explore_quick_jump_row").assertExists()
+  }
+
+  @Test
+  fun `full app enhancements work across saved ai lab control and article reader`() {
+    composeTestRule.waitForIdle()
+
+    // 1. Saved tab quick-jump & Top FAB
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_quick_jump_row").assertExists()
+    composeTestRule.onNodeWithTag("saved_jump_trip_budget").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("saved_scroll_to_top_fab").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("saved_scroll_to_top_fab").assertExists().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("saved_scroll_to_top_fab").fetchSemanticsNodes().isEmpty()
+    }
+
+    // 2. AI Lab starter prompts & animated tab switch
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_starter_prompts_row").assertExists()
+    composeTestRule.onNodeWithTag("ai_starter_world_briefing").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_chat_send_button").assertExists()
+    composeTestRule.onNodeWithTag("ai_tab_2").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_tab_0").performClick()
+    composeTestRule.waitForIdle()
+
+    // 3. Control Panel quick-jump & Top FAB
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("control_quick_jump_row").assertExists()
+    composeTestRule.onNodeWithTag("control_jump_5").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("control_scroll_to_top_fab").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("control_scroll_to_top_fab").assertExists().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithTag("control_scroll_to_top_fab").fetchSemanticsNodes().isEmpty()
+    }
   }
 }
