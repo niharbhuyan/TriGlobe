@@ -81,6 +81,21 @@ function validAnalyticsPayload(uid, now) {
   };
 }
 
+function validTripWorkspacePayload(ownerId, now, memberUids = [ownerId]) {
+  return {
+    ownerId,
+    memberUids,
+    title: "Tokyo Spring Press Trip",
+    destinationCode: "JP",
+    destinationName: "Japan",
+    pinnedCityCodes: ["US", "JP"],
+    checklistItems: ["[ ] Portable Wi-Fi pickup", "[x] JR Pass voucher"],
+    notes: "Meet local bureau at 09:00 JST.",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -315,4 +330,82 @@ test("RBAC: unverified email spoofing fails; verified admin can read monitoring 
   await assertSucceeds(
     adminDb.collection("users").doc(ALICE_UID).collection("analytics_events").get()
   );
+});
+
+test("TripWorkspaces: member-scoped collaboration enforces owner privilege, list filtering, and zero-trust isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext("carol_uid_999").firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // Unauthenticated access fails
+  await assertFails(
+    unauthDb.collection("trip_workspaces").doc("ws_tokyo_1").set(validTripWorkspacePayload(ALICE_UID, now))
+  );
+
+  // Alice creates workspace and invites Bob
+  await assertSucceeds(
+    aliceDb.collection("trip_workspaces").doc("ws_tokyo_1").set(validTripWorkspacePayload(ALICE_UID, now, [ALICE_UID, BOB_UID]))
+  );
+
+  // @DocumentId 'id' injection fails
+  await assertFails(
+    aliceDb.collection("trip_workspaces").doc("ws_bad_id").set({ ...validTripWorkspacePayload(ALICE_UID, now), id: "ws_bad_id" })
+  );
+
+  // Spoofed ownerId on create fails
+  await assertFails(
+    bobDb.collection("trip_workspaces").doc("ws_spoof").set(validTripWorkspacePayload(ALICE_UID, now, [ALICE_UID, BOB_UID]))
+  );
+
+  // Bob (member) can read & query with array-contains
+  await assertSucceeds(bobDb.collection("trip_workspaces").doc("ws_tokyo_1").get());
+  await assertSucceeds(bobDb.collection("trip_workspaces").where("memberUids", "array-contains", BOB_UID).get());
+
+  // Unfiltered list query denied
+  await assertFails(bobDb.collection("trip_workspaces").get());
+
+  // Carol (non-member) cannot read or update
+  await assertFails(carolDb.collection("trip_workspaces").doc("ws_tokyo_1").get());
+  await assertFails(
+    carolDb.collection("trip_workspaces").doc("ws_tokyo_1").update({
+      notes: "Unauthorized edit",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob (member) can update checklist and notes
+  await assertSucceeds(
+    bobDb.collection("trip_workspaces").doc("ws_tokyo_1").update({
+      checklistItems: ["[x] Portable Wi-Fi pickup", "[x] JR Pass voucher"],
+      notes: "Checked terminal 3 gate updates.",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob (non-owner member) CANNOT modify memberUids or delete workspace
+  await assertFails(
+    bobDb.collection("trip_workspaces").doc("ws_tokyo_1").update({
+      memberUids: [ALICE_UID, BOB_UID, "carol_uid_999"],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("trip_workspaces").doc("ws_tokyo_1").delete());
+
+  // Alice (owner) can add/remove members (while staying in memberUids) and delete workspace
+  await assertSucceeds(
+    aliceDb.collection("trip_workspaces").doc("ws_tokyo_1").update({
+      memberUids: [ALICE_UID, BOB_UID, "carol_uid_999"],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Owner cannot drop themselves from memberUids
+  await assertFails(
+    aliceDb.collection("trip_workspaces").doc("ws_tokyo_1").update({
+      memberUids: [BOB_UID],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("trip_workspaces").doc("ws_tokyo_1").delete());
 });

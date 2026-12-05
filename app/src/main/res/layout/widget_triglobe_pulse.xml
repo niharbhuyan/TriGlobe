@@ -37,7 +37,7 @@
             android:layout_height="wrap_content"
             android:text="@string/widget_default_sync_label"
             android:textColor="#94A3B8"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <LinearLayout

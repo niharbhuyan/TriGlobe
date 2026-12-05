@@ -291,6 +291,17 @@ class ExampleRobolectricTest {
     assertEquals("Tokyo", decoded.capitalCity)
     assertEquals("Asia/Tokyo", decoded.zoneId)
     assertEquals("19°C", decoded.temperatureLabel)
+
+    val uriDecoded = com.example.util.QrBriefingHelper
+      .decodePayloadString("triglobe://brief?c=IN&city=New+Delhi&tz=Asia%2FKolkata&temp=30%C2%B0C")
+      .getOrThrow()
+    assertEquals("IN", uriDecoded.countryCode)
+    assertEquals("New Delhi", uriDecoded.capitalCity)
+
+    assertTrue(
+      "Malformed arbitrary text must be rejected",
+      com.example.util.QrBriefingHelper.decodePayloadString("not a valid qr payload").isFailure
+    )
   }
 
   @Test
@@ -325,5 +336,122 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("decode_pasted_qr_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("decoded_qr_brief_banner").assertExists()
+  }
+
+  @Test
+  fun `emergency toolkit catalog resolves numbers plugs and phrases offline`() {
+    val jp = com.example.data.local.CountryCatalog.byCode("JP")
+    val jpProfile = com.example.data.local.EmergencyToolkitCatalog.profileFor(jp)
+    assertEquals("110", jpProfile.policeNumber)
+    assertEquals("119", jpProfile.ambulanceNumber)
+    assertTrue(jpProfile.plugType.contains("A"))
+    assertTrue(jpProfile.phrases.size >= 4)
+
+    val summary = com.example.data.local.EmergencyToolkitCatalog.compactSummary("GB")
+    assertTrue(summary.contains("999"))
+  }
+
+  @Test
+  fun `jet lag coach and sky photography planner compute accurate schedules`() {
+    val us = com.example.data.local.CountryCatalog.byCode("US")
+    val jp = com.example.data.local.CountryCatalog.byCode("JP")
+    val planUsToJp = com.example.util.JetLagAndSkyPlanner.calculateJetLagPlan(
+      originCountry = us,
+      destinationCountry = jp,
+      departureDaysOut = 2,
+      nowMillis = 1_700_000_000_000L
+    )
+    assertTrue(planUsToJp.recoveryDaysEstimate >= 1)
+    assertTrue(planUsToJp.dailySchedule.size == 5)
+
+    val sameRegion = com.example.util.JetLagAndSkyPlanner.calculateJetLagPlan(
+      originCountry = us,
+      destinationCountry = us,
+      departureDaysOut = 1,
+      nowMillis = 1_700_000_000_000L
+    )
+    assertEquals(com.example.util.JetLagDirection.MINIMAL, sameRegion.direction)
+
+    val clearWeather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "JP",
+      cityName = "Tokyo",
+      latitude = 35.6762,
+      longitude = 139.6503,
+      tempCelsius = 21.0,
+      feelsLikeCelsius = 21.5,
+      weatherCode = 0,
+      conditionLabel = "Clear Sky",
+      humidityPct = 42,
+      windKph = 8.0,
+      uvIndex = 7.2,
+      severeAlertTitle = null,
+      severeAlertSeverity = null,
+      hourlyTempsCsv = "18,20,21",
+      fetchedAtMillis = 1_700_000_000_000L
+    )
+    val skyPlan = com.example.util.JetLagAndSkyPlanner.deriveSkyPhotographyAndUvPlan(
+      country = jp,
+      weather = clearWeather,
+      nowMillis = 1_700_000_000_000L
+    )
+    assertTrue(skyPlan.stargazingScore >= 75)
+    assertTrue(skyPlan.morningGoldenHour.contains("–"))
+    assertTrue(skyPlan.uvSeverity.contains("High"))
+  }
+
+  @Test
+  fun `trip expense repository converts currencies and persists budget state`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.local.TripExpenseRepository(context)
+    val usdFromJpy = com.example.data.local.TripExpenseRepository.convertToUsd(15200.0, "JPY")
+    assertEquals(100.0, usdFromJpy, 0.5)
+
+    repo.setBudgetCapUsd(2000.0)
+    repo.addExpense(
+      title = "Narita Express",
+      category = "Transit",
+      amount = 3040.0,
+      currency = "JPY",
+      countryCode = "JP"
+    )
+    val state = repo.budgetStateFlow.first()
+    assertEquals(2000.0, state.budgetCapUsd, 0.1)
+    assertTrue(state.expenses.any { it.title == "Narita Express" && it.currency == "JPY" })
+    state.expenses.firstOrNull { it.title == "Narita Express" }?.let { repo.deleteExpense(it.id) }
+  }
+
+  @Test
+  fun `pulse morning anchor explore safety sky cards and saved budget workspace render cleanly`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("audio_briefing_radio_bar"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("radio_anchor_briefing_button").assertExists()
+
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("emergency_toolkit_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dial_police_button").assertExists()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("jet_lag_coach_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("golden_hour_stargazing_card"))
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("expense_budget_tracker_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("expense_add_button").assertExists()
+    composeTestRule.onNodeWithTag("expense_export_csv_button").assertExists()
+
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("shared_trip_workspace_card"))
+    composeTestRule.waitForIdle()
   }
 }

@@ -1,8 +1,8 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.border
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -452,7 +452,7 @@ fun GlobalIntelligenceExpansionCard(
                                             IconButton(
                                                 onClick = {
                                                     runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(eq.infoUrl)))
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, eq.infoUrl.toUri()))
                                                     }
                                                 },
                                                 modifier = Modifier.minimumInteractiveComponentSize()

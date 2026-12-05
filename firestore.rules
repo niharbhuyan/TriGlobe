@@ -120,6 +120,23 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidTripWorkspace(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 15 &&
+             data.memberUids[0] is string &&
+             data.ownerId in data.memberUids &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.destinationCode is string && data.destinationCode.size() == 2 &&
+             data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 80 &&
+             data.pinnedCityCodes is list && data.pinnedCityCodes.size() <= 10 &&
+             (data.pinnedCityCodes.size() == 0 || data.pinnedCityCodes[0] is string) &&
+             data.checklistItems is list && data.checklistItems.size() <= 25 &&
+             (data.checklistItems.size() == 0 || data.checklistItems[0] is string) &&
+             data.notes is string && data.notes.size() <= 2000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection: /users/{userId} ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -264,6 +281,55 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
       }
+    }
+
+    // --- Collection: /trip_workspaces/{workspaceId} ---
+    match /trip_workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (request.auth.uid in existing().memberUids || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll([
+                         'ownerId', 'memberUids', 'title', 'destinationCode',
+                         'destinationName', 'pinnedCityCodes', 'checklistItems',
+                         'notes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'memberUids', 'title', 'destinationCode',
+                         'destinationName', 'pinnedCityCodes', 'checklistItems',
+                         'notes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTripWorkspace(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isValidTripWorkspace(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().ownerId in incoming().memberUids &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'destinationCode', 'destinationName',
+                             'pinnedCityCodes', 'checklistItems', 'notes',
+                             'memberUids', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'destinationCode', 'destinationName',
+                             'pinnedCityCodes', 'checklistItems', 'notes', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(workspaceId) && (request.auth.uid == existing().ownerId || isAdmin());
     }
 
     // --- Collection: /admins/{adminUid} ---

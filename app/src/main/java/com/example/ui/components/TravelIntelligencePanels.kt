@@ -44,6 +44,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.LaunchedEffect
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.FxRateAlertRule
@@ -59,6 +62,8 @@ import com.example.sync.AlertNotificationManager
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.util.WorldClockFormatter
+import com.example.widget.TriGlobeWidgetProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -215,19 +220,22 @@ fun FxThresholdAlertsSection(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val effectiveCurrency = remember(targetCurrency) {
+    val baseSuggestedCurrency = remember(targetCurrency) {
         if (targetCurrency == "USD") "EUR" else targetCurrency
     }
+    val selectableCurrencies = remember(baseSuggestedCurrency) {
+        listOf(baseSuggestedCurrency, "EUR", "GBP", "INR", "JPY").distinct().take(4)
+    }
+    var selectedAlertCurrency by remember(baseSuggestedCurrency) { mutableStateOf(baseSuggestedCurrency) }
     var selectedDirection by remember { mutableStateOf("BELOW") }
-    var thresholdInput by remember(effectiveCurrency, currentRates[effectiveCurrency]) {
-        val current = currentRates[effectiveCurrency]
-        mutableStateOf(
-            if (current != null && current > 0.0) {
-                String.format(Locale.US, "%.2f", current)
-            } else {
-                ""
-            }
-        )
+    var thresholdInput by remember(selectedAlertCurrency) { mutableStateOf("") }
+    var userEditedThreshold by remember(selectedAlertCurrency) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedAlertCurrency, currentRates[selectedAlertCurrency]) {
+        val current = currentRates[selectedAlertCurrency]
+        if (!userEditedThreshold && thresholdInput.isBlank() && current != null && current > 0.0) {
+            thresholdInput = String.format(Locale.US, "%.2f", current)
+        }
     }
 
     Surface(
@@ -252,9 +260,20 @@ fun FxThresholdAlertsSection(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Custom FX Alerts (USD → $effectiveCurrency)",
+                    text = "Custom FX Alerts (USD → $selectedAlertCurrency)",
                     style = MaterialTheme.typography.titleSmall
                 )
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(selectableCurrencies, key = { it }) { curr ->
+                    FilterChip(
+                        selected = selectedAlertCurrency == curr,
+                        onClick = { selectedAlertCurrency = curr },
+                        label = { Text(curr) },
+                        modifier = Modifier.testTag("fx_alert_curr_$curr")
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -281,10 +300,11 @@ fun FxThresholdAlertsSection(
                     value = thresholdInput,
                     onValueChange = { input ->
                         if (input.length <= 10 && input.all { it.isDigit() || it == '.' }) {
+                            userEditedThreshold = true
                             thresholdInput = input
                         }
                     },
-                    label = { Text("Target $effectiveCurrency rate") },
+                    label = { Text("Target $selectedAlertCurrency rate") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = RoundedCornerShape(12.dp),
@@ -296,15 +316,15 @@ fun FxThresholdAlertsSection(
                     onClick = {
                         val parsed = thresholdInput.toDoubleOrNull()
                         if (parsed != null && parsed > 0.0) {
-                            onAddAlert(effectiveCurrency, selectedDirection, parsed)
-                            val live = currentRates[effectiveCurrency]
+                            onAddAlert(selectedAlertCurrency, selectedDirection, parsed)
+                            val live = currentRates[selectedAlertCurrency]
                             if (live != null) {
                                 val triggeredNow = if (selectedDirection == "ABOVE") live >= parsed else live <= parsed
                                 if (triggeredNow) {
                                     AlertNotificationManager.postFxRateAlert(
                                         context = context,
-                                        title = "FX Target Already Met: USD → $effectiveCurrency",
-                                        body = String.format(Locale.US, "Live rate is %.4f %s.", live, effectiveCurrency)
+                                        title = "FX Target Already Met: USD → $selectedAlertCurrency",
+                                        body = String.format(Locale.US, "Live rate is %.4f %s.", live, selectedAlertCurrency)
                                     )
                                 }
                             }
@@ -490,27 +510,31 @@ fun PreFlightOfflinePackCard(
                             }
                         }
 
-                        val existingLocalCount = if (newsCount == 0) {
-                            val localFallback = CountryCatalog.byCode(activeCountry.code)
-                            dao.getWeatherSync(localFallback.code)
-                            0
+                        val cachedLocal = dao.observeArticlesByCountry(activeCountry.code).first()
+                        val resolvedCount = if (newsCount > 0) newsCount else cachedLocal.size
+                        val resolvedBytes = if (newsBytes > 0L) {
+                            newsBytes
                         } else {
-                            newsCount
+                            cachedLocal.sumOf { it.estimatedOfflineBytes().toLong() }.coerceAtLeast(16_384L)
                         }
+
+                        val emergencyNote = com.example.data.local.EmergencyToolkitCatalog.compactSummary(activeCountry.code)
 
                         val record = PreFlightPackRecord(
                             countryCode = activeCountry.code,
                             countryName = activeCountry.name,
                             cityName = activeCountry.capitalCity,
-                            articleCount = existingLocalCount,
+                            articleCount = resolvedCount,
                             weatherSummary = weatherSummary,
                             aqiSummary = aqiSummary,
                             fxSummary = fxSummary,
-                            estimatedBytes = newsBytes.coerceAtLeast(24_576L),
-                            downloadedAtMillis = System.currentTimeMillis()
+                            estimatedBytes = resolvedBytes,
+                            downloadedAtMillis = System.currentTimeMillis(),
+                            emergencySummary = emergencyNote
                         )
                         alertsPackRepo.upsertPreFlightPack(record)
-                        statusBanner = "Pre-Flight Pack ready for ${activeCountry.capitalCity} ($newsCount stories + telemetry)."
+                        TriGlobeWidgetProvider.refreshAllWidgets(appCtx)
+                        statusBanner = "Pre-Flight Pack ready for ${activeCountry.capitalCity} ($resolvedCount stories + emergency & telemetry)."
                         isDownloading = false
                     }
                 },
@@ -575,6 +599,13 @@ fun PreFlightOfflinePackCard(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (pack.emergencySummary.isNotBlank()) {
+                                    Text(
+                                        text = pack.emergencySummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Text(
                                     text = "${pack.articleCount} stories • ${kb} KB • ${WorldClockFormatter.relativeTime(pack.downloadedAtMillis)}",
                                     style = MaterialTheme.typography.labelSmall,

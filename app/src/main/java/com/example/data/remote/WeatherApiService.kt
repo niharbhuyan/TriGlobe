@@ -44,11 +44,11 @@ class WeatherApiService(
                         ?: return@withContext Result.failure(IllegalStateException("Empty weather body"))
                     val root = JSONObject(body)
                     val current = root.getJSONObject("current")
-                    val temp = current.optDouble("temperature_2m", 20.0).takeIf { !it.isNaN() } ?: 20.0
-                    val feelsLike = current.optDouble("apparent_temperature", temp).takeIf { !it.isNaN() } ?: temp
-                    val humidity = current.optInt("relative_humidity_2m", 50).coerceIn(0, 100)
-                    val wmoCode = current.optInt("weather_code", 0)
-                    val wind = current.optDouble("wind_speed_10m", 8.0).takeIf { !it.isNaN() } ?: 8.0
+                    val temp = (if (current.isNull("temperature_2m")) 20.0 else current.optDouble("temperature_2m", 20.0)).takeIf { !it.isNaN() } ?: 20.0
+                    val feelsLike = (if (current.isNull("apparent_temperature")) temp else current.optDouble("apparent_temperature", temp)).takeIf { !it.isNaN() } ?: temp
+                    val humidity = (if (current.isNull("relative_humidity_2m")) 50 else current.optInt("relative_humidity_2m", 50)).coerceIn(0, 100)
+                    val wmoCode = if (current.isNull("weather_code")) 0 else current.optInt("weather_code", 0)
+                    val wind = (if (current.isNull("wind_speed_10m")) 8.0 else current.optDouble("wind_speed_10m", 8.0)).takeIf { !it.isNaN() } ?: 8.0
 
                     val hourlyObj = root.optJSONObject("hourly")
                     val hourlyTempsArray = hourlyObj?.optJSONArray("temperature_2m")

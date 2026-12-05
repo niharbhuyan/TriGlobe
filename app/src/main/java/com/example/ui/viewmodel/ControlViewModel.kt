@@ -16,6 +16,7 @@ import com.example.data.local.UserSettingsState
 import com.example.sync.AlertNotificationManager
 import com.example.sync.AutoSyncWorker
 import com.example.util.ReportExporter
+import com.example.widget.TriGlobeWidgetProvider
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -201,6 +202,7 @@ class ControlViewModel(
                 batteryNotLow = updated.dataSaverMode,
                 replaceExisting = true
             )
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
             if (isSignedIn) {
                 val syncResult = cloudSync.ensureAndSyncProfile(updated)
                 _statusBanner.value = if (syncResult.isSuccess) {

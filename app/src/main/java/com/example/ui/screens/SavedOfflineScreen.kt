@@ -49,19 +49,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.TravelAlertsAndPackRepository
 import com.example.data.local.WeatherCacheEntity
+import com.example.data.local.WorldClockEntity
+import com.example.ui.components.MultiCurrencyExpenseTrackerCard
 import com.example.ui.components.PreFlightOfflinePackCard
 import com.example.ui.components.QrBriefingHandoffCard
+import com.example.ui.components.SharedTripWorkspaceCard
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.util.ArticleShareHelper
 import com.example.util.LocalizedUiCopy
 import com.example.util.RadioTrackItem
 import com.example.util.rememberAudioBriefingRadio
+import com.google.firebase.auth.FirebaseUser
 
 private enum class VaultReadFilter(val label: String) {
     ALL("All"),
@@ -102,6 +107,9 @@ fun SavedOfflineScreen(
     activeCountry: CountryInfo = CountryCatalog.byCode("US"),
     activeWeather: WeatherCacheEntity? = null,
     tempUnit: String = "C",
+    currentUser: FirebaseUser? = null,
+    cloudSync: CloudSyncRepository? = null,
+    pinnedClocks: List<WorldClockEntity> = emptyList(),
     onSelectCountry: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -265,6 +273,27 @@ fun SavedOfflineScreen(
                     tempUnit = tempUnit,
                     onApplyDecodedCountry = onSelectCountry
                 )
+            }
+
+            item {
+                MultiCurrencyExpenseTrackerCard(
+                    activeCountry = activeCountry,
+                    isOnline = isOnline
+                )
+            }
+
+            if (cloudSync != null) {
+                item {
+                    SharedTripWorkspaceCard(
+                        currentUser = currentUser,
+                        cloudSync = cloudSync,
+                        activeCountry = activeCountry,
+                        pinnedClocks = pinnedClocks,
+                        isOnline = isOnline,
+                        isSigningIn = isSigningIn,
+                        onGoogleSignIn = onGoogleSignIn
+                    )
+                }
             }
 
             if (!isSignedIn) {

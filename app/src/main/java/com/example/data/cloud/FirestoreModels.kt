@@ -75,3 +75,20 @@ data class AnalyticsEvent(
     val detailLabel: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class TripWorkspace(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val title: String = "",
+    val destinationCode: String = "US",
+    val destinationName: String = "United States",
+    val pinnedCityCodes: List<String> = emptyList(),
+    val checklistItems: List<String> = emptyList(),
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

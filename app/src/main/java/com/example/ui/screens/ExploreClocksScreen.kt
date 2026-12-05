@@ -67,6 +67,9 @@ import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.ui.components.EmergencyAndPhrasesCard
+import com.example.ui.components.GoldenHourUvStargazingCard
+import com.example.ui.components.JetLagCoachCard
 import com.example.ui.components.SolarPhaseBadge
 import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.ui.components.TriGlobeLogoBadge
@@ -406,6 +409,29 @@ fun ExploreClocksScreen(
         item {
             com.example.ui.components.GlobalIntelligenceExpansionCard(
                 activeCountry = activeCountry
+            )
+        }
+
+        // Offline Emergency Numbers, Embassy Guidance & Tap-to-Speak Survival Phrases
+        item {
+            EmergencyAndPhrasesCard(activeCountry = activeCountry)
+        }
+
+        // Smart Circadian Shift & Multi-Day Jet-Lag Coach
+        item {
+            JetLagCoachCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis
+            )
+        }
+
+        // Live Golden/Blue Hour Photography, UV Index & Stargazing Window Planner
+        item {
+            GoldenHourUvStargazingCard(
+                activeCountry = activeCountry,
+                activeWeather = weatherByCode[activeCountry.code],
+                nowMillis = nowMillis
             )
         }
 

@@ -141,6 +141,35 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["grantedBy", "createdAt"]
+    },
+    "TripWorkspace": {
+      "title": "TripWorkspace",
+      "description": "Shared collaborative trip workspace with synced pinned cities, packing checklist, and itinerary notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of workspace creator." },
+        "memberUids": { "type": "array", "description": "Bounded list (1-15) of member Firebase Auth UIDs." },
+        "title": { "type": "string", "description": "Workspace title." },
+        "destinationCode": { "type": "string", "description": "ISO 2-letter destination country code." },
+        "destinationName": { "type": "string", "description": "Display destination name." },
+        "pinnedCityCodes": { "type": "array", "description": "Bounded list (0-10) of pinned country codes." },
+        "checklistItems": { "type": "array", "description": "Bounded list (0-25) of trip checklist strings." },
+        "notes": { "type": "string", "description": "Shared collaborative itinerary notes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "ownerId",
+        "memberUids",
+        "title",
+        "destinationCode",
+        "destinationName",
+        "pinnedCityCodes",
+        "checklistItems",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -159,6 +188,10 @@
     "/users/{userId}/analytics_events/{eventId}": {
       "schema": { "$ref": "#/entities/AnalyticsEvent" },
       "description": "User-owned real-time engagement telemetry events."
+    },
+    "/trip_workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/TripWorkspace" },
+      "description": "Collaborative multi-user trip workspaces shared by member UIDs."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

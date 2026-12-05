@@ -353,6 +353,83 @@ class GeminiIntelligenceRepository {
     }
 
     /**
+     * Generates a conversational 60-90 second spoken Morning Anchor radio dispatch combining
+     * world clocks, regional sky conditions, FX rate notes, and top breaking headlines.
+     * Falls back seamlessly to a crisp deterministic offline anchor script if unavailable.
+     */
+    suspend fun generateMorningAnchorDispatch(
+        country: CountryInfo,
+        weather: WeatherCacheEntity?,
+        pinnedClocksSummary: String,
+        fxSummary: String,
+        articles: List<CachedArticleEntity>,
+        languageName: String
+    ): String {
+        val weatherLine = weather?.let {
+            "${country.capitalCity} is ${it.tempCelsius.toInt()} degrees Celsius with ${it.conditionLabel}, humidity ${it.humidityPct} percent, wind ${it.windKph.toInt()} kilometers per hour, and UV index ${it.uvIndex.toInt()}."
+        } ?: "Weather telemetry is standing by for ${country.capitalCity}."
+        val headlinesBlock = articles.take(4).mapIndexed { index, art ->
+            "${index + 1}. ${art.title} (${art.sourceName}): ${art.summary.take(160)}"
+        }.joinToString("\n").ifBlank { "No urgent headlines queued right now." }
+
+        val prompt = """
+            Write a spoken 60-to-90-second World News & Travel Morning Anchor radio script in $languageName for a listener on the go.
+            Keep sentences smooth, broadcast-ready, and conversational. Do NOT use markdown, asterisks, bullet symbols, emojis, or URLs.
+            Include:
+            1. Anchor greeting for ${country.capitalCity}, ${country.name} and world clock check ($pinnedClocksSummary)
+            2. Sky & comfort outlook ($weatherLine)
+            3. Currency snapshot ($fxSummary)
+            4. Top headlines recap:
+            $headlinesBlock
+            End with a short sign-off.
+        """.trimIndent()
+
+        return try {
+            val response = withTimeout(15_000L) {
+                fastLiteModel.generateContent(prompt)
+            }
+            val cleaned = response.text
+                ?.replace("*", "")
+                ?.replace("#", "")
+                ?.trim()
+                .orEmpty()
+            if (cleaned.isNotBlank()) cleaned else buildDeterministicMorningAnchorScript(
+                country, weatherLine, pinnedClocksSummary, fxSummary, articles
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AI_TAG, "Morning Anchor AI dispatch falling back to offline script", e)
+            buildDeterministicMorningAnchorScript(country, weatherLine, pinnedClocksSummary, fxSummary, articles)
+        }
+    }
+
+    private fun buildDeterministicMorningAnchorScript(
+        country: CountryInfo,
+        weatherLine: String,
+        pinnedClocksSummary: String,
+        fxSummary: String,
+        articles: List<CachedArticleEntity>
+    ): String = buildString {
+        append("Good morning from the TriGlobe Global Desk covering ${country.capitalCity}, ${country.name}. ")
+        if (pinnedClocksSummary.isNotBlank()) {
+            append("World clock check: $pinnedClocksSummary. ")
+        }
+        append("Local sky outlook: $weatherLine ")
+        if (fxSummary.isNotBlank()) {
+            append("Currency monitor: $fxSummary. ")
+        }
+        val top = articles.take(3)
+        if (top.isNotEmpty()) {
+            append("Here are today's top dispatches. ")
+            top.forEachIndexed { idx, art ->
+                append("Story ${idx + 1}, from ${art.sourceName}: ${art.title}. ${art.summary.take(150)} ")
+            }
+        }
+        append("That is your TriGlobe Morning Anchor briefing. Stay safe and connected wherever you travel.")
+    }
+
+    /**
      * Search-grounded live regional intelligence (news + weather + local maps context).
      */
     suspend fun generateSearchGroundedBrief(prompt: String): Result<String> {

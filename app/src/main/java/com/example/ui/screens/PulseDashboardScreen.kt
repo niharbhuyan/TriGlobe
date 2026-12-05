@@ -152,7 +152,8 @@ fun PulseDashboardScreen(
     onArticlePerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
     onDismissConciseSummary: (String) -> Unit = {},
-    onUpdateWatchlistKeywords: (List<String>) -> Unit = {}
+    onUpdateWatchlistKeywords: (List<String>) -> Unit = {},
+    onBuildMorningAnchorScript: (suspend () -> String)? = null
 ) {
     var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val activeArticle = selectedArticle?.let { sel ->
@@ -203,7 +204,8 @@ fun PulseDashboardScreen(
                     onRunSortScoreAndDecide = onRunSortScoreAndDecide,
                     onGenerateConciseSummary = onGenerateConciseSummary,
                     onDismissConciseSummary = onDismissConciseSummary,
-                    onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
+                    onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
+                    onBuildMorningAnchorScript = onBuildMorningAnchorScript
                 )
             }
             Surface(
@@ -274,7 +276,8 @@ fun PulseDashboardScreen(
             onRunSortScoreAndDecide = onRunSortScoreAndDecide,
             onGenerateConciseSummary = onGenerateConciseSummary,
             onDismissConciseSummary = onDismissConciseSummary,
-            onUpdateWatchlistKeywords = onUpdateWatchlistKeywords
+            onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
+            onBuildMorningAnchorScript = onBuildMorningAnchorScript
         )
 
         if (activeArticle != null) {
@@ -331,7 +334,8 @@ private fun DashboardFeedColumn(
     onRunSortScoreAndDecide: () -> Unit,
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit,
     onDismissConciseSummary: (String) -> Unit,
-    onUpdateWatchlistKeywords: (List<String>) -> Unit
+    onUpdateWatchlistKeywords: (List<String>) -> Unit,
+    onBuildMorningAnchorScript: (suspend () -> String)?
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -727,7 +731,8 @@ private fun DashboardFeedColumn(
                 tempUnit = settings.temperatureUnit,
                 briefingState = dailyBriefingState,
                 articles = articles,
-                languageCode = settings.languageCode
+                languageCode = settings.languageCode,
+                onBuildMorningAnchorScript = onBuildMorningAnchorScript
             )
         }
 

@@ -9,6 +9,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import com.example.data.local.CountryCatalog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -56,7 +59,11 @@ object QrBriefingHelper {
         require(text.isNotBlank()) { "QR payload is empty" }
         if (text.startsWith("{")) {
             val obj = JSONObject(text)
-            val code = obj.optString("c", "US").uppercase().ifBlank { "US" }
+            val rawCode = obj.optString("c", "").trim().uppercase()
+            require(rawCode.length == 2 || obj.optString("app").equals("TriGlobe", ignoreCase = true)) {
+                "Invalid TriGlobe QR briefing payload"
+            }
+            val code = rawCode.ifBlank { "US" }
             val fallback = CountryCatalog.byCode(code)
             QrBriefingPayload(
                 countryCode = fallback.code,
@@ -70,14 +77,18 @@ object QrBriefingHelper {
                 generatedAtMillis = obj.optLong("ts", System.currentTimeMillis())
             )
         } else {
-            val uri = Uri.parse(text)
-            val code = (uri.getQueryParameter("c") ?: "US").uppercase()
-            val fallback = CountryCatalog.byCode(code)
+            val uri = text.toUri()
+            require(uri.scheme.equals("triglobe", ignoreCase = true)) {
+                "Unrecognized QR briefing format. Expected TriGlobe JSON or triglobe:// link."
+            }
+            val codeParam = uri.getQueryParameter("c")?.trim()?.uppercase().orEmpty()
+            require(codeParam.isNotBlank()) { "Missing country code in TriGlobe QR link" }
+            val fallback = CountryCatalog.byCode(codeParam)
             QrBriefingPayload(
                 countryCode = fallback.code,
-                countryName = uri.getQueryParameter("n") ?: fallback.name,
-                capitalCity = uri.getQueryParameter("city") ?: fallback.capitalCity,
-                zoneId = uri.getQueryParameter("tz") ?: fallback.zoneId,
+                countryName = uri.getQueryParameter("n")?.ifBlank { fallback.name } ?: fallback.name,
+                capitalCity = uri.getQueryParameter("city")?.ifBlank { fallback.capitalCity } ?: fallback.capitalCity,
+                zoneId = uri.getQueryParameter("tz")?.ifBlank { fallback.zoneId } ?: fallback.zoneId,
                 temperatureLabel = uri.getQueryParameter("temp") ?: "--",
                 conditionLabel = uri.getQueryParameter("cond") ?: "Live Sky",
                 aqiLabel = uri.getQueryParameter("aqi") ?: "Good",
@@ -102,7 +113,7 @@ object QrBriefingHelper {
                 pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
             }
         }
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+        createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
             setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }.getOrNull()
@@ -110,11 +121,9 @@ object QrBriefingHelper {
     fun decodeQrFromBitmap(bitmap: Bitmap): Result<QrBriefingPayload> = runCatching {
         val scaled = if (bitmap.width > 800 || bitmap.height > 800) {
             val ratio = minOf(800f / bitmap.width, 800f / bitmap.height)
-            Bitmap.createScaledBitmap(
-                bitmap,
+            bitmap.scale(
                 (bitmap.width * ratio).toInt().coerceAtLeast(120),
-                (bitmap.height * ratio).toInt().coerceAtLeast(120),
-                true
+                (bitmap.height * ratio).toInt().coerceAtLeast(120)
             )
         } else {
             bitmap
@@ -139,8 +148,18 @@ object QrBriefingHelper {
     }
 
     fun decodeQrFromUri(context: Context, uri: Uri): Result<QrBriefingPayload> = runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        var sampleSize = 1
+        val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxSide / sampleSize > 1024) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: error("Unable to open selected image")
         decodeQrFromBitmap(bmp).getOrThrow()
     }
@@ -148,6 +167,9 @@ object QrBriefingHelper {
     fun shareQrBitmap(context: Context, bitmap: Bitmap, title: String): Boolean {
         return runCatching {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val cutoff = System.currentTimeMillis() - 3_600_000L
+            exportDir.listFiles { f -> f.name.startsWith("triglobe_qr_brief_") && f.lastModified() < cutoff }
+                ?.forEach { it.delete() }
             val file = File(exportDir, "triglobe_qr_brief_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)

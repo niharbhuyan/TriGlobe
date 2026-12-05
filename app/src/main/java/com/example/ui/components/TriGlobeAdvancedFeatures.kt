@@ -39,10 +39,12 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -62,7 +64,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +98,7 @@ import kotlin.math.roundToInt
 /**
  * 1. Hands-Free Audio News Radio (Text-to-Speech Briefing & Headline Player)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioBriefingRadioBar(
     radioController: AudioBriefingRadioController,
@@ -104,8 +109,12 @@ fun AudioBriefingRadioBar(
     briefingState: AiTextUiState,
     articles: List<CachedArticleEntity>,
     languageCode: String,
+    onBuildMorningAnchorScript: (suspend () -> String)? = null,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
+    var isPreparingAnchor by remember { mutableStateOf(false) }
+
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
@@ -127,90 +136,103 @@ fun AudioBriefingRadioBar(
             )
             .testTag("audio_briefing_radio_bar")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Surface(
-                    color = if (radioController.isPlaying) {
-                        MeridianEmeraldAccent.copy(alpha = 0.22f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer
-                    },
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (radioController.isPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Radio,
-                        contentDescription = "TriGlobe Audio News Radio",
-                        tint = if (radioController.isPlaying) MeridianEmeraldAccent else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(10.dp)
-                            .size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        color = if (radioController.isPlaying) {
+                            MeridianEmeraldAccent.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        shape = RoundedCornerShape(12.dp)
                     ) {
+                        Icon(
+                            imageVector = if (radioController.isPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Radio,
+                            contentDescription = "TriGlobe Audio News Radio",
+                            tint = if (radioController.isPlaying) MeridianEmeraldAccent else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (radioController.isPlaying) "ON AIR • TRIGLOBE AUDIO RADIO" else "HANDS-FREE AUDIO NEWS RADIO",
+                            text = if (radioController.isPlaying) {
+                                "ON AIR • TRIGLOBE AUDIO RADIO"
+                            } else if (isPreparingAnchor) {
+                                "PREPARING AI MORNING ANCHOR…"
+                            } else {
+                                "HANDS-FREE AUDIO NEWS RADIO"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (radioController.isPlaying) MeridianEmeraldAccent else MaterialTheme.colorScheme.primary
                         )
+                        Text(
+                            text = if (radioController.isPlaying && radioController.currentTrackTitle.isNotBlank()) {
+                                radioController.currentTrackTitle
+                            } else {
+                                "Listen to $cityName sky report, AI Morning Anchor & top ${articles.size.coerceAtMost(5)} stories aloud"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (radioController.isPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = if (radioController.isPlaying && radioController.currentTrackTitle.isNotBlank()) {
-                            radioController.currentTrackTitle
-                        } else {
-                            "Listen to $cityName sky report, AI briefing & top ${articles.size.coerceAtMost(5)} stories aloud"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (radioController.isPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+
+                if (radioController.isPlaying) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = { radioController.skipToNext() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("radio_skip_next_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = "Next story",
+                                tint = Color.White
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { radioController.stop() },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("radio_stop_button")
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = "Stop radio", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Stop", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (radioController.isPlaying) {
-                    IconButton(
-                        onClick = { radioController.skipToNext() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("radio_skip_next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = "Next story",
-                            tint = Color.White
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = { radioController.stop() },
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("radio_stop_button")
-                    ) {
-                        Icon(Icons.Filled.Stop, contentDescription = "Stop radio", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Stop", style = MaterialTheme.typography.labelMedium)
-                    }
-                } else {
+            if (!radioController.isPlaying) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilledTonalButton(
                         onClick = {
                             val tracks = mutableListOf<RadioTrackItem>()
@@ -260,6 +282,49 @@ fun AudioBriefingRadioBar(
                         Icon(Icons.Filled.PlayArrow, contentDescription = "Play audio radio", modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Listen Live", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isPreparingAnchor) return@OutlinedButton
+                            scope.launch {
+                                isPreparingAnchor = true
+                                val script = runCatching {
+                                    onBuildMorningAnchorScript?.invoke()
+                                }.getOrNull()?.takeIf { it.isNotBlank() }
+                                    ?: buildString {
+                                        append("Good morning from TriGlobe Desk for $cityName, $countryName. ")
+                                        weather?.let {
+                                            append("Current temperature is ${WorldClockFormatter.formatTemperature(it.tempCelsius, tempUnit)} with ${it.conditionLabel}. ")
+                                        }
+                                        articles.take(3).forEachIndexed { i, art ->
+                                            append("Headline ${i + 1}: ${art.title}. ")
+                                        }
+                                    }
+                                isPreparingAnchor = false
+                                radioController.playSingleScript(
+                                    title = "AI Morning Anchor • $cityName",
+                                    script = script,
+                                    languageCode = languageCode
+                                )
+                            }
+                        },
+                        enabled = !isPreparingAnchor,
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("radio_anchor_briefing_button")
+                    ) {
+                        if (isPreparingAnchor) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Anchoring…", style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = "Play AI Morning Anchor briefing", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("AI Morning Anchor", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }

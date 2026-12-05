@@ -532,6 +532,9 @@ private fun MeridianMainShell(
                                 controlVm.updateSetting {
                                     it.copy(watchlistKeywordsCsv = updatedKeywords.joinToString(","))
                                 }
+                            },
+                            onBuildMorningAnchorScript = {
+                                dashboardVm.buildMorningAnchorScript(settings.languageCode)
                             }
                         )
                     }
@@ -606,6 +609,9 @@ private fun MeridianMainShell(
                             ),
                             activeWeather = weather,
                             tempUnit = settings.temperatureUnit,
+                            currentUser = currentUser,
+                            cloudSync = cloudSync,
+                            pinnedClocks = pinnedClocks,
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
                                 controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }

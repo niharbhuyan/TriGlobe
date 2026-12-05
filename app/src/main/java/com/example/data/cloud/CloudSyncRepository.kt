@@ -441,4 +441,147 @@ class CloudSyncRepository(
             1
         }
     }
+
+    fun observeTripWorkspaces(userId: String): Flow<List<TripWorkspace>> = flow {
+        val firestore = db
+        if (userId.isBlank() || firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "trip_workspaces"
+        emitAll(
+            firestore.collection(path)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        TripWorkspace::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser?.uid == userId) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createTripWorkspace(
+        title: String,
+        destination: CountryInfo,
+        pinnedCityCodes: List<String>,
+        checklistItems: List<String>,
+        notes: String
+    ): Result<String> {
+        var docPath = "trip_workspaces/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val workspaceId = sanitizeDocId("ws_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}")
+            docPath = "trip_workspaces/$workspaceId"
+            val payload = mapOf(
+                "ownerId" to uid,
+                "memberUids" to listOf(uid),
+                "title" to title.trim().ifBlank { "${destination.name} Trip" }.take(80),
+                "destinationCode" to destination.code.uppercase(Locale.US).take(2).padEnd(2, 'U'),
+                "destinationName" to destination.name.trim().ifBlank { "Global" }.take(80),
+                "pinnedCityCodes" to pinnedCityCodes.map { it.uppercase(Locale.US).take(2) }.distinct().take(10),
+                "checklistItems" to checklistItems.map { it.trim() }.filter { it.isNotBlank() }.take(25),
+                "notes" to notes.trim().take(2000),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            requireDb().collection("trip_workspaces").document(workspaceId).set(payload).await()
+            Result.success(workspaceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTripWorkspaceContent(
+        workspace: TripWorkspace,
+        updatedChecklist: List<String>,
+        updatedNotes: String,
+        updatedTitle: String = workspace.title,
+        updatedPinnedCodes: List<String> = workspace.pinnedCityCodes
+    ): Result<Unit> {
+        val docId = sanitizeDocId(workspace.id)
+        val docPath = "trip_workspaces/$docId"
+        return try {
+            requireUserId()
+            val payload = mapOf(
+                "title" to updatedTitle.trim().ifBlank { workspace.title.ifBlank { "Shared Trip" } }.take(80),
+                "destinationCode" to workspace.destinationCode.uppercase(Locale.US).take(2).padEnd(2, 'U'),
+                "destinationName" to workspace.destinationName.trim().ifBlank { "Global" }.take(80),
+                "pinnedCityCodes" to updatedPinnedCodes.map { it.uppercase(Locale.US).take(2) }.distinct().take(10),
+                "checklistItems" to updatedChecklist.map { it.trim() }.filter { it.isNotBlank() }.take(25),
+                "notes" to updatedNotes.take(2000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            requireDb().collection("trip_workspaces").document(docId).update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addWorkspaceCollaborator(
+        workspace: TripWorkspace,
+        collaboratorUid: String
+    ): Result<Unit> {
+        val docId = sanitizeDocId(workspace.id)
+        val docPath = "trip_workspaces/$docId"
+        return try {
+            val uid = requireUserId()
+            require(uid == workspace.ownerId) { "Only the workspace owner can invite collaborators." }
+            val cleanCollaborator = collaboratorUid.trim()
+            require(Regex("^[a-zA-Z0-9_\\-]{4,128}$").matches(cleanCollaborator)) {
+                "Enter a valid collaborator UID."
+            }
+            val nextMembers = (listOf(workspace.ownerId) + workspace.memberUids + cleanCollaborator)
+                .distinct()
+                .take(15)
+            requireDb().collection("trip_workspaces").document(docId)
+                .update(
+                    mapOf(
+                        "memberUids" to nextMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTripWorkspace(workspaceId: String): Result<Unit> {
+        val docId = sanitizeDocId(workspaceId)
+        val docPath = "trip_workspaces/$docId"
+        return try {
+            requireUserId()
+            requireDb().collection("trip_workspaces").document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
 }

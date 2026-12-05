@@ -1172,6 +1172,36 @@ class DashboardViewModel(
         }
     }
 
+    /**
+     * Builds a spoken 60-90s AI Morning Anchor radio script combining pinned world clocks,
+     * destination weather, local currency snapshot, and top headlines (online Gemini or offline fallback).
+     */
+    suspend fun buildMorningAnchorScript(languageCode: String): String {
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val langName = LocalizedStrings.languageEnglishName(languageCode)
+        val now = System.currentTimeMillis()
+        val clockSummary = pinnedClocks.value.take(4).joinToString(", ") { clock ->
+            val (t, _, _) = com.example.util.WorldClockFormatter.formatClock(clock.zoneId, now)
+            "${clock.cityName} ${t.take(5)}"
+        }
+        val targetCurr = com.example.data.remote.CurrencyAndHazardRemoteSource.currencyForCountry(country.code)
+        val approxRate = com.example.data.local.TripExpenseRepository.OFFLINE_FALLBACK_PER_USD[targetCurr]
+        val fxSummary = if (approxRate != null && targetCurr != "USD") {
+            String.format(Locale.US, "1 US Dollar references %.2f %s", approxRate, targetCurr)
+        } else {
+            "US Dollar reference active"
+        }
+        return geminiRepo.generateMorningAnchorDispatch(
+            country = country,
+            weather = currentWeather.value,
+            pinnedClocksSummary = clockSummary,
+            fxSummary = fxSummary,
+            articles = filteredArticles.value,
+            languageName = langName
+        )
+    }
+
     private fun buildDeterministicDigest(
         country: CountryInfo,
         watchlist: List<String>,

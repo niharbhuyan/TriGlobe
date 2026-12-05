@@ -44,7 +44,8 @@ data class PreFlightPackRecord(
     val aqiSummary: String,
     val fxSummary: String,
     val estimatedBytes: Long,
-    val downloadedAtMillis: Long
+    val downloadedAtMillis: Long,
+    val emergencySummary: String = ""
 )
 
 class TravelAlertsAndPackRepository(private val context: Context) {
@@ -68,7 +69,13 @@ class TravelAlertsAndPackRepository(private val context: Context) {
         val cleanDir = if (direction.equals("BELOW", ignoreCase = true)) "BELOW" else "ABOVE"
 
         context.travelFeaturesDataStore.edit { prefs ->
-            val list = decodeAlerts(prefs[Keys.FX_ALERTS_JSON].orEmpty()).toMutableList()
+            val list = decodeAlerts(prefs[Keys.FX_ALERTS_JSON].orEmpty())
+                .filterNot {
+                    it.targetCurrency == cleanCurrency &&
+                        it.direction == cleanDir &&
+                        kotlin.math.abs(it.thresholdRate - thresholdRate) < 0.0001
+                }
+                .toMutableList()
             list.add(
                 0,
                 FxRateAlertRule(
@@ -177,6 +184,7 @@ class TravelAlertsAndPackRepository(private val context: Context) {
                     put("fxSummary", p.fxSummary)
                     put("estimatedBytes", p.estimatedBytes)
                     put("downloadedAtMillis", p.downloadedAtMillis)
+                    put("emergencySummary", p.emergencySummary)
                 }
             )
         }
@@ -200,7 +208,8 @@ class TravelAlertsAndPackRepository(private val context: Context) {
                             aqiSummary = o.optString("aqiSummary", ""),
                             fxSummary = o.optString("fxSummary", ""),
                             estimatedBytes = o.optLong("estimatedBytes", 0L),
-                            downloadedAtMillis = o.optLong("downloadedAtMillis", 0L)
+                            downloadedAtMillis = o.optLong("downloadedAtMillis", 0L),
+                            emergencySummary = o.optString("emergencySummary", "")
                         )
                     )
                 }

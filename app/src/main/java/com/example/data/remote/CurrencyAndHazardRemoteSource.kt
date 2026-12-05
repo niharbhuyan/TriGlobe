@@ -101,16 +101,20 @@ class CurrencyAndHazardRemoteSource(
                     val props = feat.optJSONObject("properties") ?: continue
                     val geom = feat.optJSONObject("geometry")
                     val coords = geom?.optJSONArray("coordinates")
-                    val depth = if (coords != null && coords.length() >= 3) {
+                    val depth = if (coords != null && coords.length() >= 3 && !coords.isNull(2)) {
                         coords.optDouble(2, 10.0).takeIf { !it.isNaN() } ?: 10.0
                     } else {
                         10.0
                     }
-                    val mag = props.optDouble("mag", 0.0).takeIf { !it.isNaN() } ?: 0.0
-                    val place = props.optString("place", "Global Seismic Zone")
-                    val timeMillis = props.optLong("time", System.currentTimeMillis())
-                    val tsunami = props.optInt("tsunami", 0) == 1
-                    val url = props.optString("url", "")
+                    val mag = if (props.isNull("mag")) 0.0 else props.optDouble("mag", 0.0).takeIf { !it.isNaN() } ?: 0.0
+                    val place = if (props.isNull("place")) {
+                        "Global Seismic Zone"
+                    } else {
+                        props.optString("place", "Global Seismic Zone").ifBlank { "Global Seismic Zone" }
+                    }
+                    val timeMillis = if (props.isNull("time")) System.currentTimeMillis() else props.optLong("time", System.currentTimeMillis())
+                    val tsunami = !props.isNull("tsunami") && props.optInt("tsunami", 0) == 1
+                    val url = if (props.isNull("url")) "" else props.optString("url", "")
                     events.add(
                         SeismicHazardEvent(
                             id = id,
@@ -149,11 +153,11 @@ class CurrencyAndHazardRemoteSource(
                     val body = response.body?.string().orEmpty()
                     val root = JSONObject(body)
                     val current = root.getJSONObject("current")
-                    val usAqi = current.optInt("us_aqi", 35).coerceIn(0, 500)
-                    val euAqi = current.optInt("european_aqi", 25).coerceIn(0, 500)
-                    val pm25 = current.optDouble("pm2_5", 8.0).takeIf { !it.isNaN() } ?: 8.0
-                    val pm10 = current.optDouble("pm10", 14.0).takeIf { !it.isNaN() } ?: 14.0
-                    val ozone = current.optDouble("ozone", 42.0).takeIf { !it.isNaN() } ?: 42.0
+                    val usAqi = (if (current.isNull("us_aqi")) 35 else current.optInt("us_aqi", 35)).coerceIn(0, 500)
+                    val euAqi = (if (current.isNull("european_aqi")) 25 else current.optInt("european_aqi", 25)).coerceIn(0, 500)
+                    val pm25 = if (current.isNull("pm2_5")) 8.0 else current.optDouble("pm2_5", 8.0).takeIf { !it.isNaN() } ?: 8.0
+                    val pm10 = if (current.isNull("pm10")) 14.0 else current.optDouble("pm10", 14.0).takeIf { !it.isNaN() } ?: 14.0
+                    val ozone = if (current.isNull("ozone")) 42.0 else current.optDouble("ozone", 42.0).takeIf { !it.isNaN() } ?: 42.0
                     val (label, advice) = classifyUsAqi(usAqi)
                     AirQualitySnapshot(
                         usAqi = usAqi,
