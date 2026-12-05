@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.GeminiIntelligenceRepository
+import com.example.data.ai.GroundedSource
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
@@ -63,7 +64,10 @@ sealed interface AiTextUiState {
     data object Idle : AiTextUiState
     data object Loading : AiTextUiState
     data class Streaming(val text: String) : AiTextUiState
-    data class Success(val text: String) : AiTextUiState
+    data class Success(
+        val text: String,
+        val sources: List<GroundedSource> = emptyList()
+    ) : AiTextUiState
     data class Error(val message: String) : AiTextUiState
 }
 
@@ -910,10 +914,10 @@ class DashboardViewModel(
             try {
                 var finalDigestText = ""
                 if (useSearchGrounding) {
-                    val result = geminiRepo.generateSearchGroundedBrief(prompt)
-                    result.onSuccess { text ->
-                        finalDigestText = text
-                        _dailyBriefingState.value = AiTextUiState.Success(text)
+                    val result = geminiRepo.generateSearchGroundedResponse(prompt)
+                    result.onSuccess { grounded ->
+                        finalDigestText = grounded.text
+                        _dailyBriefingState.value = AiTextUiState.Success(grounded.text, grounded.sources)
                     }.onFailure { err ->
                         Log.w(DASH_TAG, "Search grounding failed, falling back to local executive digest", err)
                         val fallback = buildDeterministicDigest(country, personalizedTopics, weatherSummary)
@@ -1189,15 +1193,16 @@ class DashboardViewModel(
         val langName = LocalizedStrings.languageEnglishName(languageCode)
         viewModelScope.launch {
             _mapsInsightState.value = AiTextUiState.Loading
-            val res = geminiRepo.generateRegionalMapsInsight(
+            val res = geminiRepo.generateRegionalMapsInsightWithSources(
                 cityName = country.capitalCity,
                 countryName = country.name,
                 latitude = country.latitude,
                 longitude = country.longitude,
-                languageName = langName
+                languageName = langName,
+                languageCode = languageCode
             )
-            res.onSuccess { text ->
-                _mapsInsightState.value = AiTextUiState.Success(text)
+            res.onSuccess { grounded ->
+                _mapsInsightState.value = AiTextUiState.Success(grounded.text, grounded.sources)
                 if (isSignedIn) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AI_QUERY",

@@ -8,18 +8,23 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.LatLng
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.RetrievalConfig
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
+import com.google.firebase.ai.type.ToolConfig
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.retrievalConfig
 import com.google.firebase.ai.type.thinkingConfig
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryInfo
@@ -62,6 +67,19 @@ enum class AspectRatioOption(val label: String) {
     RATIO_16_9("16:9"),
     RATIO_21_9("21:9")
 }
+
+data class GroundedSource(
+    val title: String,
+    val uri: String,
+    val isMaps: Boolean = false,
+    val placeId: String? = null,
+    val domain: String? = null
+)
+
+data class GroundedResult(
+    val text: String,
+    val sources: List<GroundedSource> = emptyList()
+)
 
 class GeminiIntelligenceRepository {
 
@@ -144,11 +162,56 @@ class GeminiIntelligenceRepository {
         )
     }
 
-    // 4. Google Search & Maps Grounded model for live up-to-date world news, weather, and regional places verification
+    // 4. Google Search Grounded model (gemini-4-hydrogen + LOW thinking) with Flash-Lite fallback
+    private val searchGroundedInstruction by lazy {
+        content {
+            text(
+                "Use live Google Search grounding to retrieve up-to-date verified world news, weather developments, " +
+                    "factual statistics, and regional context. Summarize clearly with key takeaways and source attribution."
+            )
+        }
+    }
+
     private val searchGroundedModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
             tools = listOf(Tool.googleSearch()),
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            systemInstruction = searchGroundedInstruction
+        )
+    }
+
+    private val fallbackSearchGroundedModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            tools = listOf(Tool.googleSearch()),
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = searchGroundedInstruction
+        )
+    }
+
+    // 4b. Dedicated Google Maps Grounded model factory (gemini-4-hydrogen + Tool.googleMaps + LatLng RetrievalConfig)
+    private fun buildMapsGroundedModel(
+        latitude: Double,
+        longitude: Double,
+        languageCode: String? = null
+    ): GenerativeModel {
+        val retrieval = retrievalConfig {
+            latLng = LatLng(latitude, longitude)
+            languageCode?.takeIf { it.isNotBlank() }?.let { this.languageCode = it }
+        }
+        return Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            tools = listOf(Tool.googleMaps()),
+            toolConfig = ToolConfig(retrievalConfig = retrieval),
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
@@ -156,11 +219,48 @@ class GeminiIntelligenceRepository {
             },
             systemInstruction = content {
                 text(
-                    "Use Google Search and geospatial location context to retrieve the latest verified world news, weather developments, " +
-                        "landmarks, transit corridors, and factual context. Always summarize clearly with key takeaways and source attribution."
+                    "Use Google Maps grounding to provide accurate geospatial recommendations, landmarks, transit hubs, " +
+                        "local businesses, civic institutions, neighborhoods, and practical travel guidance."
                 )
             }
         )
+    }
+
+    private fun extractGroundingSources(response: GenerateContentResponse): List<GroundedSource> {
+        val chunks = response.candidates.firstOrNull()?.groundingMetadata?.groundingChunks.orEmpty()
+        val results = mutableListOf<GroundedSource>()
+        val seenUris = LinkedHashSet<String>()
+        chunks.forEach { chunk ->
+            chunk.maps?.let { maps ->
+                val uri = maps.uri.orEmpty()
+                val title = maps.title.orEmpty().ifBlank { "Google Maps Location" }
+                if (uri.isNotBlank() && seenUris.add(uri)) {
+                    results.add(
+                        GroundedSource(
+                            title = title,
+                            uri = uri,
+                            isMaps = true,
+                            placeId = maps.placeId
+                        )
+                    )
+                }
+            }
+            chunk.web?.let { web ->
+                val uri = web.uri.orEmpty()
+                val title = web.title.orEmpty().ifBlank { web.domain.orEmpty().ifBlank { "Web Source" } }
+                if (uri.isNotBlank() && seenUris.add(uri)) {
+                    results.add(
+                        GroundedSource(
+                            title = title,
+                            uri = uri,
+                            isMaps = false,
+                            domain = web.domain
+                        )
+                    )
+                }
+            }
+        }
+        return results.take(8)
     }
 
     // 5. Deep Reasoning / High-Thinking model for complex geopolitical & climate analysis
@@ -430,22 +530,30 @@ class GeminiIntelligenceRepository {
     }
 
     /**
-     * Search-grounded live regional intelligence (news + weather + local maps context).
+     * Google Search-grounded live regional intelligence returning both text and verified web source URLs.
      */
-    suspend fun generateSearchGroundedBrief(prompt: String): Result<String> {
+    suspend fun generateSearchGroundedResponse(prompt: String): Result<GroundedResult> {
         return try {
-            val response = withTimeout(60_000L) {
-                searchGroundedModel.generateContent(prompt)
+            val response = runWithFallback(
+                primary = searchGroundedModel,
+                fallback = fallbackSearchGroundedModel
+            ) { model ->
+                model.generateContent(prompt)
             }
             val text = response.text
             if (!text.isNullOrBlank()) {
-                Result.success(text)
+                Result.success(
+                    GroundedResult(
+                        text = text,
+                        sources = extractGroundingSources(response)
+                    )
+                )
             } else {
                 Result.failure(IllegalStateException("Search-grounded model returned an empty response."))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(AI_TAG, "Search-grounded query timed out", e)
-            Result.failure(IllegalStateException("Request timed out after 60 seconds. Please retry."))
+            Result.failure(IllegalStateException("Request timed out. Please retry."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -455,8 +563,73 @@ class GeminiIntelligenceRepository {
     }
 
     /**
-     * Maps-grounded regional & location insights using live Search/Location grounding.
+     * Search-grounded live regional intelligence (plain text convenience wrapper).
      */
+    suspend fun generateSearchGroundedBrief(prompt: String): Result<String> {
+        return generateSearchGroundedResponse(prompt).map { it.text }
+    }
+
+    /**
+     * Google Maps-grounded geospatial query via gemini-4-hydrogen + Tool.googleMaps() + LatLng RetrievalConfig.
+     * Extracts GoogleMapsGroundingChunk place links/IDs and falls back cleanly to Search Grounding if unavailable.
+     */
+    suspend fun generateMapsGroundedResponse(
+        prompt: String,
+        latitude: Double,
+        longitude: Double,
+        languageCode: String? = null
+    ): Result<GroundedResult> {
+        return try {
+            val mapsModel = buildMapsGroundedModel(latitude, longitude, languageCode)
+            val response = withTimeout(PRIMARY_TIMEOUT_MS + 10_000L) {
+                mapsModel.generateContent(prompt)
+            }
+            val text = response.text
+            if (!text.isNullOrBlank()) {
+                Result.success(
+                    GroundedResult(
+                        text = text,
+                        sources = extractGroundingSources(response)
+                    )
+                )
+            } else {
+                generateSearchGroundedResponse(prompt)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AI_TAG, "Tool.googleMaps() failed or timed out; falling back to Google Search grounding", e)
+            generateSearchGroundedResponse(prompt)
+        }
+    }
+
+    /**
+     * Maps-grounded regional & location insights using Tool.googleMaps() + LatLng retrieval config.
+     */
+    suspend fun generateRegionalMapsInsightWithSources(
+        cityName: String,
+        countryName: String,
+        latitude: Double,
+        longitude: Double,
+        languageName: String,
+        languageCode: String? = null
+    ): Result<GroundedResult> {
+        val prompt = """
+            Using live Google Maps grounding around $cityName, $countryName (latitude: $latitude, longitude: $longitude):
+            1. Key civic & cultural landmarks with exact district names
+            2. International airport, rail & transit hub access
+            3. Local neighborhoods and notable dining/shopping corridors
+            4. Practical visitor & commuter navigation tips
+            Respond concisely in $languageName.
+        """.trimIndent()
+        return generateMapsGroundedResponse(
+            prompt = prompt,
+            latitude = latitude,
+            longitude = longitude,
+            languageCode = languageCode
+        )
+    }
+
     suspend fun generateRegionalMapsInsight(
         cityName: String,
         countryName: String,
@@ -464,21 +637,47 @@ class GeminiIntelligenceRepository {
         longitude: Double,
         languageName: String
     ): Result<String> {
-        val prompt = """
-            Using live Google Maps and Search grounding for $cityName, $countryName (latitude: $latitude, longitude: $longitude):
-            1. Key civic & cultural landmarks with exact district names
-            2. International airport, rail & transit hub status
-            3. Local weather & environmental impact on travel today
-            4. Practical visitor & commuter safety tips
-            Respond concisely in $languageName.
-        """.trimIndent()
-        return generateSearchGroundedBrief(prompt)
+        return generateRegionalMapsInsightWithSources(
+            cityName = cityName,
+            countryName = countryName,
+            latitude = latitude,
+            longitude = longitude,
+            languageName = languageName
+        ).map { it.text }
     }
 
     /**
-     * Search-grounded local directory guide for pharmacies (allopathic/homeopathy/ayurvedic),
+     * Maps & Search-grounded local directory guide for pharmacies (allopathic/homeopathy/ayurvedic),
      * kirana/grocery/malls/electronics, government offices/officials, and restaurants/street food.
      */
+    suspend fun generateLocalDirectoryDeepGuideWithSources(
+        localityLabel: String,
+        countryName: String,
+        categoryLabel: String,
+        categoryScope: String,
+        specificQuery: String,
+        languageName: String,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        languageCode: String? = null
+    ): Result<GroundedResult> {
+        val focusNote = specificQuery.trim().ifBlank { categoryScope }
+        val prompt = """
+            Provide an accurate, verified local directory guide for $localityLabel, $countryName.
+            Category: $categoryLabel ($focusNote).
+            Include:
+            1. Prominent verified establishments, markets, or institutions matching this category (with neighborhood/road locations and typical hours)
+            2. Relevant details such as services/specialties (e.g., allopathic/homeopathic/ayurvedic availability, supermarket/mall/electronics hubs, civic/government office functions & official titles, or signature food courts & street food corridors)
+            3. Official citizen/customer websites or helpline info where publicly available
+            Respond clearly in $languageName with concise structured sections.
+        """.trimIndent()
+        return if (latitude != null && longitude != null) {
+            generateMapsGroundedResponse(prompt, latitude, longitude, languageCode)
+        } else {
+            generateSearchGroundedResponse(prompt)
+        }
+    }
+
     suspend fun generateLocalDirectoryDeepGuide(
         localityLabel: String,
         countryName: String,
@@ -487,17 +686,14 @@ class GeminiIntelligenceRepository {
         specificQuery: String,
         languageName: String
     ): Result<String> {
-        val focusNote = specificQuery.trim().ifBlank { categoryScope }
-        val prompt = """
-            Provide an accurate, verified local directory guide using live Google Search for $localityLabel, $countryName.
-            Category: $categoryLabel ($focusNote).
-            Include:
-            1. Prominent verified establishments, markets, or institutions matching this category (with neighborhood/road locations and typical hours)
-            2. Relevant details such as services/specialties (e.g., allopathic/homeopathic/ayurvedic availability, supermarket/mall/electronics hubs, civic/government office functions & official titles, or signature food courts & street food corridors)
-            3. Official citizen/customer websites or helpline info where publicly available
-            Respond clearly in $languageName with concise structured sections.
-        """.trimIndent()
-        return generateSearchGroundedBrief(prompt)
+        return generateLocalDirectoryDeepGuideWithSources(
+            localityLabel = localityLabel,
+            countryName = countryName,
+            categoryLabel = categoryLabel,
+            categoryScope = categoryScope,
+            specificQuery = specificQuery,
+            languageName = languageName
+        ).map { it.text }
     }
 
     /**

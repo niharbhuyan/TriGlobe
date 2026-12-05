@@ -929,4 +929,33 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodesWithTag("control_scroll_to_top_fab").fetchSemanticsNodes().isEmpty()
     }
   }
+
+  @Test
+  fun `oauth client id, gemini search and maps grounding chips, and maps platform card render cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val webClientId = context.getString(R.string.default_web_client_id)
+    assertTrue(
+      "Expected provisioned OAuth web client ID ending in .apps.googleusercontent.com",
+      webClientId.endsWith(".apps.googleusercontent.com")
+    )
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_mode_GROUNDED_CHAT").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_mode_MAPS_GROUNDED").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("interactive_google_maps_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("google_maps_layer_row").assertExists()
+    composeTestRule.onNodeWithTag("maps_mode_globe_chip").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("geospatial_interactive_canvas").assertExists()
+  }
 }
+

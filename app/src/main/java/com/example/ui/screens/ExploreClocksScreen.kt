@@ -400,8 +400,9 @@ fun ExploreClocksScreen(
                                 }
                             }
                             is AiTextUiState.Success -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(mapsInsightState.text, style = MaterialTheme.typography.bodyMedium)
+                                    com.example.ui.components.GroundedSourcesStrip(sources = mapsInsightState.sources)
                                     TriGlobeInlineWatermark(subtitle = "Google Maps Grounded Regional Brief")
                                 }
                             }

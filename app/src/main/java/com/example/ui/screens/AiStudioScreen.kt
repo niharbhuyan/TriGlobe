@@ -317,6 +317,10 @@ private fun AnalystChatPane(
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                 )
+                                if (!msg.fromUser && msg.sources.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    com.example.ui.components.GroundedSourcesStrip(sources = msg.sources)
+                                }
                             }
                         }
                     }

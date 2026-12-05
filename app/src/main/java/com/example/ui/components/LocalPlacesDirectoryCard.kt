@@ -351,16 +351,19 @@ fun LocalPlacesDirectoryCard(
                         val area = localityInput.trim().ifBlank { activeCountry.capitalCity }
                         scope.launch {
                             aiGuideState = AiTextUiState.Loading
-                            val res = geminiRepo.generateLocalDirectoryDeepGuide(
+                            val res = geminiRepo.generateLocalDirectoryDeepGuideWithSources(
                                 localityLabel = area,
                                 countryName = activeCountry.name,
                                 categoryLabel = selectedCategory.label,
                                 categoryScope = selectedCategory.subtitleHint,
                                 specificQuery = keywordFilter,
-                                languageName = LocalizedStrings.languageEnglishName(languageCode)
+                                languageName = LocalizedStrings.languageEnglishName(languageCode),
+                                latitude = activeCountry.latitude,
+                                longitude = activeCountry.longitude,
+                                languageCode = languageCode
                             )
                             aiGuideState = res.fold(
-                                onSuccess = { AiTextUiState.Success(it) },
+                                onSuccess = { AiTextUiState.Success(it.text, it.sources) },
                                 onFailure = {
                                     AiTextUiState.Error(it.localizedMessage ?: "AI guide unavailable offline.")
                                 }
@@ -448,7 +451,8 @@ fun LocalPlacesDirectoryCard(
                             }
                             is AiTextUiState.Success -> {
                                 Text(s.text, style = MaterialTheme.typography.bodySmall)
-                                TriGlobeInlineWatermark(subtitle = "Grounded Local Directory Brief")
+                                GroundedSourcesStrip(sources = s.sources)
+                                TriGlobeInlineWatermark(subtitle = "Google Maps & Search Grounded Directory Brief")
                             }
                             is AiTextUiState.Streaming -> Text(s.text, style = MaterialTheme.typography.bodySmall)
                             is AiTextUiState.Error -> Text(

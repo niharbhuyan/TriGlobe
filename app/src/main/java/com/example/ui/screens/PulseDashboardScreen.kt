@@ -111,6 +111,7 @@ import com.example.data.local.UserSettingsState
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
 import com.example.ui.components.AudioBriefingRadioBar
+import com.example.ui.components.GroundedSourcesStrip
 import com.example.ui.components.KeywordWatchlistCard
 import com.example.ui.components.SkySolarAndSevenDayCard
 import com.example.ui.components.SolarPhaseBadge
@@ -1501,6 +1502,9 @@ private fun DailyAiBriefingCard(
                                 )
                             }
                             Text(text = state.text, style = MaterialTheme.typography.bodyMedium)
+                            if (state.sources.isNotEmpty()) {
+                                GroundedSourcesStrip(sources = state.sources)
+                            }
                             TriGlobeInlineWatermark(subtitle = "Personalized Morning Daily News Digest")
                         }
                     }

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,9 +28,11 @@ import androidx.compose.material.icons.filled.CompassCalibration
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -49,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.DecisionEvaluationEntity
@@ -75,6 +80,16 @@ import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.SqlDatabaseStats
 import com.example.util.WorldClockFormatter
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng as GmsLatLng
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapType
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.rememberCameraPositionState
 import kotlin.math.hypot
 
 /**
@@ -439,6 +454,14 @@ fun InteractiveGoogleMapsPlatformCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val hasConfiguredMapsKey = remember {
+        val key = BuildConfig.MAPS_API_KEY.trim()
+        key.isNotEmpty() &&
+            !key.startsWith("YOUR_", ignoreCase = true) &&
+            !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    }
+    var useNativeGoogleMap by remember(hasConfiguredMapsKey) { mutableStateOf(hasConfiguredMapsKey) }
+    var selectedMapType by remember { mutableStateOf(MapType.NORMAL) }
 
     val mapPins = remember(activeCountry.code, pinnedClocks) {
         val codes = LinkedHashSet<String>()
@@ -475,11 +498,15 @@ fun InteractiveGoogleMapsPlatformCard(
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "Interactive Geospatial Map & Google Maps Hub",
+                            text = "Google Maps Platform & Geospatial Hub",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Tap any coordinate pin on the meridian grid or launch Google Maps layers",
+                            text = if (hasConfiguredMapsKey) {
+                                "Interactive Google Maps SDK + Meridian Globe & live Gemini Maps Grounding"
+                            } else {
+                                "Interactive Meridian Globe & live Gemini Maps Grounding • Add MAPS_API_KEY in Secrets for embedded tiles"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -487,152 +514,258 @@ fun InteractiveGoogleMapsPlatformCard(
                 }
             }
 
-            // Interactive Coordinate Canvas Map with Tap-to-Select Pins
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(190.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(MeridianDeepNavy, Color(0xFF0E2248), Color(0xFF08142C))
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = TriGlobeSkyCyan.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(18.dp)
-                    )
-                    .pointerInput(mapPins) {
-                        detectTapGestures { tapOffset ->
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val nearest = mapPins.minByOrNull { c ->
-                                val px = ((c.longitude + 180.0) / 360.0).toFloat() * w
-                                val py = ((90.0 - c.latitude) / 180.0).toFloat() * h
-                                hypot(tapOffset.x - px, tapOffset.y - py)
-                            }
-                            if (nearest != null) {
-                                onSelectCountry(nearest.code)
-                            }
-                        }
-                    }
-                    .testTag("geospatial_interactive_canvas")
+            // View Mode & Map Layer Selector
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("google_maps_layer_row")
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-
-                    // Draw Latitude & Longitude Grid Lines (Equator, Tropics, Prime Meridian)
-                    for (i in 1..5) {
-                        val y = (h / 6f) * i
-                        drawLine(
-                            color = Color.White.copy(alpha = if (i == 3) 0.28f else 0.11f),
-                            start = Offset(0f, y),
-                            end = Offset(w, y),
-                            strokeWidth = if (i == 3) 2f else 1f,
-                            pathEffect = if (i == 3) null else dashEffect
+                item {
+                    FilterChip(
+                        selected = useNativeGoogleMap && hasConfiguredMapsKey,
+                        enabled = hasConfiguredMapsKey,
+                        onClick = { useNativeGoogleMap = true },
+                        leadingIcon = { Icon(Icons.Filled.Map, null, Modifier.size(15.dp)) },
+                        label = {
+                            Text(if (hasConfiguredMapsKey) "Live Google Map" else "Google Map (Key Needed)")
+                        },
+                        modifier = Modifier.testTag("maps_mode_native_chip")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = !useNativeGoogleMap || !hasConfiguredMapsKey,
+                        onClick = { useNativeGoogleMap = false },
+                        leadingIcon = { Icon(Icons.Filled.Public, null, Modifier.size(15.dp)) },
+                        label = { Text("Meridian Globe") },
+                        modifier = Modifier.testTag("maps_mode_globe_chip")
+                    )
+                }
+                if (useNativeGoogleMap && hasConfiguredMapsKey) {
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.NORMAL,
+                            onClick = { selectedMapType = MapType.NORMAL },
+                            leadingIcon = { Icon(Icons.Filled.Layers, null, Modifier.size(15.dp)) },
+                            label = { Text("Standard") }
                         )
                     }
-                    for (j in 1..7) {
-                        val x = (w / 8f) * j
-                        drawLine(
-                            color = Color.White.copy(alpha = if (j == 4) 0.28f else 0.11f),
-                            start = Offset(x, 0f),
-                            end = Offset(x, h),
-                            strokeWidth = if (j == 4) 2f else 1f,
-                            pathEffect = if (j == 4) null else dashEffect
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.HYBRID,
+                            onClick = { selectedMapType = MapType.HYBRID },
+                            label = { Text("Satellite") }
                         )
                     }
-
-                    // Active country crosshair
-                    val activeX = (((activeCountry.longitude + 180.0) / 360.0) * w).toFloat()
-                    val activeY = (((90.0 - activeCountry.latitude) / 180.0) * h).toFloat()
-
-                    // Great-circle telemetry arcs from active country to pinned clocks
-                    pinnedClocks.forEach { clock ->
-                        val targetX = (((clock.longitude + 180.0) / 360.0) * w).toFloat()
-                        val targetY = (((90.0 - clock.latitude) / 180.0) * h).toFloat()
-                        drawLine(
-                            color = TriGlobeSkyCyan.copy(alpha = 0.38f),
-                            start = Offset(activeX, activeY),
-                            end = Offset(targetX, targetY),
-                            strokeWidth = 2.2f,
-                            pathEffect = dashEffect
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.TERRAIN,
+                            onClick = { selectedMapType = MapType.TERRAIN },
+                            label = { Text("Terrain") }
                         )
                     }
+                }
+            }
 
-                    // Plot pins
-                    mapPins.forEach { pin ->
-                        val px = (((pin.longitude + 180.0) / 360.0) * w).toFloat()
-                        val py = (((90.0 - pin.latitude) / 180.0) * h).toFloat()
-                        val isActive = pin.code == activeCountry.code
-                        if (isActive) {
-                            drawCircle(
-                                color = MeridianGoldAccent.copy(alpha = 0.25f),
-                                radius = 24f,
-                                center = Offset(px, py)
-                            )
-                            drawCircle(
-                                color = MeridianGoldAccent,
-                                radius = 14f,
-                                center = Offset(px, py),
-                                style = Stroke(width = 2.5f)
-                            )
-                            drawCircle(
-                                color = MeridianGoldAccent,
-                                radius = 6.5f,
-                                center = Offset(px, py)
-                            )
-                        } else {
-                            drawCircle(
-                                color = MeridianEmeraldAccent.copy(alpha = 0.28f),
-                                radius = 11f,
-                                center = Offset(px, py)
-                            )
-                            drawCircle(
-                                color = TriGlobeSkyCyan,
-                                radius = 5f,
-                                center = Offset(px, py)
+            if (useNativeGoogleMap && hasConfiguredMapsKey) {
+                val activeTarget = GmsLatLng(activeCountry.latitude, activeCountry.longitude)
+                val cameraPositionState = rememberCameraPositionState {
+                    position = CameraPosition.fromLatLngZoom(activeTarget, 6.5f)
+                }
+                LaunchedEffect(activeCountry.code, activeCountry.latitude, activeCountry.longitude) {
+                    cameraPositionState.animate(
+                        CameraUpdateFactory.newLatLngZoom(
+                            GmsLatLng(activeCountry.latitude, activeCountry.longitude),
+                            6.5f
+                        )
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(
+                            width = 1.dp,
+                            color = TriGlobeSkyCyan.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .testTag("native_google_map_container")
+                ) {
+                    GoogleMap(
+                        modifier = Modifier.fillMaxSize(),
+                        cameraPositionState = cameraPositionState,
+                        properties = MapProperties(mapType = selectedMapType),
+                        uiSettings = MapUiSettings(
+                            zoomControlsEnabled = true,
+                            compassEnabled = true,
+                            mapToolbarEnabled = true
+                        )
+                    ) {
+                        mapPins.forEach { pin ->
+                            val markerState = remember(pin.code, pin.latitude, pin.longitude) {
+                                MarkerState(position = GmsLatLng(pin.latitude, pin.longitude))
+                            }
+                            Marker(
+                                state = markerState,
+                                title = "${pin.flagEmoji} ${pin.capitalCity}",
+                                snippet = "${pin.name} • ${pin.zoneId}",
+                                onClick = {
+                                    onSelectCountry(pin.code)
+                                    false
+                                }
                             )
                         }
                     }
                 }
-
-                // Overlay HUD Coordinates Banner
-                Surface(
-                    color = Color(0xCC091020),
-                    shape = RoundedCornerShape(10.dp),
+            } else {
+                // Interactive Coordinate Canvas Map with Tap-to-Select Pins
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(MeridianDeepNavy, Color(0xFF0E2248), Color(0xFF08142C))
+                            )
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = TriGlobeSkyCyan.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .pointerInput(mapPins) {
+                            detectTapGestures { tapOffset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val nearest = mapPins.minByOrNull { c ->
+                                    val px = ((c.longitude + 180.0) / 360.0).toFloat() * w
+                                    val py = ((90.0 - c.latitude) / 180.0).toFloat() * h
+                                    hypot(tapOffset.x - px, tapOffset.y - py)
+                                }
+                                if (nearest != null) {
+                                    onSelectCountry(nearest.code)
+                                }
+                            }
+                        }
+                        .testTag("geospatial_interactive_canvas")
                 ) {
-                    Text(
-                        text = "${activeCountry.flagEmoji} ${activeCountry.capitalCity} • %.3f°, %.3f°".format(
-                            java.util.Locale.US,
-                            activeCountry.latitude,
-                            activeCountry.longitude
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
-                Surface(
-                    color = Color(0xCC091020),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = "Tap any pin (${mapPins.size} hubs) to switch region",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MeridianGoldAccent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                        // Draw Latitude & Longitude Grid Lines (Equator, Tropics, Prime Meridian)
+                        for (i in 1..5) {
+                            val y = (h / 6f) * i
+                            drawLine(
+                                color = Color.White.copy(alpha = if (i == 3) 0.28f else 0.11f),
+                                start = Offset(0f, y),
+                                end = Offset(w, y),
+                                strokeWidth = if (i == 3) 2f else 1f,
+                                pathEffect = if (i == 3) null else dashEffect
+                            )
+                        }
+                        for (j in 1..7) {
+                            val x = (w / 8f) * j
+                            drawLine(
+                                color = Color.White.copy(alpha = if (j == 4) 0.28f else 0.11f),
+                                start = Offset(x, 0f),
+                                end = Offset(x, h),
+                                strokeWidth = if (j == 4) 2f else 1f,
+                                pathEffect = if (j == 4) null else dashEffect
+                            )
+                        }
+
+                        // Active country crosshair
+                        val activeX = (((activeCountry.longitude + 180.0) / 360.0) * w).toFloat()
+                        val activeY = (((90.0 - activeCountry.latitude) / 180.0) * h).toFloat()
+
+                        // Great-circle telemetry arcs from active country to pinned clocks
+                        pinnedClocks.forEach { clock ->
+                            val targetX = (((clock.longitude + 180.0) / 360.0) * w).toFloat()
+                            val targetY = (((90.0 - clock.latitude) / 180.0) * h).toFloat()
+                            drawLine(
+                                color = TriGlobeSkyCyan.copy(alpha = 0.38f),
+                                start = Offset(activeX, activeY),
+                                end = Offset(targetX, targetY),
+                                strokeWidth = 2.2f,
+                                pathEffect = dashEffect
+                            )
+                        }
+
+                        // Plot pins
+                        mapPins.forEach { pin ->
+                            val px = (((pin.longitude + 180.0) / 360.0) * w).toFloat()
+                            val py = (((90.0 - pin.latitude) / 180.0) * h).toFloat()
+                            val isActive = pin.code == activeCountry.code
+                            if (isActive) {
+                                drawCircle(
+                                    color = MeridianGoldAccent.copy(alpha = 0.25f),
+                                    radius = 24f,
+                                    center = Offset(px, py)
+                                )
+                                drawCircle(
+                                    color = MeridianGoldAccent,
+                                    radius = 14f,
+                                    center = Offset(px, py),
+                                    style = Stroke(width = 2.5f)
+                                )
+                                drawCircle(
+                                    color = MeridianGoldAccent,
+                                    radius = 6.5f,
+                                    center = Offset(px, py)
+                                )
+                            } else {
+                                drawCircle(
+                                    color = MeridianEmeraldAccent.copy(alpha = 0.28f),
+                                    radius = 11f,
+                                    center = Offset(px, py)
+                                )
+                                drawCircle(
+                                    color = TriGlobeSkyCyan,
+                                    radius = 5f,
+                                    center = Offset(px, py)
+                                )
+                            }
+                        }
+                    }
+
+                    // Overlay HUD Coordinates Banner
+                    Surface(
+                        color = Color(0xCC091020),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "${activeCountry.flagEmoji} ${activeCountry.capitalCity} • %.3f°, %.3f°".format(
+                                java.util.Locale.US,
+                                activeCountry.latitude,
+                                activeCountry.longitude
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = Color(0xCC091020),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Tap any pin (${mapPins.size} hubs) to switch region",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MeridianGoldAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -766,7 +899,7 @@ fun SqlAndCloudDatabaseInspectorCard(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Room SQLite (v3 • 5 Relational Tables) + Firebase Firestore & Auth",
+                            text = "Room SQLite (v5 • 5 Relational Tables) + Firebase Firestore & Auth",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -11,7 +11,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.AspectRatioOption
 import com.example.data.ai.GeminiIntelligenceRepository
+import com.example.data.ai.GroundedSource
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.CountryCatalog
 import com.example.util.LocalizedStrings
 import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
@@ -30,7 +32,8 @@ private const val STUDIO_TAG = "AiStudioVM"
 
 enum class ChatEngineMode(val label: String) {
     FAST_LITE("Fast Lite"),
-    GROUNDED_CHAT("Analyst + Search"),
+    GROUNDED_CHAT("Google Search"),
+    MAPS_GROUNDED("Google Maps"),
     HIGH_THINKING("Deep Thinking")
 }
 
@@ -39,7 +42,8 @@ data class ChatMessageItem(
     val fromUser: Boolean,
     val text: String,
     val modeLabel: String = "",
-    val streaming: Boolean = false
+    val streaming: Boolean = false,
+    val sources: List<GroundedSource> = emptyList()
 )
 
 sealed interface ImageGenUiState {
@@ -150,12 +154,29 @@ class AiStudioViewModel(
                     }
 
                     ChatEngineMode.GROUNDED_CHAT -> {
-                        val session = chatSession ?: geminiRepo.startAnalystChat().also { chatSession = it }
-                        val contextualMessage = "[Respond in $langName; Active Region: $countryCode] $trimmed"
-                        geminiRepo.streamChatMessage(session, contextualMessage).collect { partial ->
-                            updateAssistantMessage(assistantId, partial, streaming = true)
+                        val prompt = "Using live Google Search grounding, respond accurately in $langName (context country: $countryCode): $trimmed"
+                        val groundedResult = geminiRepo.generateSearchGroundedResponse(prompt)
+                        groundedResult.onSuccess { res ->
+                            updateAssistantMessage(assistantId, res.text, streaming = false, sources = res.sources)
+                        }.onFailure { err ->
+                            throw err
                         }
-                        finalizeAssistantMessage(assistantId)
+                    }
+
+                    ChatEngineMode.MAPS_GROUNDED -> {
+                        val region = CountryCatalog.byCode(countryCode)
+                        val prompt = "Using live Google Maps grounding near ${region.capitalCity}, ${region.name}, respond in $langName: $trimmed"
+                        val mapsResult = geminiRepo.generateMapsGroundedResponse(
+                            prompt = prompt,
+                            latitude = region.latitude,
+                            longitude = region.longitude,
+                            languageCode = languageCode
+                        )
+                        mapsResult.onSuccess { res ->
+                            updateAssistantMessage(assistantId, res.text, streaming = false, sources = res.sources)
+                        }.onFailure { err ->
+                            throw err
+                        }
                     }
                 }
                 if (Firebase.auth.currentUser != null) {
@@ -182,9 +203,16 @@ class AiStudioViewModel(
         }
     }
 
-    private fun updateAssistantMessage(id: String, text: String, streaming: Boolean) {
+    private fun updateAssistantMessage(
+        id: String,
+        text: String,
+        streaming: Boolean,
+        sources: List<GroundedSource> = emptyList()
+    ) {
         _chatMessages.update { list ->
-            list.map { msg -> if (msg.id == id) msg.copy(text = text, streaming = streaming) else msg }
+            list.map { msg ->
+                if (msg.id == id) msg.copy(text = text, streaming = streaming, sources = sources) else msg
+            }
         }
     }
 

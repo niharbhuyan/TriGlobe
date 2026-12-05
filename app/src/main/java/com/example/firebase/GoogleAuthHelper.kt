@@ -53,7 +53,12 @@ fun attemptAutoSignIn(
         onAuthSuccess()
         return
     }
-    val clientId = "78753363230-o0c6o9kh8727sh49qrs3jkli5ut3q1ii.apps.googleusercontent.com"
+    val clientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrDefault("")
+    if (clientId.isBlank()) {
+        Log.w(AUTH_TAG, "default_web_client_id is unavailable; skipping silent auto sign-in.")
+        onUnauthenticated()
+        return
+    }
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -95,7 +100,11 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val clientId = "78753363230-o0c6o9kh8727sh49qrs3jkli5ut3q1ii.apps.googleusercontent.com"
+    val clientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrDefault("")
+    if (clientId.isBlank()) {
+        onAuthError("Google Sign-In OAuth client ID is not configured yet.")
+        return
+    }
     val activity = context as? Activity
     if (activity == null) {
         onAuthError("Unable to start sign-in outside an Activity context.")
