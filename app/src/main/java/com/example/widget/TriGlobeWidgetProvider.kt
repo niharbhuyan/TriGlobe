@@ -22,6 +22,14 @@ import kotlinx.coroutines.launch
 
 class TriGlobeWidgetProvider : AppWidgetProvider() {
 
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_WIDGET_REFRESH) {
+            com.example.sync.AutoSyncWorker.enqueueImmediateSync(context.applicationContext)
+            refreshAllWidgets(context.applicationContext)
+        }
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -38,6 +46,8 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        const val ACTION_WIDGET_REFRESH = "com.example.widget.ACTION_WIDGET_REFRESH"
+
         fun refreshAllWidgets(context: Context) {
             runCatching {
                 val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
@@ -69,6 +79,12 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
                 countryCode = settings?.preferredCountry ?: "US",
                 stateName = settings?.preferredState.orEmpty()
             )
+            val topHeadline = runCatching {
+                dao.getArticlesByCountrySync(primaryCountry.code)
+                    .sortedByDescending { it.publishedAtMillis }
+                    .firstOrNull()?.title
+            }.getOrNull()
+
             val now = System.currentTimeMillis()
             val primaryWeather = weatherByCode[primaryCountry.code]
             val (primaryTime, _, primaryOffset) = WorldClockFormatter.formatClock(primaryCountry.zoneId, now)
@@ -99,6 +115,11 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
             } else {
                 "Offline Ready"
             }
+            val headlineLabel = if (!topHeadline.isNullOrBlank()) {
+                "News: $topHeadline"
+            } else {
+                appCtx.getString(R.string.widget_default_headline)
+            }
             val severeAlert = primaryWeather?.severeAlertTitle?.takeIf { it.isNotBlank() }
 
             val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -111,15 +132,27 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val refreshIntent = Intent(appCtx, TriGlobeWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_REFRESH
+            }
+            val refreshPendingIntent = PendingIntent.getBroadcast(
+                appCtx,
+                7702,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             appWidgetIds.forEach { widgetId ->
                 val views = RemoteViews(appCtx.packageName, R.layout.widget_triglobe_pulse).apply {
                     setOnClickPendingIntent(R.id.widget_root_container, pendingIntent)
+                    setOnClickPendingIntent(R.id.widget_refresh_button, refreshPendingIntent)
                     setTextViewText(R.id.widget_sync_stamp, syncLabel)
                     setTextViewText(R.id.widget_primary_city, primaryCityLabel)
                     setTextViewText(R.id.widget_primary_weather, primaryWeatherLabel)
                     setTextViewText(R.id.widget_primary_time, primaryTime.take(5))
                     setTextViewText(R.id.widget_secondary_city, secondaryCityLabel)
                     setTextViewText(R.id.widget_secondary_time, secondaryTime.take(5))
+                    setTextViewText(R.id.widget_top_headline, headlineLabel)
                     if (severeAlert != null) {
                         setViewVisibility(R.id.widget_alert_banner, View.VISIBLE)
                         setTextViewText(R.id.widget_alert_banner, "Alert: $severeAlert")

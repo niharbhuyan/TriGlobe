@@ -19,6 +19,7 @@ import javax.crypto.spec.GCMParameterSpec
 private const val SEC_TAG = "BiometricSecurity"
 private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
 private const val KEY_ALIAS = "meridian_pulse_vault_aes_key"
+private const val BIOMETRIC_CRYPTO_KEY_ALIAS = "triglobe_biometric_bound_aes_key"
 
 enum class BiometricCapability {
     AVAILABLE_STRONG_OR_CREDENTIAL,
@@ -26,7 +27,41 @@ enum class BiometricCapability {
     UNAVAILABLE
 }
 
+data class EncryptionProtocolSpec(
+    val layer: String,
+    val cipherSuite: String,
+    val keyManagement: String,
+    val protectionGuarantee: String
+)
+
 object BiometricSecurityManager {
+
+    val encryptionProtocols: List<EncryptionProtocolSpec> = listOf(
+        EncryptionProtocolSpec(
+            layer = "Data in Transit (Multi-API & Cloud)",
+            cipherSuite = "TLS 1.3 (ECDHE + AES-256-GCM / ChaCha20-Poly1305)",
+            keyManagement = "Android NetworkSecurityConfig (cleartextTrafficPermitted=false) + System CA Root + Firebase App Check",
+            protectionGuarantee = "Blocks cleartext downgrade, MITM tampering, and unauthorized API quota replay"
+        ),
+        EncryptionProtocolSpec(
+            layer = "Data at Rest (On-Device Sensitive Vault)",
+            cipherSuite = "AES-256-GCM (NoPadding • 96-bit unique IV • 128-bit auth tag)",
+            keyManagement = "Hardware-backed AndroidKeyStore (StrongBox preferred with TEE fallback; non-exportable key material)",
+            protectionGuarantee = "Authenticated encryption for Travel Journal notes & sensitive session tokens; tamper detection via GCM tag"
+        ),
+        EncryptionProtocolSpec(
+            layer = "Biometric Hardware Binding (Class 3 Strong)",
+            cipherSuite = "BiometricPrompt + CryptoObject (AES-256-GCM Cipher) + Device Credential fallback",
+            keyManagement = "KeyGenParameterSpec with setUserAuthenticationRequired & setInvalidatedByBiometricEnrollment(true)",
+            protectionGuarantee = "Cryptographic operations unlock only after hardware-verified biometric assertion (AAL2/AAL3)"
+        ),
+        EncryptionProtocolSpec(
+            layer = "Cloud Persistence & Identity (Firestore + OIDC)",
+            cipherSuite = "Google Cloud AES-256 Server-Side Encryption + OAuth 2.0 / OIDC JWT",
+            keyManagement = "Jetpack CredentialManager Google Sign-In + Firestore Zero-Trust RBAC Rules (per-UID isolation)",
+            protectionGuarantee = "Strict owner-scoped reads/writes, immutable audit timestamps, and server-verified Admin RBAC grants"
+        )
+    )
 
     fun checkCapability(context: Context): BiometricCapability {
         val manager = BiometricManager.from(context)
@@ -48,6 +83,9 @@ object BiometricSecurityManager {
         }
     }
 
+    /**
+     * Standard Class 3 Biometric / Device Credential step-up authentication.
+     */
     fun authenticate(
         activity: FragmentActivity,
         title: String,
@@ -98,7 +136,71 @@ object BiometricSecurityManager {
     }
 
     /**
+     * Hardware-bound CryptoObject authentication for Class 3 Strong Biometrics.
+     * Falls back cleanly to standard Biometric + Device Credential prompt when Strong Biometrics
+     * or CryptoObject hardware backing is unavailable on the device.
+     */
+    fun authenticateWithCryptoObject(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        onSuccess: (Cipher?) -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        val manager = BiometricManager.from(activity)
+        val strongAvailable = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+        val cryptoObject = if (strongAvailable) {
+            runCatching {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
+                BiometricPrompt.CryptoObject(cipher)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (cryptoObject == null) {
+            authenticate(
+                activity = activity,
+                title = title,
+                subtitle = subtitle,
+                onSuccess = { onSuccess(null) },
+                onFailure = onFailure
+            )
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    onSuccess(result.cryptoObject?.cipher)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    onFailure(errString.toString())
+                }
+            }
+        )
+
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setNegativeButtonText("Cancel")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+
+        prompt.authenticate(promptInfo, cryptoObject)
+    }
+
+    /**
      * Encrypts sensitive strings at rest using an Android Keystore AES-256-GCM key.
+     * Each encryption generates a fresh 96-bit IV prepended to the ciphertext + 128-bit auth tag.
      */
     fun encryptPayload(plainText: String): String {
         return try {
@@ -140,15 +242,56 @@ object BiometricSecurityManager {
             KeyProperties.KEY_ALGORITHM_AES,
             KEYSTORE_PROVIDER
         )
-        val spec = KeyGenParameterSpec.Builder(
+        val builder = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
+            .setRandomizedEncryptionRequired(true)
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                builder.setIsStrongBoxBacked(true)
+            }
+            keyGenerator.init(builder.build())
+            keyGenerator.generateKey()
+        } catch (_: Exception) {
+            // Graceful fallback to hardware TEE when dedicated StrongBox HSM is not present
+            val teeSpec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+            keyGenerator.init(teeSpec)
+            keyGenerator.generateKey()
+        }
+    }
+
+    private fun getOrCreateBiometricBoundKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        (keyStore.getKey(BIOMETRIC_CRYPTO_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            KEYSTORE_PROVIDER
+        )
+        val builder = KeyGenParameterSpec.Builder(
+            BIOMETRIC_CRYPTO_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+
+        keyGenerator.init(builder.build())
         return keyGenerator.generateKey()
     }
 }

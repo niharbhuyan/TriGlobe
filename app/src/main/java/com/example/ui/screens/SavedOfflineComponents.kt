@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.CachedArticleEntity
 import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.util.LocalUhdDisplayProfile
 import com.example.util.WorldClockFormatter
 import java.util.Locale
 
@@ -346,6 +347,7 @@ internal fun SavedArticleVaultCard(
                         model = article.imageUrl,
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
+                        filterQuality = LocalUhdDisplayProfile.current.imageFilterQuality,
                         modifier = Modifier
                             .size(86.dp)
                             .clip(RoundedCornerShape(14.dp))

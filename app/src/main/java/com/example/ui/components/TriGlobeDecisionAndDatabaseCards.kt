@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.core.net.toUri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -843,11 +844,11 @@ private fun launchGoogleMapsIntent(
     fallbackWebUrl: String
 ) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
+        val intent = Intent(Intent.ACTION_VIEW, uriString.toUri())
         context.startActivity(intent)
     } catch (_: Exception) {
         try {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackWebUrl))
+            val webIntent = Intent(Intent.ACTION_VIEW, fallbackWebUrl.toUri())
             context.startActivity(webIntent)
         } catch (_: Exception) {
             // Ignore if no browser available

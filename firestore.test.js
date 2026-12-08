@@ -23,6 +23,7 @@ function validProfilePayload(uid, now) {
     displayName: "Alice Meridian",
     email: "alice@example.com",
     preferredCountry: "US",
+    preferredState: "California",
     languageCode: "en",
     themeMode: "DARK",
     biometricLockEnabled: true,
@@ -32,6 +33,7 @@ function validProfilePayload(uid, now) {
     temperatureUnit: "C",
     quietHoursStart: 22,
     quietHoursEnd: 7,
+    watchlistKeywordsCsv: "AI,Climate,Markets",
     createdAt: now,
     updatedAt: now,
   };
@@ -49,6 +51,9 @@ function validBookmarkPayload(uid, now) {
     sourceName: "Meridian Wire",
     imageUrl: "https://example.com/hero.jpg",
     tags: ["climate", "policy"],
+    personalNote: "Follow up on grid storage specs.",
+    aiConciseSummary: "Nations signed 2030 grid resilience targets.",
+    readOffline: true,
     createdAt: now,
     updatedAt: now,
   };
@@ -233,6 +238,9 @@ test("Owner can CRUD bookmarks, saved_locations, and append analytics_events; @D
       .doc("bm_1")
       .update({
         summary: "Updated offline summary",
+        personalNote: "Reviewed on tablet",
+        aiConciseSummary: "Updated Gemini summary",
+        readOffline: true,
         updatedAt: new Date(Date.now() - 1000),
       })
   );

@@ -52,10 +52,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.fragment.app.FragmentActivity
+import com.example.data.local.ApiIngestionLogEntity
+import com.example.data.local.MultiApiIngestionArchitectureCatalog
 import com.example.data.local.UserSettingsState
 import com.example.security.BiometricSecurityManager
 import com.example.security.EnterpriseSecurityAndArchitectureEngine
+import com.example.security.RbacRole
 import com.example.sync.RealtimeSyncSnapshot
 import com.example.sync.SyncConsistencyStatus
 import com.example.ui.theme.MeridianEmeraldAccent
@@ -83,6 +87,7 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
     sqlStats: SqlDatabaseStats,
     backgroundSyncState: String,
     syncSnapshot: RealtimeSyncSnapshot = RealtimeSyncSnapshot(),
+    recentIngestionLogs: List<ApiIngestionLogEntity> = emptyList(),
     onBiometricStepUpSuccess: () -> Unit,
     onTotpStepUpSuccess: () -> Unit = {},
     onTriggerImmediateSync: () -> Unit,
@@ -92,7 +97,7 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
     val context = LocalContext.current
     val activity = context as? FragmentActivity
 
-    var selectedTab by remember { mutableStateOf("SYNC_ROOM_PUSH") } // "SYNC_ROOM_PUSH" or "AUTH_MFA_RBAC"
+    var selectedTab by remember { mutableStateOf("SYNC_ROOM_PUSH") } // "SYNC_ROOM_PUSH", "INGESTION_CRYPTO", or "AUTH_MFA_RBAC"
     var showTotpChallenge by remember { mutableStateOf(false) }
     var totpInput by remember { mutableStateOf("") }
     var mfaFeedbackMessage by remember { mutableStateOf<String?>(null) }
@@ -181,22 +186,35 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                 }
             }
 
-            // Tab Switcher: Secure Auth (OAuth 2.0 + MFA + RBAC + Biometrics) vs. Sync & Offline Architecture
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedTab == "AUTH_MFA_RBAC",
-                    onClick = { selectedTab = "AUTH_MFA_RBAC" },
-                    leadingIcon = { Icon(Icons.Filled.Security, null, Modifier.size(16.dp)) },
-                    label = { Text("Auth, MFA & RBAC") },
-                    modifier = Modifier.testTag("tab_auth_mfa_rbac")
-                )
-                FilterChip(
-                    selected = selectedTab == "SYNC_ROOM_PUSH",
-                    onClick = { selectedTab = "SYNC_ROOM_PUSH" },
-                    leadingIcon = { Icon(Icons.Filled.CloudSync, null, Modifier.size(16.dp)) },
-                    label = { Text("Sync, Room & Push") },
-                    modifier = Modifier.testTag("tab_sync_room_push")
-                )
+            // Tab Switcher: Sync & Offline vs. Multi-API & Encryption vs. Auth, MFA & RBAC
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = selectedTab == "SYNC_ROOM_PUSH",
+                        onClick = { selectedTab = "SYNC_ROOM_PUSH" },
+                        leadingIcon = { Icon(Icons.Filled.CloudSync, null, Modifier.size(16.dp)) },
+                        label = { Text("Auto-Sync & Cache") },
+                        modifier = Modifier.testTag("tab_sync_room_push")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedTab == "INGESTION_CRYPTO",
+                        onClick = { selectedTab = "INGESTION_CRYPTO" },
+                        leadingIcon = { Icon(Icons.Filled.Lock, null, Modifier.size(16.dp)) },
+                        label = { Text("Multi-API & Crypto") },
+                        modifier = Modifier.testTag("tab_ingestion_encryption")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedTab == "AUTH_MFA_RBAC",
+                        onClick = { selectedTab = "AUTH_MFA_RBAC" },
+                        leadingIcon = { Icon(Icons.Filled.Security, null, Modifier.size(16.dp)) },
+                        label = { Text("Auth, MFA & RBAC") },
+                        modifier = Modifier.testTag("tab_auth_mfa_rbac")
+                    )
+                }
             }
 
             if (selectedTab == "AUTH_MFA_RBAC") {
@@ -287,13 +305,17 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                     OutlinedButton(
                         onClick = {
                             if (activity != null) {
-                                BiometricSecurityManager.authenticate(
+                                BiometricSecurityManager.authenticateWithCryptoObject(
                                     activity = activity,
                                     title = "MFA Factor 2: Hardware Biometric",
-                                    subtitle = "Verify identity to elevate session to AAL2/AAL3",
-                                    onSuccess = {
+                                    subtitle = "Verify identity via Class 3 CryptoObject to elevate session to AAL2/AAL3",
+                                    onSuccess = { cipher ->
                                         onBiometricStepUpSuccess()
-                                        mfaFeedbackMessage = "Factor 2 Hardware Biometric verified. Session elevated."
+                                        mfaFeedbackMessage = if (cipher != null) {
+                                            "Factor 2 Hardware Biometric CryptoObject verified. Session elevated."
+                                        } else {
+                                            "Factor 2 Hardware Biometric / Device Credential verified. Session elevated."
+                                        }
                                     },
                                     onFailure = { err ->
                                         mfaFeedbackMessage = "Biometric notice: $err"
@@ -444,6 +466,145 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                                 )
                             }
                         }
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "4-Tier RBAC Governance & Firestore Zero-Trust Enforcement",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RbacRole.entries.forEach { tier ->
+                        val isCurrent = tier == rbacRole
+                        Surface(
+                            color = if (isCurrent) {
+                                MeridianGoldAccent.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rbac_tier_${tier.name.lowercase()}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${tier.badgeLabel} — ${tier.title}${if (isCurrent) " (Active)" else ""}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isCurrent) MeridianGoldAccent else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = tier.firestoreRulesEnforcement,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (selectedTab == "INGESTION_CRYPTO") {
+                // Tab 2: Multi-API Ingestion Schemas, Live Room Ingestion Telemetry, 3-Tier Cache & Encryption Protocols
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.testTag("ingestion_crypto_panel")
+                ) {
+                    Text(
+                        text = "Automated Multi-API Ingestion Schemas (${MultiApiIngestionArchitectureCatalog.connectorSpecs.size} Pipelines)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    MultiApiIngestionArchitectureCatalog.connectorSpecs.forEach { spec ->
+                        ArchitectureLayerTile(
+                            icon = Icons.Filled.CloudSync,
+                            layerTitle = "[${spec.domainCategory}] ${spec.providerName}",
+                            layerSubtitle = "${spec.protocolAndFormat} → ${spec.normalizedRoomTable} • TTL: ${if (spec.cacheTtlMinutes > 0) "${spec.cacheTtlMinutes}m" else "Permanent Offline"} • ${spec.autoSyncCadence} • Dedup: ${spec.deduplicationKey}"
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                    Text(
+                        text = "3-Tier Offline Caching Strategy (Zero-Intervention SWR)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    MultiApiIngestionArchitectureCatalog.offlineCacheTiers.forEach { tier ->
+                        ArchitectureLayerTile(
+                            icon = Icons.Filled.Storage,
+                            layerTitle = "${tier.tierLabel} • ${tier.engine}",
+                            layerSubtitle = "${tier.strategy}. Retention: ${tier.evictionAndRetentionPolicy}"
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                    Text(
+                        text = "Live Automated Ingestion Receipts (Room api_ingestion_logs)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    if (recentIngestionLogs.isEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Automated sync receipts will populate here automatically as WorkManager and NetworkCallback pull live News & Weather deltas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        recentIngestionLogs.take(5).forEach { log ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${log.apiCategory} • ${log.providerName}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${log.status} (${log.latencyMs}ms)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (log.status == "SUCCESS") MeridianEmeraldAccent else MeridianGoldAccent
+                                        )
+                                    }
+                                    Text(
+                                        text = "Region ${log.regionCode} • ${log.recordsIngested} rows • ${log.triggerSource} • TTL ${log.cacheTtlSeconds}s • SHA ${log.checksumSha256}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                    Text(
+                        text = "Encryption Protocols & Biometric Hardware Spec",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    BiometricSecurityManager.encryptionProtocols.forEach { proto ->
+                        ArchitectureLayerTile(
+                            icon = Icons.Filled.VerifiedUser,
+                            layerTitle = proto.layer,
+                            layerSubtitle = "${proto.cipherSuite} • Keys: ${proto.keyManagement} • ${proto.protectionGuarantee}"
+                        )
                     }
                 }
             } else {

@@ -31,34 +31,90 @@ class WorldNewsRemoteSource(
         stateName: String = "",
         languageCode: String = "en"
     ): Result<List<CachedArticleEntity>> = withContext(Dispatchers.IO) {
-        try {
-            val url = buildFeedUrl(country, category, stateName, languageCode)
+        val limit = if (dataSaverMode) 10 else 20
+        val primaryUrl = buildFeedUrl(country, category, stateName, languageCode)
+        val secondaryUrls = buildSecondaryFeedUrls(category)
+
+        val collected = mutableListOf<CachedArticleEntity>()
+        var lastError: Throwable? = null
+
+        // 1. Primary API: Localized Google News RSS
+        fetchAndParseSingleFeed(primaryUrl, country.code, category, limit)
+            .onSuccess { collected.addAll(it) }
+            .onFailure { lastError = it }
+
+        // 2. Secondary Multi-API Enrichment / Failover (BBC World / NPR RSS)
+        val shouldPullSecondary = collected.isEmpty() || (!dataSaverMode && collected.size < limit)
+        if (shouldPullSecondary) {
+            for (fallbackUrl in secondaryUrls) {
+                if (collected.size >= limit) break
+                val remaining = (limit - collected.size).coerceAtLeast(4)
+                fetchAndParseSingleFeed(fallbackUrl, country.code, category, remaining)
+                    .onSuccess { secondaryItems ->
+                        collected.addAll(secondaryItems)
+                    }
+                    .onFailure { err ->
+                        if (lastError == null) lastError = err
+                    }
+            }
+        }
+
+        // 3. Deduplicate across multiple news APIs by normalized headline fingerprint
+        val deduplicated = collected
+            .distinctBy { it.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").take(48) }
+            .sortedByDescending { it.publishedAtMillis }
+            .take(limit)
+
+        if (deduplicated.isNotEmpty()) {
+            Result.success(deduplicated)
+        } else {
+            Log.w(NEWS_TAG, "All news API providers failed for ${country.code}: ${lastError?.message}")
+            Result.failure(lastError ?: IllegalStateException("No news entries parsed across providers"))
+        }
+    }
+
+    private fun fetchAndParseSingleFeed(
+        url: String,
+        countryCode: String,
+        category: String,
+        maxItems: Int
+    ): Result<List<CachedArticleEntity>> {
+        return try {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "MeridianPulseAndroid/1.0")
+                .header("User-Agent", "TriGlobeAndroid/1.0")
                 .build()
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("News feed HTTP ${response.code}")
-                    )
+                    return Result.failure(IllegalStateException("News feed HTTP ${response.code}"))
                 }
                 val xml = response.body?.string().orEmpty()
                 if (xml.isBlank()) {
-                    return@withContext Result.failure(IllegalStateException("Empty news RSS feed"))
+                    return Result.failure(IllegalStateException("Empty news RSS feed"))
                 }
-                val limit = if (dataSaverMode) 10 else 20
-                val parsed = parseRssXml(xml, country.code, category, limit)
+                val parsed = parseRssXml(xml, countryCode, category, maxItems)
                 if (parsed.isEmpty()) {
-                    return@withContext Result.failure(IllegalStateException("No news entries parsed"))
+                    Result.failure(IllegalStateException("No news entries parsed"))
+                } else {
+                    Result.success(parsed)
                 }
-                Result.success(parsed)
             }
         } catch (e: Exception) {
-            Log.w(NEWS_TAG, "Live news fetch failed for ${country.code}: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    private fun buildSecondaryFeedUrls(category: String): List<String> {
+        val bbc = when (category) {
+            "Tech", "Technology" -> "https://feeds.bbci.co.uk/news/technology/rss.xml"
+            "Business" -> "https://feeds.bbci.co.uk/news/business/rss.xml"
+            "Science", "Environment" -> "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"
+            "Health" -> "https://feeds.bbci.co.uk/news/health/rss.xml"
+            else -> "https://feeds.bbci.co.uk/news/world/rss.xml"
+        }
+        val npr = "https://feeds.npr.org/1004/rss.xml"
+        return listOf(bbc, npr)
     }
 
     private fun buildFeedUrl(country: CountryInfo, category: String, stateName: String, languageCode: String): String {

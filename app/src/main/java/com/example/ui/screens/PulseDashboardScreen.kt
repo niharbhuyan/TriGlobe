@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -126,6 +127,7 @@ import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.ui.viewmodel.DashboardFilterState
+import com.example.util.LocalUhdDisplayProfile
 import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
 import com.example.util.rememberAudioBriefingRadio
@@ -175,7 +177,9 @@ fun PulseDashboardScreen(
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
     onDismissConciseSummary: (String) -> Unit = {},
     onUpdateWatchlistKeywords: (List<String>) -> Unit = {},
-    onBuildMorningAnchorScript: (suspend () -> String)? = null
+    onBuildMorningAnchorScript: (suspend () -> String)? = null,
+    weatherInsightState: AiTextUiState = AiTextUiState.Idle,
+    onGenerateWeatherInsight: (Boolean) -> Unit = {}
 ) {
     var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val activeArticle = selectedArticle?.let { sel ->
@@ -227,7 +231,9 @@ fun PulseDashboardScreen(
                     onGenerateConciseSummary = onGenerateConciseSummary,
                     onDismissConciseSummary = onDismissConciseSummary,
                     onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
-                    onBuildMorningAnchorScript = onBuildMorningAnchorScript
+                    onBuildMorningAnchorScript = onBuildMorningAnchorScript,
+                    weatherInsightState = weatherInsightState,
+                    onGenerateWeatherInsight = onGenerateWeatherInsight
                 )
             }
             Surface(
@@ -299,7 +305,9 @@ fun PulseDashboardScreen(
             onGenerateConciseSummary = onGenerateConciseSummary,
             onDismissConciseSummary = onDismissConciseSummary,
             onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
-            onBuildMorningAnchorScript = onBuildMorningAnchorScript
+            onBuildMorningAnchorScript = onBuildMorningAnchorScript,
+            weatherInsightState = weatherInsightState,
+            onGenerateWeatherInsight = onGenerateWeatherInsight
         )
 
         if (activeArticle != null) {
@@ -358,7 +366,9 @@ private fun DashboardFeedColumn(
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit,
     onDismissConciseSummary: (String) -> Unit,
     onUpdateWatchlistKeywords: (List<String>) -> Unit,
-    onBuildMorningAnchorScript: (suspend () -> String)?
+    onBuildMorningAnchorScript: (suspend () -> String)?,
+    weatherInsightState: AiTextUiState = AiTextUiState.Idle,
+    onGenerateWeatherInsight: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -409,11 +419,13 @@ private fun DashboardFeedColumn(
     val showScrollToTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
+    val uhdProfile = LocalUhdDisplayProfile.current
 
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = filterState.isRefreshing,
             onRefresh = onRefresh,
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("pulse_pull_to_refresh")
@@ -421,7 +433,8 @@ private fun DashboardFeedColumn(
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .widthIn(max = uhdProfile.maxContentWidthDp)
                     .testTag("pulse_dashboard_list"),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -684,7 +697,9 @@ private fun DashboardFeedColumn(
                 weather = weather,
                 tempUnit = settings.temperatureUnit,
                 pinnedClocks = pinnedClocks,
-                isOnline = isOnline
+                isOnline = isOnline,
+                weatherInsightState = weatherInsightState,
+                onGenerateWeatherInsight = onGenerateWeatherInsight
             )
         }
 
@@ -711,6 +726,16 @@ private fun DashboardFeedColumn(
                 tempUnit = settings.temperatureUnit,
                 nowMillis = nowMillis,
                 onRequestAiPackingAdvisory = onGenerateTravelAdvisory
+            )
+        }
+
+        // 4d. 4K Severe Weather Radar Timeline & Barometric Migraine/Comfort Index (Sky Pillar)
+        item {
+            com.example.ui.components.SevereWeatherRadarAndBioComfortCard(
+                country = activeCountry,
+                weather = weather,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = nowMillis
             )
         }
 
@@ -771,6 +796,17 @@ private fun DashboardFeedColumn(
                     if (filterState.searchQuery.equals(removeKw, ignoreCase = true)) {
                         onSearchQueryChange("")
                     }
+                }
+            )
+        }
+
+        // 5c. Multi-Country Story Comparison & Historical Timeline Threader (Story Pillar)
+        item {
+            com.example.ui.components.MultiCountryStoryComparisonAndTimelineCard(
+                activeCountry = activeCountry,
+                articles = articles,
+                onOpenArticleById = { targetId ->
+                    articles.firstOrNull { it.id == targetId }?.let(onOpenArticle)
                 }
             )
         }
@@ -952,19 +988,68 @@ private fun DashboardFeedColumn(
                 }
             }
         } else {
-            itemsIndexed(articles, key = { _, it -> it.id }) { index, article ->
+            val leadArticle = articles.first()
+            item(key = leadArticle.id) {
                 EditorialArticleCard(
-                    article = article,
-                    isLeadStory = index == 0,
+                    article = leadArticle,
+                    isLeadStory = true,
                     dataSaverMode = settings.dataSaverMode,
-                    inlineSummaryState = inlineArticleSummaries[article.id],
-                    onOpen = { onOpenArticle(article) },
-                    onToggleBookmark = { onToggleBookmark(article) },
-                    onShare = { sharingArticle = article },
-                    onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
-                    onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                    inlineSummaryState = inlineArticleSummaries[leadArticle.id],
+                    onOpen = { onOpenArticle(leadArticle) },
+                    onToggleBookmark = { onToggleBookmark(leadArticle) },
+                    onShare = { sharingArticle = leadArticle },
+                    onRequestConciseSummary = { force -> onGenerateConciseSummary(leadArticle, force) },
+                    onDismissConciseSummary = { onDismissConciseSummary(leadArticle.id) },
                     onTagClick = onToggleTag
                 )
+            }
+
+            val remainingArticles = articles.drop(1)
+            val feedColumns = if (uhdProfile.adaptive4kGridEnabled && uhdProfile.isUltraWideViewport) 2 else 1
+            if (feedColumns == 1) {
+                itemsIndexed(remainingArticles, key = { _, it -> it.id }) { _, article ->
+                    EditorialArticleCard(
+                        article = article,
+                        isLeadStory = false,
+                        dataSaverMode = settings.dataSaverMode,
+                        inlineSummaryState = inlineArticleSummaries[article.id],
+                        onOpen = { onOpenArticle(article) },
+                        onToggleBookmark = { onToggleBookmark(article) },
+                        onShare = { sharingArticle = article },
+                        onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                        onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                        onTagClick = onToggleTag
+                    )
+                }
+            } else {
+                items(
+                    items = remainingArticles.chunked(2),
+                    key = { row -> row.joinToString("_") { it.id } }
+                ) { rowArticles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        rowArticles.forEach { article ->
+                            EditorialArticleCard(
+                                article = article,
+                                isLeadStory = false,
+                                dataSaverMode = settings.dataSaverMode,
+                                inlineSummaryState = inlineArticleSummaries[article.id],
+                                onOpen = { onOpenArticle(article) },
+                                onToggleBookmark = { onToggleBookmark(article) },
+                                onShare = { sharingArticle = article },
+                                onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                                onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                                onTagClick = onToggleTag,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowArticles.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
     }
@@ -1017,7 +1102,9 @@ private fun WeatherAndClockHeroCard(
     weather: WeatherCacheEntity?,
     tempUnit: String,
     pinnedClocks: List<WorldClockEntity>,
-    isOnline: Boolean
+    isOnline: Boolean,
+    weatherInsightState: AiTextUiState = AiTextUiState.Idle,
+    onGenerateWeatherInsight: (Boolean) -> Unit = {}
 ) {
     val (liveTime, liveDate, utcOffset) = WorldClockFormatter.formatClock(zoneId, nowMillis)
     val localHour = liveTime.substringBefore(":").toIntOrNull() ?: 12
@@ -1194,6 +1281,110 @@ private fun WeatherAndClockHeroCard(
                                 text = "24h: ${WorldClockFormatter.formatTemperature(minT, tempUnit)} – ${WorldClockFormatter.formatTemperature(maxT, tempUnit)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF93C5FD)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Natural-Language Gemini Weather Insight (offline-cached in Room WeatherCacheDao)
+            Surface(
+                color = Color.White.copy(alpha = 0.09f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("weather_insight_panel")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Natural language weather insight",
+                                tint = MeridianGoldAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "AI Weather Insight",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                        }
+                        TextButton(
+                            onClick = { onGenerateWeatherInsight(weather?.aiWeatherInsight?.isNotBlank() == true) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = TriGlobeSkyCyan),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("weather_insight_trigger_button")
+                        ) {
+                            Text(
+                                text = if (weather?.aiWeatherInsight?.isNotBlank() == true || weatherInsightState is AiTextUiState.Success) {
+                                    "Refresh"
+                                } else {
+                                    "Explain Weather"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    when (weatherInsightState) {
+                        AiTextUiState.Loading -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = TriGlobeSkyCyan
+                                )
+                                Text(
+                                    text = "Synthesizing natural-language weather insight…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+                        is AiTextUiState.Streaming -> {
+                            Text(
+                                text = weatherInsightState.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFE2E8F0)
+                            )
+                        }
+                        is AiTextUiState.Success -> {
+                            Text(
+                                text = weatherInsightState.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFE2E8F0)
+                            )
+                        }
+                        is AiTextUiState.Error -> {
+                            Text(
+                                text = weatherInsightState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFCA5A5)
+                            )
+                        }
+                        AiTextUiState.Idle -> {
+                            val cachedInsight = weather?.aiWeatherInsight.orEmpty()
+                            Text(
+                                text = if (cachedInsight.isNotBlank()) {
+                                    cachedInsight
+                                } else {
+                                    "Tap Explain Weather for a plain-language Gemini briefing on outdoor comfort, clothing, and safety."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFCBD5E1)
                             )
                         }
                     }
@@ -1532,8 +1723,10 @@ private fun EditorialArticleCard(
     onShare: () -> Unit,
     onRequestConciseSummary: (Boolean) -> Unit,
     onDismissConciseSummary: () -> Unit,
-    onTagClick: (String) -> Unit
+    onTagClick: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val uhdProfile = LocalUhdDisplayProfile.current
     val wordCount = remember(article.offlineBody) {
         article.offlineBody.split("\\s+".toRegex()).size
     }
@@ -1543,7 +1736,7 @@ private fun EditorialArticleCard(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isLeadStory) 3.dp else 1.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(
                 if (isLeadStory) {
@@ -1578,6 +1771,7 @@ private fun EditorialArticleCard(
                         model = article.imageUrl,
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
+                        filterQuality = uhdProfile.imageFilterQuality,
                         modifier = Modifier.fillMaxSize()
                     )
                     // Subtle TriGlobe corner watermark on article photo
@@ -1602,7 +1796,7 @@ private fun EditorialArticleCard(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "TriGlobe • ${article.countryCode}",
+                                text = if (uhdProfile.uhd4kEnabled) "TriGlobe 4K • ${article.countryCode}" else "TriGlobe • ${article.countryCode}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )

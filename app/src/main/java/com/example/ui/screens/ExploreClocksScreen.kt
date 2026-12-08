@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -80,15 +81,19 @@ import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.ui.components.AirportRadarAndHolidaysCard
 import com.example.ui.components.EmergencyAndPhrasesCard
 import com.example.ui.components.GoldenHourUvStargazingCard
 import com.example.ui.components.JetLagCoachCard
 import com.example.ui.components.LocalPlacesDirectoryCard
 import com.example.ui.components.SolarPhaseBadge
 import com.example.ui.components.TriGlobeInlineWatermark
+import com.example.util.LocalUhdDisplayProfile
 import com.example.ui.components.TriGlobeLogoBadge
 import com.example.ui.components.TriGlobeSkyCyan
+import com.example.ui.components.VisaCustomsAndCostGuideCard
 import com.example.ui.components.WorldAZEncyclopediaCard
+import com.example.ui.components.WorldQuizChallengeCard
 import com.example.ui.components.isDaylightHour
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
@@ -109,10 +114,19 @@ fun ExploreClocksScreen(
     mapsInsightState: AiTextUiState,
     languageCode: String = "en",
     isOnline: Boolean = true,
+    currentUser: com.google.firebase.auth.FirebaseUser? = null,
+    cloudSync: com.example.data.cloud.CloudSyncRepository? = null,
     onSelectCountry: (String) -> Unit,
     onSelectState: (String) -> Unit,
     onAutoDetectLocation: () -> Unit,
     onTogglePin: (CountryInfo, Boolean) -> Unit,
+    onAddClockFromMap: (CountryInfo, String) -> Unit = { info, _ -> onTogglePin(info, false) },
+    onRemoveClockFromMap: (String, String) -> Unit = { zoneId, code ->
+        val c = CountryCatalog.byCode(code).copy(zoneId = zoneId)
+        onTogglePin(c, true)
+    },
+    onReorderClock: (String, Boolean) -> Unit = { _, _ -> },
+    onUpdateClockLabel: (String, String) -> Unit = { _, _ -> },
     onRefreshAllWeather: () -> Unit,
     onFetchMapsInsight: (CountryInfo) -> Unit
 ) {
@@ -153,6 +167,8 @@ fun ExploreClocksScreen(
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
 
+    val uhdProfile = LocalUhdDisplayProfile.current
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -161,7 +177,7 @@ fun ExploreClocksScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 840.dp)
+                .widthIn(max = uhdProfile.maxContentWidthDp)
                 .testTag("explore_clocks_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -209,11 +225,17 @@ fun ExploreClocksScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val sections = listOf(
-                            "World A–Z" to 2,
-                            "Time & Converter" to 3,
-                            "Local Places" to 5,
-                            "Safety & Phrases" to 8,
-                            "All 195 Clocks" to 11
+                            "Clock Map" to 2,
+                            "World A–Z" to 3,
+                            "Time & Converter" to 4,
+                            "FX & Hazards" to 8,
+                            "Safety & Phrases" to 9,
+                            "Flights & Holidays" to 12,
+                            "Visa & Cost" to 13,
+                            "World Quiz" to 14,
+                            "Water & Transit" to 15,
+                            "Passport Map" to 16,
+                            "All 195 Clocks" to 17
                         )
                         items(sections, key = { it.first }) { (label, idx) ->
                             AssistChip(
@@ -344,9 +366,8 @@ fun ExploreClocksScreen(
 
                             OutlinedButton(
                                 onClick = {
-                                    val geoUri = Uri.parse(
-                                        "geo:${activeCountry.latitude},${activeCountry.longitude}?q=${Uri.encode("${activeCountry.capitalCity}, ${activeCountry.name}")}"
-                                    )
+                                    val geoUri =
+                                        "geo:${activeCountry.latitude},${activeCountry.longitude}?q=${Uri.encode("${activeCountry.capitalCity}, ${activeCountry.name}")}".toUri()
                                     val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
                                     try {
                                         context.startActivity(mapIntent)
@@ -354,7 +375,7 @@ fun ExploreClocksScreen(
                                         runCatching {
                                             val webIntent = Intent(
                                                 Intent.ACTION_VIEW,
-                                                Uri.parse("https://maps.google.com/?q=${activeCountry.latitude},${activeCountry.longitude}")
+                                                "https://maps.google.com/?q=${activeCountry.latitude},${activeCountry.longitude}".toUri()
                                             )
                                             context.startActivity(webIntent)
                                         }.onFailure {
@@ -417,7 +438,21 @@ fun ExploreClocksScreen(
             }
         }
 
-        // Complete World A-Z Encyclopedia & Nation Atlas
+        // Interactive World Clock Map & Offline Room Time-Zone Manager (Item 2)
+        item {
+            com.example.ui.components.InteractiveWorldClockMapCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis,
+                onAddClockFromMap = onAddClockFromMap,
+                onRemoveClockFromMap = onRemoveClockFromMap,
+                onReorderClock = onReorderClock,
+                onUpdateClockLabel = onUpdateClockLabel,
+                onSelectCountry = onSelectCountry
+            )
+        }
+
+        // Complete World A-Z Encyclopedia & Nation Atlas (Item 3)
         item {
             WorldAZEncyclopediaCard(
                 activeCountry = activeCountry,
@@ -509,6 +544,62 @@ fun ExploreClocksScreen(
                 activeCountry = activeCountry,
                 activeWeather = weatherByCode[activeCountry.code],
                 nowMillis = nowMillis
+            )
+        }
+
+        // Live Auto-Updating Flight & Airport Delay Radar + Global Public Holidays Calendar
+        item {
+            AirportRadarAndHolidaysCard(
+                activeCountry = activeCountry,
+                tempUnit = tempUnit,
+                nowMillis = nowMillis,
+                isOnline = isOnline
+            )
+        }
+
+        // Offline Visa, Entry & Customs Quick-Guide + Live FX Cost-of-Living & Tipping Etiquette
+        item {
+            VisaCustomsAndCostGuideCard(
+                activeCountry = activeCountry,
+                isOnline = isOnline
+            )
+        }
+
+        // Daily Auto-Updating Interactive World Quiz & Geography Challenge
+        item {
+            WorldQuizChallengeCard()
+        }
+
+        // City Safety, Tap-Water Drinkability, Ride-Hailing & Scam Watch Guide
+        item {
+            com.example.ui.components.CitySafetyAndTransitCard(
+                activeCountry = activeCountry
+            )
+        }
+
+        // Visited Countries Travel Passport & Interactive Scratch Map
+        item {
+            com.example.ui.components.TravelPassportScratchMapCard(
+                activeCountry = activeCountry,
+                currentUser = currentUser,
+                cloudSync = cloudSync
+            )
+        }
+
+        // Global Market Hours & Cross-Zone Meeting Overlap Finder (Time Pillar)
+        item {
+            com.example.ui.components.GlobalMarketAndOverlapFinderCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis
+            )
+        }
+
+        // Offline Neighborhood Audio Walking Tour & Landmark Cards (Explore + AI Lab)
+        item {
+            com.example.ui.components.OfflineAudioWalkingTourCard(
+                activeCountry = activeCountry,
+                languageCode = languageCode
             )
         }
 
@@ -612,98 +703,45 @@ fun ExploreClocksScreen(
             }
         }
 
-        items(filteredCountries, key = { it.code }) { country ->
-            val (liveTime, liveDate, offset) = WorldClockFormatter.formatClock(country.zoneId, nowMillis)
-            val isPinned = country.zoneId in pinnedZones
-            val cachedWeather = weatherByCode[country.code]
-            val isSelected = country.code == selectedCountryCode
-
-            Card(
-                onClick = { onSelectCountry(country.code) },
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.dp else 1.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (isSelected) {
-                            Modifier.border(
-                                width = 1.dp,
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(MeridianGoldAccent, TriGlobeSkyCyan, MeridianEmeraldAccent)
-                                ),
-                                shape = RoundedCornerShape(18.dp)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .testTag("world_clock_card_${country.code}")
-            ) {
+        val clockColumns = uhdProfile.gridColumns.coerceIn(1, 3)
+        val chunkedCountries = filteredCountries.chunked(clockColumns)
+        items(
+            items = chunkedCountries,
+            key = { row -> row.joinToString("_") { it.code } }
+        ) { rowCountries ->
+            if (clockColumns == 1) {
+                val country = rowCountries.first()
+                ExploreWorldClockCountryCard(
+                    country = country,
+                    nowMillis = nowMillis,
+                    tempUnit = tempUnit,
+                    isPinned = country.zoneId in pinnedZones,
+                    isSelected = country.code == selectedCountryCode,
+                    cachedWeather = weatherByCode[country.code],
+                    onSelectCountry = { onSelectCountry(country.code) },
+                    onTogglePin = { onTogglePin(country, country.zoneId in pinnedZones) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${country.flagEmoji} ${country.capitalCity}",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            SolarPhaseBadge(timeHhMmSs = liveTime)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${country.name} • $liveDate ($offset)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    rowCountries.forEach { country ->
+                        ExploreWorldClockCountryCard(
+                            country = country,
+                            nowMillis = nowMillis,
+                            tempUnit = tempUnit,
+                            isPinned = country.zoneId in pinnedZones,
+                            isSelected = country.code == selectedCountryCode,
+                            cachedWeather = weatherByCode[country.code],
+                            onSelectCountry = { onSelectCountry(country.code) },
+                            onTogglePin = { onTogglePin(country, country.zoneId in pinnedZones) },
+                            modifier = Modifier.weight(1f)
                         )
-                        cachedWeather?.let { w ->
-                            Spacer(Modifier.height(5.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "${WorldClockFormatter.formatTemperature(w.tempCelsius, tempUnit)} • ${w.conditionLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
                     }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = liveTime,
-                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        IconButton(
-                            onClick = { onTogglePin(country, isPinned) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("pin_clock_${country.code}")
-                        ) {
-                            Icon(
-                                imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                contentDescription = if (isPinned) "Unpin clock from dashboard" else "Pin clock to dashboard",
-                                tint = if (isPinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    repeat(clockColumns - rowCountries.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -744,5 +782,109 @@ fun ExploreClocksScreen(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun ExploreWorldClockCountryCard(
+    country: CountryInfo,
+    nowMillis: Long,
+    tempUnit: String,
+    isPinned: Boolean,
+    isSelected: Boolean,
+    cachedWeather: WeatherCacheEntity?,
+    onSelectCountry: () -> Unit,
+    onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (liveTime, liveDate, offset) = WorldClockFormatter.formatClock(country.zoneId, nowMillis)
+
+    Card(
+        onClick = onSelectCountry,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.dp else 1.dp),
+        modifier = modifier
+            .then(
+                if (isSelected) {
+                    Modifier.border(
+                        width = 1.dp,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(MeridianGoldAccent, TriGlobeSkyCyan, MeridianEmeraldAccent)
+                        ),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("world_clock_card_${country.code}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${country.flagEmoji} ${country.capitalCity}",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    SolarPhaseBadge(timeHhMmSs = liveTime)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${country.name} • $liveDate ($offset)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                cachedWeather?.let { w ->
+                    Spacer(Modifier.height(5.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "${WorldClockFormatter.formatTemperature(w.tempCelsius, tempUnit)} • ${w.conditionLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = liveTime,
+                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onTogglePin,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pin_clock_${country.code}")
+                ) {
+                    Icon(
+                        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = if (isPinned) "Unpin clock from dashboard" else "Pin clock to dashboard",
+                        tint = if (isPinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }

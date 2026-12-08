@@ -11,13 +11,18 @@ import androidx.room.RoomDatabase
         WeatherCacheEntity::class,
         WorldClockEntity::class,
         DecisionEvaluationEntity::class,
-        DailyNewsDigestEntity::class
+        DailyNewsDigestEntity::class,
+        ApiIngestionLogEntity::class
     ],
-    version = 5,
+    version = 7,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {
     abstract fun meridianDao(): MeridianDao
+    abstract fun worldNewsDao(): WorldNewsDao
+    abstract fun weatherCacheDao(): WeatherCacheDao
+    abstract fun worldClockDao(): WorldClockDao
+    abstract fun apiIngestionDao(): ApiIngestionDao
 
     companion object {
         @Volatile

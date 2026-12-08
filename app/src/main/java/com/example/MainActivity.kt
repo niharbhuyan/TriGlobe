@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -42,6 +44,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -52,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -89,11 +93,15 @@ import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.ExploreClocksScreen
 import com.example.ui.screens.PulseDashboardScreen
 import com.example.ui.screens.SavedOfflineScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MeridianPulseTheme
 import com.example.ui.viewmodel.AiStudioViewModel
 import com.example.ui.viewmodel.ControlViewModel
 import com.example.ui.viewmodel.DashboardViewModel
+import com.example.data.ai.ImageResolutionOption
+import com.example.util.LocalUhdDisplayProfile
 import com.example.util.LocalizedStrings
+import com.example.util.UhdDisplayResolver
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
@@ -106,6 +114,7 @@ private const val ROUTE_EXPLORE = "explore"
 private const val ROUTE_SAVED = "saved"
 private const val ROUTE_AI_LAB = "ai_lab"
 private const val ROUTE_CONTROL = "control"
+private const val ROUTE_SETTINGS = "settings"
 
 private data class NavDestinationItem(
     val route: String,
@@ -120,15 +129,24 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+        }
+
         // STEP 1: Mandatory Firebase App Check configuration with launch intent BEFORE UI or Firebase calls
         configureAppCheck(this, intent)
 
-        // STEP 2: Initialize offline-first image cache, notification channels, AdMob SDK & WorkManager periodic sync
+        // STEP 2: Initialize offline-first 4K image cache, notification channels, AdMob SDK & WorkManager periodic sync
         CoilCacheProvider.initialize(this)
         AlertNotificationManager.ensureChannels(this)
         AdMobManager.initializeAsync(this)
         lifecycleScope.launch {
             val initialPrefs = PreferencesRepository(applicationContext).settingsFlow.first()
+            CoilCacheProvider.initialize(
+                context = applicationContext,
+                uhd4kEnabled = initialPrefs.uhd4kEnabled,
+                dataSaverMode = initialPrefs.dataSaverMode
+            )
             AutoSyncWorker.schedule(
                 context = applicationContext,
                 intervalMinutes = initialPrefs.autoSyncIntervalMinutes,
@@ -174,16 +192,52 @@ private fun MeridianAppRoot(widthSizeClass: WindowWidthSizeClass) {
         }
     }
 
-    MeridianPulseTheme(themeMode = localSettings.themeMode) {
-        val activeUid = currentUser?.uid.orEmpty()
-        key(activeUid) {
-            MeridianMainShell(
-                currentUser = currentUser,
-                currentUserId = activeUid,
-                prefsRepo = prefsRepo,
-                credentialManager = credentialManager,
-                widthSizeClass = widthSizeClass
-            )
+    val (physicalWidthPx, physicalHeightPx, densityDpi) = remember(context) {
+        UhdDisplayResolver.detectPhysicalResolution(context)
+    }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val uhdProfile = remember(
+        physicalWidthPx,
+        physicalHeightPx,
+        densityDpi,
+        screenWidthDp,
+        widthSizeClass,
+        localSettings.uhd4kEnabled,
+        localSettings.adaptive4kGridEnabled,
+        localSettings.aiImageResolution
+    ) {
+        UhdDisplayResolver.buildProfile(
+            physicalWidthPx = physicalWidthPx,
+            physicalHeightPx = physicalHeightPx,
+            densityDpi = densityDpi,
+            screenWidthDp = screenWidthDp,
+            isExpandedScreen = widthSizeClass == WindowWidthSizeClass.Expanded,
+            uhd4kEnabled = localSettings.uhd4kEnabled,
+            adaptive4kGridEnabled = localSettings.adaptive4kGridEnabled,
+            aiResolutionCode = localSettings.aiImageResolution
+        )
+    }
+
+    LaunchedEffect(localSettings.uhd4kEnabled, localSettings.dataSaverMode) {
+        CoilCacheProvider.initialize(
+            context = context.applicationContext,
+            uhd4kEnabled = localSettings.uhd4kEnabled,
+            dataSaverMode = localSettings.dataSaverMode
+        )
+    }
+
+    CompositionLocalProvider(LocalUhdDisplayProfile provides uhdProfile) {
+        MeridianPulseTheme(themeMode = localSettings.themeMode) {
+            val activeUid = currentUser?.uid.orEmpty()
+            key(activeUid) {
+                MeridianMainShell(
+                    currentUser = currentUser,
+                    currentUserId = activeUid,
+                    prefsRepo = prefsRepo,
+                    credentialManager = credentialManager,
+                    widthSizeClass = widthSizeClass
+                )
+            }
         }
     }
 }
@@ -299,6 +353,8 @@ private fun MeridianMainShell(
     val biometricUnlocked by controlVm.biometricUnlocked.collectAsStateWithLifecycle()
     val totpStepUpVerified by controlVm.totpStepUpVerified.collectAsStateWithLifecycle()
     val statusBanner by controlVm.statusBanner.collectAsStateWithLifecycle()
+    val isClearingCache by controlVm.isClearingCache.collectAsStateWithLifecycle()
+    val lastCacheClearMessage by controlVm.lastCacheClearMessage.collectAsStateWithLifecycle()
     val analyticsSummary by controlVm.analyticsSummary.collectAsStateWithLifecycle()
 
     val filterState by dashboardVm.filterState.collectAsStateWithLifecycle()
@@ -307,12 +363,14 @@ private fun MeridianMainShell(
     val weather by dashboardVm.currentWeather.collectAsStateWithLifecycle()
     val allWeather by dashboardVm.allCachedWeather.collectAsStateWithLifecycle()
     val pinnedClocks by dashboardVm.pinnedClocks.collectAsStateWithLifecycle()
+    val recentIngestionLogs by dashboardVm.recentIngestionLogs.collectAsStateWithLifecycle()
     val articles by dashboardVm.filteredArticles.collectAsStateWithLifecycle()
     val bookmarks by dashboardVm.bookmarkedArticles.collectAsStateWithLifecycle()
     val decisionEvaluations by dashboardVm.decisionEvaluations.collectAsStateWithLifecycle()
     val latestDailyDigest by dashboardVm.latestDailyDigest.collectAsStateWithLifecycle()
     val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
     val dailyBriefingState by dashboardVm.dailyBriefingState.collectAsStateWithLifecycle()
+    val weatherInsightState by dashboardVm.weatherInsightState.collectAsStateWithLifecycle()
     val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
     val inlineArticleSummaries by dashboardVm.inlineArticleSummaries.collectAsStateWithLifecycle()
     val syncSnapshot by dashboardVm.syncSnapshot.collectAsStateWithLifecycle()
@@ -325,7 +383,15 @@ private fun MeridianMainShell(
     val audioState by aiStudioVm.audioTranscriptionState.collectAsStateWithLifecycle()
     val videoState by aiStudioVm.videoAnalysisState.collectAsStateWithLifecycle()
     val selectedAspectRatio by aiStudioVm.selectedAspectRatio.collectAsStateWithLifecycle()
+    val selectedResolution by aiStudioVm.selectedResolution.collectAsStateWithLifecycle()
     val imageGenState by aiStudioVm.imageGenState.collectAsStateWithLifecycle()
+    val interpreterState by aiStudioVm.interpreterState.collectAsStateWithLifecycle()
+    val photoScanState by aiStudioVm.photoScanState.collectAsStateWithLifecycle()
+    val itineraryGenState by aiStudioVm.itineraryGenState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(settings.aiImageResolution) {
+        aiStudioVm.selectResolution(ImageResolutionOption.fromCode(settings.aiImageResolution))
+    }
 
     val copy = remember(settings.languageCode) { LocalizedStrings.copyFor(settings.languageCode) }
     val navController = rememberNavController()
@@ -369,7 +435,16 @@ private fun MeridianMainShell(
             ROUTE_SAVED -> copy.offlineSavedTitle
             ROUTE_AI_LAB -> copy.navAiLab
             ROUTE_CONTROL -> copy.navControl
+            ROUTE_SETTINGS -> "App Settings"
             else -> "Time • Sky • Story"
+        }
+    }
+
+    val openSettingsScreen: () -> Unit = {
+        if (currentRoute != ROUTE_SETTINGS) {
+            navController.navigate(ROUTE_SETTINGS) {
+                launchSingleTop = true
+            }
         }
     }
 
@@ -390,7 +465,8 @@ private fun MeridianMainShell(
                     controlVm.triggerBackgroundSyncNow()
                 },
                 onGoogleSignIn = triggerGoogleSignIn,
-                onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) }
+                onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) },
+                onOpenSettings = openSettingsScreen
             )
         },
         bottomBar = {
@@ -522,6 +598,7 @@ private fun MeridianMainShell(
                             decisionEvaluations = decisionEvaluations,
                             latestDailyDigest = latestDailyDigest,
                             dailyBriefingState = dailyBriefingState,
+                            weatherInsightState = weatherInsightState,
                             articleAiState = articleAiState,
                             inlineArticleSummaries = inlineArticleSummaries,
                             syncSnapshot = syncSnapshot,
@@ -567,6 +644,13 @@ private fun MeridianMainShell(
                             onGenerateTravelAdvisory = {
                                 dashboardVm.generateTravelPackingAdvisory(settings.languageCode)
                             },
+                            onGenerateWeatherInsight = { force ->
+                                dashboardVm.generateNaturalLanguageWeatherInsight(
+                                    tempUnit = settings.temperatureUnit,
+                                    languageCode = settings.languageCode,
+                                    forceRefresh = force
+                                )
+                            },
                             onRunSortScoreAndDecide = {
                                 dashboardVm.runSortScoreAndDecide(settings.languageCode)
                             },
@@ -606,6 +690,8 @@ private fun MeridianMainShell(
                             mapsInsightState = mapsInsightState,
                             languageCode = settings.languageCode,
                             isOnline = isOnline,
+                            currentUser = currentUser,
+                            cloudSync = cloudSync,
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
                                 controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
@@ -616,6 +702,10 @@ private fun MeridianMainShell(
                             },
                             onAutoDetectLocation = triggerAutoDetectLocation,
                             onTogglePin = dashboardVm::togglePinClock,
+                            onAddClockFromMap = dashboardVm::addOrPinClockFromMap,
+                            onRemoveClockFromMap = dashboardVm::removeClockFromMap,
+                            onReorderClock = dashboardVm::reorderPinnedClock,
+                            onUpdateClockLabel = dashboardVm::updateClockCustomLabel,
                             onRefreshAllWeather = dashboardVm::refreshWeatherForAllPinned,
                             onFetchMapsInsight = { country ->
                                 dashboardVm.fetchRegionalMapsInsight(country, settings.languageCode)
@@ -669,6 +759,19 @@ private fun MeridianMainShell(
                             currentUser = currentUser,
                             cloudSync = cloudSync,
                             pinnedClocks = pinnedClocks,
+                            itineraryGenState = itineraryGenState,
+                            onGenerateItinerary = { daysCount, travelStyle, weatherSummary, holidayCtx, daylightWindow ->
+                                aiStudioVm.generateTripItinerary(
+                                    context = context,
+                                    countryCode = filterState.selectedCountryCode,
+                                    daysCount = daysCount,
+                                    travelStyle = travelStyle,
+                                    weatherSummary = weatherSummary,
+                                    holidayContext = holidayCtx,
+                                    daylightWindow = daylightWindow,
+                                    languageCode = settings.languageCode
+                                )
+                            },
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
                                 controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
@@ -693,6 +796,13 @@ private fun MeridianMainShell(
                             videoState = videoState,
                             selectedAspectRatio = selectedAspectRatio,
                             imageGenState = imageGenState,
+                            interpreterState = interpreterState,
+                            photoScanState = photoScanState,
+                            itineraryGenState = itineraryGenState,
+                            activeWeather = weather,
+                            isOnline = isOnline,
+                            currentUser = currentUser,
+                            cloudSync = cloudSync,
                             onSelectChatMode = aiStudioVm::selectChatMode,
                             onSendMessage = { msg ->
                                 aiStudioVm.sendChatMessage(msg, filterState.selectedCountryCode, settings.languageCode)
@@ -705,8 +815,56 @@ private fun MeridianMainShell(
                                 aiStudioVm.analyzeSelectedVideo(context, uri, question, filterState.selectedCountryCode)
                             },
                             onSelectAspectRatio = aiStudioVm::selectAspectRatio,
+                            selectedResolution = selectedResolution,
+                            onSelectResolution = { res ->
+                                aiStudioVm.selectResolution(res)
+                                controlVm.updateSetting { it.copy(aiImageResolution = res.code) }
+                            },
                             onGenerateImage = { prompt ->
-                                aiStudioVm.generateEditorialVisual(prompt, filterState.selectedCountryCode)
+                                aiStudioVm.generateEditorialVisual(
+                                    prompt = prompt,
+                                    countryCode = filterState.selectedCountryCode,
+                                    resolutionOverride = selectedResolution
+                                )
+                            },
+                            onTranslatePhrase = { phrase, srcLang, targetOpt ->
+                                aiStudioVm.interpretTravelPhrase(
+                                    phrase = phrase,
+                                    sourceLanguageName = srcLang,
+                                    targetOption = targetOpt,
+                                    countryCode = filterState.selectedCountryCode
+                                )
+                            },
+                            onScanPhotoBitmap = { bmp, mode ->
+                                aiStudioVm.scanTravelPhotoBitmap(
+                                    bitmap = bmp,
+                                    mode = mode,
+                                    countryCode = filterState.selectedCountryCode,
+                                    languageCode = settings.languageCode,
+                                    uhd4kEnabled = settings.uhd4kEnabled
+                                )
+                            },
+                            onScanPhotoUri = { uri, mode ->
+                                aiStudioVm.scanTravelPhotoUri(
+                                    context = context,
+                                    imageUri = uri,
+                                    mode = mode,
+                                    countryCode = filterState.selectedCountryCode,
+                                    languageCode = settings.languageCode,
+                                    uhd4kEnabled = settings.uhd4kEnabled
+                                )
+                            },
+                            onGenerateItinerary = { daysCount, travelStyle, weatherSummary, holidayCtx, daylightWindow ->
+                                aiStudioVm.generateTripItinerary(
+                                    context = context,
+                                    countryCode = filterState.selectedCountryCode,
+                                    daysCount = daysCount,
+                                    travelStyle = travelStyle,
+                                    weatherSummary = weatherSummary,
+                                    holidayContext = holidayCtx,
+                                    daylightWindow = daylightWindow,
+                                    languageCode = settings.languageCode
+                                )
                             }
                         )
                     }
@@ -728,6 +886,7 @@ private fun MeridianMainShell(
                             bookmarks = bookmarks,
                             sqlDatabaseStats = sqlDatabaseStats,
                             syncSnapshot = syncSnapshot,
+                            recentIngestionLogs = recentIngestionLogs,
                             onRunRubricScorer = {
                                 dashboardVm.runSortScoreAndDecide(settings.languageCode)
                                 controlVm.showStatus("Running Sort, Score & Decide rubric engine into SQLite…")
@@ -744,7 +903,30 @@ private fun MeridianMainShell(
                                 controlVm.markBiometricUnlocked(false)
                                 controlVm.markTotpStepUpVerified(false)
                                 signOutUser(credentialManager, scope)
-                            }
+                            },
+                            onSyncCloudVaultNow = {
+                                controlVm.syncPreferencesToCloudNow()
+                                dashboardVm.reconcileOfflineCacheToCloud { summary ->
+                                    controlVm.showStatus(summary)
+                                }
+                            },
+                            onOpenSettings = openSettingsScreen
+                        )
+                    }
+
+                    composable(ROUTE_SETTINGS) {
+                        SettingsScreen(
+                            settings = settings,
+                            sqlDatabaseStats = sqlDatabaseStats,
+                            bookmarkedCount = bookmarks.size,
+                            isClearingCache = isClearingCache,
+                            lastCacheClearMessage = lastCacheClearMessage,
+                            onUpdateSetting = controlVm::updateSetting,
+                            onTestNotification = controlVm::sendTestSevereWeatherNotification,
+                            onClearRoomCache = { includeBookmarks ->
+                                controlVm.clearRoomDatabaseCache(includeBookmarks = includeBookmarks)
+                            },
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                 }

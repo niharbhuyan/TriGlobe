@@ -21,6 +21,7 @@ object AlertNotificationManager {
     const val CHANNEL_WEATHER = "severe_weather_alerts"
     const val CHANNEL_BREAKING = "breaking_news_alerts"
     const val CHANNEL_FX_ALERTS = "fx_rate_alerts"
+    const val CHANNEL_TRAVEL_REMINDERS = "travel_prep_reminders"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -46,9 +47,17 @@ object AlertNotificationManager {
             ).apply {
                 description = "Instant notifications when tracked USD exchange rates cross your target thresholds."
             }
+            val travelChannel = NotificationChannel(
+                CHANNEL_TRAVEL_REMINDERS,
+                "Trip Prep & Jet-Lag Reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Timely departure countdown milestones and circadian light/sleep shift reminders."
+            }
             nm.createNotificationChannel(weatherChannel)
             nm.createNotificationChannel(newsChannel)
             nm.createNotificationChannel(fxChannel)
+            nm.createNotificationChannel(travelChannel)
         }
     }
 
@@ -98,6 +107,15 @@ object AlertNotificationManager {
         notificationId: Int = 4301
     ): Boolean {
         return notifyInternal(context, CHANNEL_FX_ALERTS, notificationId, title, body, true)
+    }
+
+    fun postTravelReminderAlert(
+        context: Context,
+        title: String,
+        body: String,
+        notificationId: Int = 4401
+    ): Boolean {
+        return notifyInternal(context, CHANNEL_TRAVEL_REMINDERS, notificationId, title, body, false)
     }
 
     private fun notifyInternal(

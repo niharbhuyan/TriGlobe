@@ -74,9 +74,11 @@ import com.example.ui.components.MultiCurrencyExpenseTrackerCard
 import com.example.ui.components.PreFlightOfflinePackCard
 import com.example.ui.components.QrBriefingHandoffCard
 import com.example.ui.components.SharedTripWorkspaceCard
+import com.example.ui.components.SmartPackingListCard
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.util.ArticleShareHelper
+import com.example.util.LocalUhdDisplayProfile
 import com.example.util.LocalizedUiCopy
 import com.example.util.RadioTrackItem
 import com.example.util.rememberAudioBriefingRadio
@@ -124,6 +126,8 @@ fun SavedOfflineScreen(
     currentUser: FirebaseUser? = null,
     cloudSync: CloudSyncRepository? = null,
     pinnedClocks: List<WorldClockEntity> = emptyList(),
+    itineraryGenState: com.example.ui.viewmodel.ItineraryGenUiState = com.example.ui.viewmodel.ItineraryGenUiState.Idle,
+    onGenerateItinerary: (Int, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onSelectCountry: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -188,7 +192,9 @@ fun SavedOfflineScreen(
     val showScrollToTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
-    val bookmarksJumpIndex = 5 + (if (cloudSync != null) 1 else 0) + (if (!isSignedIn) 1 else 0)
+    val bookmarksJumpIndex = 8 + (if (cloudSync != null) 1 else 0) + (if (!isSignedIn) 1 else 0)
+
+    val uhdProfile = LocalUhdDisplayProfile.current
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -198,7 +204,7 @@ fun SavedOfflineScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp)
+                .widthIn(max = uhdProfile.maxContentWidthDp)
                 .testTag("saved_offline_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -248,6 +254,9 @@ fun SavedOfflineScreen(
                             "Pre-Flight" to 2,
                             "QR Handoff" to 3,
                             "Trip Budget" to 4,
+                            "Packing" to 5,
+                            "Countdowns" to 6,
+                            "Itinerary" to 7,
                             "Bookmarks" to bookmarksJumpIndex
                         )
                         items(jumpSections, key = { it.first }) { (label, idx) ->
@@ -327,6 +336,37 @@ fun SavedOfflineScreen(
                 MultiCurrencyExpenseTrackerCard(
                     activeCountry = activeCountry,
                     isOnline = isOnline
+                )
+            }
+
+            item {
+                SmartPackingListCard(
+                    activeCountry = activeCountry,
+                    activeWeather = activeWeather
+                )
+            }
+
+            item {
+                com.example.ui.components.TripCountdownAndAlertsCard(
+                    activeCountry = activeCountry
+                )
+            }
+
+            item {
+                com.example.ui.components.AiTripItineraryCard(
+                    activeCountry = activeCountry,
+                    activeWeather = activeWeather,
+                    itineraryGenState = itineraryGenState,
+                    isOnline = isOnline,
+                    currentUser = currentUser,
+                    cloudSync = cloudSync,
+                    onGenerateItinerary = onGenerateItinerary
+                )
+            }
+
+            item {
+                com.example.ui.components.LayoverConciergeAndTransitCard(
+                    activeCountry = activeCountry
                 )
             }
 
@@ -537,40 +577,94 @@ fun SavedOfflineScreen(
                     }
                 }
             } else {
-                items(filtered, key = { it.id }) { article ->
-                    val isSpeakingThis = audioRadio.isPlaying && audioRadio.currentTrackTitle == article.title
-                    SavedArticleVaultCard(
-                        article = article,
-                        dataSaverMode = dataSaverMode,
-                        isCurrentlySpeaking = isSpeakingThis,
-                        inlineSummaryState = inlineArticleSummaries[article.id],
-                        onOpenArticle = {
-                            onClearArticleAi()
-                            readingArticle = article
-                            onArticleOpened(article)
-                        },
-                        onToggleReadStatus = {
-                            onToggleReadStatus(article.id, !article.isReadOffline)
-                        },
-                        onEditNote = {
-                            editingNoteArticle = article
-                        },
-                        onToggleListenAloud = {
-                            if (isSpeakingThis) {
-                                audioRadio.stop()
-                            } else {
-                                val script = "${article.title}. Reported by ${article.sourceName}. ${article.offlineBody}"
-                                audioRadio.playSingleScript(article.title, script, languageCode)
+                val bookmarkCols = if (uhdProfile.gridColumns >= 2) 2 else 1
+                if (bookmarkCols == 1) {
+                    items(filtered, key = { it.id }) { article ->
+                        val isSpeakingThis = audioRadio.isPlaying && audioRadio.currentTrackTitle == article.title
+                        SavedArticleVaultCard(
+                            article = article,
+                            dataSaverMode = dataSaverMode,
+                            isCurrentlySpeaking = isSpeakingThis,
+                            inlineSummaryState = inlineArticleSummaries[article.id],
+                            onOpenArticle = {
+                                onClearArticleAi()
+                                readingArticle = article
+                                onArticleOpened(article)
+                            },
+                            onToggleReadStatus = {
+                                onToggleReadStatus(article.id, !article.isReadOffline)
+                            },
+                            onEditNote = {
+                                editingNoteArticle = article
+                            },
+                            onToggleListenAloud = {
+                                if (isSpeakingThis) {
+                                    audioRadio.stop()
+                                } else {
+                                    val script = "${article.title}. Reported by ${article.sourceName}. ${article.offlineBody}"
+                                    audioRadio.playSingleScript(article.title, script, languageCode)
+                                }
+                            },
+                            onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                            onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                            onShare = { sharingArticle = article },
+                            onRemoveBookmark = {
+                                if (isSpeakingThis) audioRadio.stop()
+                                onToggleBookmark(article)
                             }
-                        },
-                        onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
-                        onDismissConciseSummary = { onDismissConciseSummary(article.id) },
-                        onShare = { sharingArticle = article },
-                        onRemoveBookmark = {
-                            if (isSpeakingThis) audioRadio.stop()
-                            onToggleBookmark(article)
+                        )
+                    }
+                } else {
+                    items(
+                        items = filtered.chunked(2),
+                        key = { row -> row.joinToString("_") { it.id } }
+                    ) { rowArticles ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowArticles.forEach { article ->
+                                val isSpeakingThis = audioRadio.isPlaying && audioRadio.currentTrackTitle == article.title
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SavedArticleVaultCard(
+                                        article = article,
+                                        dataSaverMode = dataSaverMode,
+                                        isCurrentlySpeaking = isSpeakingThis,
+                                        inlineSummaryState = inlineArticleSummaries[article.id],
+                                        onOpenArticle = {
+                                            onClearArticleAi()
+                                            readingArticle = article
+                                            onArticleOpened(article)
+                                        },
+                                        onToggleReadStatus = {
+                                            onToggleReadStatus(article.id, !article.isReadOffline)
+                                        },
+                                        onEditNote = {
+                                            editingNoteArticle = article
+                                        },
+                                        onToggleListenAloud = {
+                                            if (isSpeakingThis) {
+                                                audioRadio.stop()
+                                            } else {
+                                                val script = "${article.title}. Reported by ${article.sourceName}. ${article.offlineBody}"
+                                                audioRadio.playSingleScript(article.title, script, languageCode)
+                                            }
+                                        },
+                                        onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
+                                        onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                                        onShare = { sharingArticle = article },
+                                        onRemoveBookmark = {
+                                            if (isSpeakingThis) audioRadio.stop()
+                                            onToggleBookmark(article)
+                                        }
+                                    )
+                                }
+                            }
+                            if (rowArticles.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
-                    )
+                    }
                 }
             }
         }

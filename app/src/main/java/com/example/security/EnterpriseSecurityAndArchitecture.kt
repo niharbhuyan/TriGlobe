@@ -16,11 +16,13 @@ import javax.crypto.spec.SecretKeySpec
 enum class RbacRole(
     val title: String,
     val badgeLabel: String,
+    val firestoreRulesEnforcement: String,
     val permissions: List<String>
 ) {
     GUEST_OFFLINE(
         title = "Offline Guest",
         badgeLabel = "RBAC: GUEST",
+        firestoreRulesEnforcement = "Firestore Denied (request.auth == null) • Local Room v7 Read-Only",
         permissions = listOf(
             "READ_LOCAL_ROOM_CACHE",
             "VIEW_WORLD_CLOCKS",
@@ -30,6 +32,7 @@ enum class RbacRole(
     AUTHENTICATED_READER(
         title = "Verified Reader",
         badgeLabel = "RBAC: READER",
+        firestoreRulesEnforcement = "Owner-Scoped /users/{uid}/** + Member /trip_workspaces/{id}",
         permissions = listOf(
             "READ_LOCAL_ROOM_CACHE",
             "FIRESTORE_OWN_PROFILE_RW",
@@ -41,6 +44,7 @@ enum class RbacRole(
     REGIONAL_ANALYST(
         title = "Regional Intelligence Analyst",
         badgeLabel = "RBAC: ANALYST",
+        firestoreRulesEnforcement = "Owner-Scoped Firestore + AAL2/AAL3 MFA Step-Up Verified",
         permissions = listOf(
             "READ_LOCAL_ROOM_CACHE",
             "FIRESTORE_OWN_PROFILE_RW",
@@ -52,6 +56,7 @@ enum class RbacRole(
     GLOBAL_ADMIN(
         title = "Global Security & Operations Admin",
         badgeLabel = "RBAC: ADMIN",
+        firestoreRulesEnforcement = "Server-Verified /admins/{uid} + Verified Email Bootstrap (isAdmin())",
         permissions = listOf(
             "FIRESTORE_GLOBAL_READ_AUDIT",
             "ZERO_TRUST_RULES_OVERSIGHT",
@@ -210,7 +215,7 @@ object EnterpriseSecurityAndArchitectureEngine {
             isUnmeteredNetwork = isUnmetered,
             bandwidthOptimizationMode = bandwidthPolicy,
             syncPipelineArchitecture = "Real-Time NetworkCallback Reconciler (5m Wi-Fi / 12m Cellular) + WorkManager Periodic CoroutineWorker • Exponential Backoff (30s) • 24h Ephemeral Pruning",
-            roomDatabaseEngineLabel = "Room SQLite v5 Single Source of Truth (5 Tables • Atomic @Transaction Merge Preserving Bookmarks, Notes & Cached Gemini Briefs)",
+            roomDatabaseEngineLabel = "Room SQLite v7 Single Source of Truth (6 Tables • Dedicated WorldClockDao, WorldNewsDao, WeatherCacheDao & ApiIngestionDao • Atomic @Transaction Merge)",
             pushAlertChannelsLabel = "IMPORTANCE_HIGH Severe Weather Channel (Critical Bypass) + IMPORTANCE_DEFAULT Breaking News Channel (Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)"
         )
     }

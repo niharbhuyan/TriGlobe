@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.AspectRatioOption
 import com.example.data.ai.GeminiIntelligenceRepository
 import com.example.data.ai.GroundedSource
+import com.example.data.ai.ImageResolutionOption
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CountryCatalog
 import com.example.util.LocalizedStrings
@@ -49,8 +50,26 @@ data class ChatMessageItem(
 sealed interface ImageGenUiState {
     data object Idle : ImageGenUiState
     data object Loading : ImageGenUiState
-    data class Success(val bitmap: Bitmap, val aspectRatio: AspectRatioOption) : ImageGenUiState
+    data class Success(
+        val bitmap: Bitmap,
+        val aspectRatio: AspectRatioOption,
+        val resolution: ImageResolutionOption = ImageResolutionOption.RES_4K
+    ) : ImageGenUiState
     data class Error(val message: String) : ImageGenUiState
+}
+
+sealed interface PhotoScanUiState {
+    data object Idle : PhotoScanUiState
+    data object Loading : PhotoScanUiState
+    data class Success(val result: com.example.data.ai.TravelPhotoScanResult, val previewBitmap: Bitmap) : PhotoScanUiState
+    data class Error(val message: String) : PhotoScanUiState
+}
+
+sealed interface ItineraryGenUiState {
+    data object Idle : ItineraryGenUiState
+    data object Loading : ItineraryGenUiState
+    data class Success(val itinerary: com.example.data.local.SavedTripItinerary) : ItineraryGenUiState
+    data class Error(val message: String) : ItineraryGenUiState
 }
 
 class AiStudioViewModel(
@@ -90,8 +109,22 @@ class AiStudioViewModel(
     private val _selectedAspectRatio = MutableStateFlow(AspectRatioOption.RATIO_16_9)
     val selectedAspectRatio: StateFlow<AspectRatioOption> = _selectedAspectRatio.asStateFlow()
 
+    private val _selectedResolution = MutableStateFlow(ImageResolutionOption.RES_4K)
+    val selectedResolution: StateFlow<ImageResolutionOption> = _selectedResolution.asStateFlow()
+
     private val _imageGenState = MutableStateFlow<ImageGenUiState>(ImageGenUiState.Idle)
     val imageGenState: StateFlow<ImageGenUiState> = _imageGenState.asStateFlow()
+
+    private val _interpreterState = MutableStateFlow<com.example.ui.components.InterpreterUiState>(
+        com.example.ui.components.InterpreterUiState.Idle
+    )
+    val interpreterState: StateFlow<com.example.ui.components.InterpreterUiState> = _interpreterState.asStateFlow()
+
+    private val _photoScanState = MutableStateFlow<PhotoScanUiState>(PhotoScanUiState.Idle)
+    val photoScanState: StateFlow<PhotoScanUiState> = _photoScanState.asStateFlow()
+
+    private val _itineraryGenState = MutableStateFlow<ItineraryGenUiState>(ItineraryGenUiState.Idle)
+    val itineraryGenState: StateFlow<ItineraryGenUiState> = _itineraryGenState.asStateFlow()
 
     fun selectChatMode(mode: ChatEngineMode) {
         _chatMode.value = mode
@@ -302,27 +335,186 @@ class AiStudioViewModel(
         _selectedAspectRatio.value = option
     }
 
-    fun generateEditorialVisual(prompt: String, countryCode: String) {
+    fun selectResolution(option: ImageResolutionOption) {
+        _selectedResolution.value = option
+    }
+
+    fun generateEditorialVisual(
+        prompt: String,
+        countryCode: String,
+        resolutionOverride: ImageResolutionOption? = null
+    ) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) return
         val ratio = _selectedAspectRatio.value
+        val resOption = resolutionOverride ?: _selectedResolution.value
         viewModelScope.launch {
             _imageGenState.value = ImageGenUiState.Loading
-            val res = geminiRepo.generateEditorialImage(cleanPrompt, ratio)
+            val res = geminiRepo.generateEditorialImage(cleanPrompt, ratio, resOption)
             res.onSuccess { bitmap ->
-                _imageGenState.value = ImageGenUiState.Success(bitmap, ratio)
+                _imageGenState.value = ImageGenUiState.Success(bitmap, ratio, resOption)
                 if (Firebase.auth.currentUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "IMAGE_GEN",
                         category = "Visuals",
                         countryCode = countryCode,
                         durationSeconds = 25,
-                        detailLabel = "Aspect ${ratio.label}"
+                        detailLabel = "${resOption.code} • Aspect ${ratio.label}"
                     )
                 }
             }.onFailure { err ->
                 _imageGenState.value = ImageGenUiState.Error(
                     err.localizedMessage ?: "Image generation failed."
+                )
+            }
+        }
+    }
+
+    fun interpretTravelPhrase(
+        phrase: String,
+        sourceLanguageName: String,
+        targetOption: com.example.ui.components.InterpreterLanguageOption,
+        countryCode: String
+    ) {
+        val clean = phrase.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _interpreterState.value = com.example.ui.components.InterpreterUiState.Loading
+            val res = geminiRepo.translateTravelPhrase(
+                phrase = clean,
+                sourceLanguageName = sourceLanguageName,
+                targetLanguageName = targetOption.name,
+                targetLocaleTag = targetOption.localeTag
+            )
+            res.onSuccess { translated ->
+                _interpreterState.value = com.example.ui.components.InterpreterUiState.Success(translated)
+                if (Firebase.auth.currentUser != null) {
+                    cloudSync.logAnalyticsEvent(
+                        eventType = "VOICE_INTERPRETER",
+                        category = "Interpreter",
+                        countryCode = countryCode,
+                        durationSeconds = 10,
+                        detailLabel = "${sourceLanguageName} -> ${targetOption.name}"
+                    )
+                }
+            }.onFailure { err ->
+                _interpreterState.value = com.example.ui.components.InterpreterUiState.Error(
+                    err.localizedMessage ?: "Translation failed. Check internet connection."
+                )
+            }
+        }
+    }
+
+    fun scanTravelPhotoBitmap(
+        bitmap: Bitmap,
+        mode: com.example.data.ai.TravelPhotoScanMode,
+        countryCode: String,
+        languageCode: String,
+        uhd4kEnabled: Boolean = true
+    ) {
+        viewModelScope.launch {
+            _photoScanState.value = PhotoScanUiState.Loading
+            val country = CountryCatalog.byCode(countryCode)
+            val langName = LocalizedStrings.languageEnglishName(languageCode)
+            val liveRates = com.example.data.remote.CurrencyAndHazardRemoteSource()
+                .fetchLiveUsdRates()
+                .getOrNull()?.rates ?: emptyMap()
+
+            val res = geminiRepo.scanTravelPhoto(
+                bitmap = bitmap,
+                scanMode = mode,
+                country = country,
+                targetLanguageName = langName,
+                liveRatesPerUsd = liveRates,
+                uhd4kEnabled = uhd4kEnabled
+            )
+            res.onSuccess { scan ->
+                _photoScanState.value = PhotoScanUiState.Success(scan, bitmap)
+                if (Firebase.auth.currentUser != null) {
+                    cloudSync.logAnalyticsEvent(
+                        eventType = "AI_QUERY",
+                        category = "Vision Scan",
+                        countryCode = country.code,
+                        durationSeconds = 12,
+                        detailLabel = "${mode.label} Scanner"
+                    )
+                }
+            }.onFailure { err ->
+                _photoScanState.value = PhotoScanUiState.Error(
+                    err.localizedMessage ?: "Failed to scan photo. Try a sharper image."
+                )
+            }
+        }
+    }
+
+    fun scanTravelPhotoUri(
+        context: Context,
+        imageUri: Uri,
+        mode: com.example.data.ai.TravelPhotoScanMode,
+        countryCode: String,
+        languageCode: String,
+        uhd4kEnabled: Boolean = true
+    ) {
+        viewModelScope.launch {
+            _photoScanState.value = PhotoScanUiState.Loading
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                        android.graphics.BitmapFactory.decodeStream(stream)
+                    } ?: error("Could not decode image from picker.")
+                }
+            }
+            decoded.onFailure { err ->
+                _photoScanState.value = PhotoScanUiState.Error(
+                    err.localizedMessage ?: "Unable to read selected image."
+                )
+            }.onSuccess { bmp ->
+                scanTravelPhotoBitmap(bmp, mode, countryCode, languageCode, uhd4kEnabled)
+            }
+        }
+    }
+
+    fun generateTripItinerary(
+        context: Context,
+        countryCode: String,
+        daysCount: Int,
+        travelStyle: String,
+        weatherSummary: String,
+        holidayContext: String,
+        daylightWindow: String,
+        languageCode: String
+    ) {
+        viewModelScope.launch {
+            _itineraryGenState.value = ItineraryGenUiState.Loading
+            val country = CountryCatalog.byCode(countryCode)
+            val langName = LocalizedStrings.languageEnglishName(languageCode)
+            val res = geminiRepo.generateTripItinerary(
+                country = country,
+                daysCount = daysCount,
+                travelStyle = travelStyle,
+                weatherSummary = weatherSummary,
+                holidayContext = holidayContext,
+                daylightWindow = daylightWindow,
+                languageName = langName
+            )
+            res.onSuccess { itinerary ->
+                runCatching {
+                    com.example.data.local.TravelExperienceRepository(context.applicationContext)
+                        .saveItinerary(itinerary)
+                }
+                _itineraryGenState.value = ItineraryGenUiState.Success(itinerary)
+                if (Firebase.auth.currentUser != null) {
+                    cloudSync.logAnalyticsEvent(
+                        eventType = "AI_QUERY",
+                        category = "Itinerary",
+                        countryCode = country.code,
+                        durationSeconds = 20,
+                        detailLabel = "${daysCount}d $travelStyle Itinerary"
+                    )
+                }
+            }.onFailure { err ->
+                _itineraryGenState.value = ItineraryGenUiState.Error(
+                    err.localizedMessage ?: "Unable to generate itinerary right now."
                 )
             }
         }

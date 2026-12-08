@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -636,7 +637,7 @@ private fun LocalDirectoryPlaceItemCard(place: LocalDirectoryPlace) {
                         onClick = {
                             val firstPhone = place.phone.substringBefore(";").substringBefore(",").trim()
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$firstPhone")))
+                                context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$firstPhone".toUri()))
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -677,10 +678,10 @@ private fun openExternalUri(
     fallbackUrl: String
 ) {
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(primaryUri)))
+        context.startActivity(Intent(Intent.ACTION_VIEW, primaryUri.toUri()))
     } catch (_: Exception) {
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)))
+            context.startActivity(Intent(Intent.ACTION_VIEW, fallbackUrl.toUri()))
         } catch (_: Exception) {
             Toast.makeText(context, "No compatible app found.", Toast.LENGTH_SHORT).show()
         }

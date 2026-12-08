@@ -82,13 +82,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.core.content.ContextCompat
 import com.example.data.ai.AspectRatioOption
+import com.example.data.ai.ImageResolutionOption
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.ui.viewmodel.ChatEngineMode
 import com.example.ui.viewmodel.ChatMessageItem
 import com.example.ui.viewmodel.ImageGenUiState
 import com.example.util.AudioRecorderHelper
+import com.example.util.LocalUhdDisplayProfile
+import com.example.util.ReportExporter
+import com.example.util.UhdZoomableImageDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -103,22 +112,41 @@ fun AiStudioScreen(
     videoState: AiTextUiState,
     selectedAspectRatio: AspectRatioOption,
     imageGenState: ImageGenUiState,
+    interpreterState: com.example.ui.components.InterpreterUiState = com.example.ui.components.InterpreterUiState.Idle,
+    photoScanState: com.example.ui.viewmodel.PhotoScanUiState = com.example.ui.viewmodel.PhotoScanUiState.Idle,
+    itineraryGenState: com.example.ui.viewmodel.ItineraryGenUiState = com.example.ui.viewmodel.ItineraryGenUiState.Idle,
+    activeWeather: com.example.data.local.WeatherCacheEntity? = null,
+    isOnline: Boolean = true,
+    currentUser: com.google.firebase.auth.FirebaseUser? = null,
+    cloudSync: com.example.data.cloud.CloudSyncRepository? = null,
     onSelectChatMode: (ChatEngineMode) -> Unit,
     onSendMessage: (String) -> Unit,
     onResetChat: () -> Unit,
     onTranscribeAudio: (ByteArray) -> Unit,
     onAnalyzeVideo: (android.net.Uri, String) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
-    onGenerateImage: (String) -> Unit
+    selectedResolution: ImageResolutionOption = ImageResolutionOption.RES_4K,
+    onSelectResolution: (ImageResolutionOption) -> Unit = {},
+    onGenerateImage: (String) -> Unit,
+    onTranslatePhrase: (String, String, com.example.ui.components.InterpreterLanguageOption) -> Unit = { _, _, _ -> },
+    onScanPhotoBitmap: (android.graphics.Bitmap, com.example.data.ai.TravelPhotoScanMode) -> Unit = { _, _ -> },
+    onScanPhotoUri: (android.net.Uri, com.example.data.ai.TravelPhotoScanMode) -> Unit = { _, _ -> },
+    onGenerateItinerary: (Int, String, String, String, String) -> Unit = { _, _, _, _, _ -> }
 ) {
+    val uhdProfile = LocalUhdDisplayProfile.current
     var activeTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Analyst Chat", "Voice & Video", "Visuals")
+    val tabs = listOf("Chat", "Voice/Vid", "Visuals", "Interpret", "Scan", "Itinerary")
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = uhdProfile.maxContentWidthDp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -137,7 +165,7 @@ fun AiStudioScreen(
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
-                        text = "Multi-model chat, voice, video & aspect-ratio visuals",
+                        text = "Multi-model chat, voice, vision scanner, interpreter & trip plans",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -155,25 +183,27 @@ fun AiStudioScreen(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        SingleChoiceSegmentedButtonRow(
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("ai_studio_tabs")
+                .testTag("ai_studio_tabs"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            tabs.forEachIndexed { index, label ->
-                SegmentedButton(
+            items(tabs.indices.toList(), key = { it }) { index ->
+                FilterChip(
                     selected = activeTab == index,
                     onClick = { activeTab = index },
-                    shape = SegmentedButtonDefaults.itemShape(index, tabs.size),
-                    label = { Text(label, maxLines = 1) },
-                    modifier = Modifier.testTag("ai_tab_$index")
+                    label = { Text(tabs[index], maxLines = 1) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("ai_tab_$index")
                 )
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         AnimatedContent(
             targetState = activeTab,
@@ -200,14 +230,48 @@ fun AiStudioScreen(
                     onAnalyzeVideo = onAnalyzeVideo
                 )
 
-                else -> VisualStudioPane(
+                2 -> VisualStudioPane(
                     selectedRatio = selectedAspectRatio,
+                    selectedResolution = selectedResolution,
                     imageState = imageGenState,
+                    country = com.example.data.local.CountryCatalog.byCode(countryCode),
+                    activeWeather = activeWeather,
                     onSelectRatio = onSelectAspectRatio,
+                    onSelectResolution = onSelectResolution,
                     onGenerate = onGenerateImage
                 )
+
+                3 -> com.example.ui.components.AiVoiceInterpreterPane(
+                    countryCode = countryCode,
+                    interpreterState = interpreterState,
+                    onTranslatePhrase = onTranslatePhrase
+                )
+
+                4 -> com.example.ui.components.AiMenuReceiptScannerPane(
+                    countryCode = countryCode,
+                    photoScanState = photoScanState,
+                    onScanBitmap = onScanPhotoBitmap,
+                    onScanImageUri = onScanPhotoUri
+                )
+
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    com.example.ui.components.AiTripItineraryCard(
+                        activeCountry = com.example.data.local.CountryCatalog.byCode(countryCode),
+                        activeWeather = activeWeather,
+                        itineraryGenState = itineraryGenState,
+                        isOnline = isOnline,
+                        currentUser = currentUser,
+                        cloudSync = cloudSync,
+                        onGenerateItinerary = onGenerateItinerary
+                    )
+                }
             }
         }
+    }
     }
 }
 
@@ -582,13 +646,20 @@ private fun VoiceAndVideoPane(
 @Composable
 private fun VisualStudioPane(
     selectedRatio: AspectRatioOption,
+    selectedResolution: ImageResolutionOption,
     imageState: ImageGenUiState,
+    country: com.example.data.local.CountryInfo = com.example.data.local.CountryCatalog.byCode("US"),
+    activeWeather: com.example.data.local.WeatherCacheEntity? = null,
     onSelectRatio: (AspectRatioOption) -> Unit,
+    onSelectResolution: (ImageResolutionOption) -> Unit,
     onGenerate: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val uhdProfile = LocalUhdDisplayProfile.current
     var prompt by remember {
         mutableStateOf("Editorial illustration of a dramatic Pacific coastal storm front meeting city skyline lights at twilight")
     }
+    var zoomVisual by remember { mutableStateOf<ImageGenUiState.Success?>(null) }
 
     Column(
         modifier = Modifier
@@ -603,10 +674,38 @@ private fun VisualStudioPane(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Image, contentDescription = "Editorial Visual Studio", tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Aspect-Ratio Visual Studio", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Image, contentDescription = "Editorial Visual Studio", tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("4K UHD Visual Studio", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.HighQuality,
+                                contentDescription = "4K output ready",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = selectedResolution.pixelTarget,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                 }
 
                 OutlinedTextField(
@@ -618,6 +717,24 @@ private fun VisualStudioPane(
                         .fillMaxWidth()
                         .testTag("image_gen_prompt_input")
                 )
+
+                Text(
+                    text = "Output Resolution",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ImageResolutionOption.entries.forEach { resOption ->
+                        FilterChip(
+                            selected = selectedResolution == resOption,
+                            onClick = { onSelectResolution(resOption) },
+                            label = { Text("${resOption.label} (${resOption.pixelTarget})") },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("image_res_${resOption.code.lowercase()}")
+                        )
+                    }
+                }
 
                 Text(
                     text = "Aspect Ratio",
@@ -649,7 +766,7 @@ private fun VisualStudioPane(
                 ) {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = "Generate visual")
                     Spacer(Modifier.width(8.dp))
-                    Text("Generate ${selectedRatio.label} Visual")
+                    Text("Generate ${selectedResolution.code} (${selectedRatio.label}) Visual")
                 }
             }
         }
@@ -657,7 +774,7 @@ private fun VisualStudioPane(
         when (imageState) {
             ImageGenUiState.Idle -> {
                 Text(
-                    text = "Choose an aspect ratio (1:1 through 21:9) and generate custom newsroom visuals powered by Gemini.",
+                    text = "Choose output resolution (1K, 2K QHD, or 4K UHD 4096px) and aspect ratio (1:1 through 21:9) powered by Gemini.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -676,7 +793,7 @@ private fun VisualStudioPane(
                             CircularProgressIndicator()
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "Synthesizing ${selectedRatio.label} artwork (30–60s)…",
+                                text = "Synthesizing ${selectedResolution.label} ${selectedRatio.label} artwork (30–60s)…",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -690,21 +807,80 @@ private fun VisualStudioPane(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
-                        Image(
-                            bitmap = imageState.bitmap.asImageBitmap(),
-                            contentDescription = "Generated editorial visual (${imageState.aspectRatio.label})",
-                            contentScale = ContentScale.Fit,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .clip(RoundedCornerShape(20.dp))
-                        )
-                        Text(
-                            text = "Generated • Aspect ${imageState.aspectRatio.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                                .clickable { zoomVisual = imageState }
+                        ) {
+                            Image(
+                                bitmap = imageState.bitmap.asImageBitmap(),
+                                contentDescription = "Generated ${imageState.resolution.label} editorial visual (${imageState.aspectRatio.label})",
+                                contentScale = ContentScale.Fit,
+                                filterQuality = uhdProfile.imageFilterQuality,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                            Surface(
+                                color = androidx.compose.ui.graphics.Color(0xB3091020),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ZoomIn,
+                                        contentDescription = "Inspect in 4K viewer",
+                                        tint = androidx.compose.ui.graphics.Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "${imageState.bitmap.width}×${imageState.bitmap.height}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = androidx.compose.ui.graphics.Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${imageState.resolution.label} • ${imageState.aspectRatio.label} • ${imageState.bitmap.width}×${imageState.bitmap.height} px",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    ReportExporter.exportBitmapPngAndShare(
+                                        context = context,
+                                        bitmap = imageState.bitmap,
+                                        label = "${imageState.resolution.code} Editorial Visual"
+                                    ).onFailure {
+                                        Toast.makeText(context, "Unable to export PNG.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("export_4k_visual_button")
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Export PNG")
+                            }
+                        }
                     }
                 }
             }
@@ -724,6 +900,29 @@ private fun VisualStudioPane(
                 }
             }
         }
+
+        com.example.ui.components.Executive4kPosterExporterCard(
+            country = country,
+            weather = activeWeather,
+            baseBitmap = (imageState as? ImageGenUiState.Success)?.bitmap,
+            nowMillis = System.currentTimeMillis()
+        )
+    }
+
+    zoomVisual?.let { visual ->
+        UhdZoomableImageDialog(
+            title = "TriGlobe ${visual.resolution.label} Studio Render",
+            subtitle = "${visual.bitmap.width} × ${visual.bitmap.height} px • ${visual.aspectRatio.label}",
+            bitmap = visual.bitmap,
+            onExportPng = {
+                ReportExporter.exportBitmapPngAndShare(
+                    context = context,
+                    bitmap = visual.bitmap,
+                    label = "${visual.resolution.code} Studio Render"
+                )
+            },
+            onDismiss = { zoomVisual = null }
+        )
     }
 }
 

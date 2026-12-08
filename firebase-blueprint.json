@@ -9,6 +9,7 @@
         "displayName": { "type": "string", "description": "User display name." },
         "email": { "type": "string", "description": "Optional user email address." },
         "preferredCountry": { "type": "string", "description": "ISO 2-letter country code." },
+        "preferredState": { "type": "string", "description": "Optional preferred state or province name." },
         "languageCode": { "type": "string", "description": "ISO language code for UI and AI briefings." },
         "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"], "description": "Theme preference." },
         "biometricLockEnabled": { "type": "boolean", "description": "Whether BiometricPrompt protects sensitive panels." },
@@ -18,6 +19,7 @@
         "temperatureUnit": { "type": "string", "enum": ["C", "F"], "description": "Celsius or Fahrenheit." },
         "quietHoursStart": { "type": "integer", "description": "Quiet hours start hour (0-23)." },
         "quietHoursEnd": { "type": "integer", "description": "Quiet hours end hour (0-23)." },
+        "watchlistKeywordsCsv": { "type": "string", "description": "Optional comma-separated personal news watchlist keywords." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -53,6 +55,9 @@
         "videoUrl": { "type": "string", "description": "Optional video URL." },
         "sourceUrl": { "type": "string", "description": "Optional canonical article URL." },
         "tags": { "type": "array", "description": "Bounded list of up to 10 article tags." },
+        "personalNote": { "type": "string", "description": "Optional reader annotation synced across devices." },
+        "aiConciseSummary": { "type": "string", "description": "Optional cached Gemini article summary synced across devices." },
+        "readOffline": { "type": "boolean", "description": "Whether the saved article has been marked read." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },

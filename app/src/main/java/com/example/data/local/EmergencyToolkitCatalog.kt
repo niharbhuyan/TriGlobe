@@ -208,4 +208,114 @@ object EmergencyToolkitCatalog {
         val p = profileFor(country)
         return "Police ${p.policeNumber} • Med ${p.ambulanceNumber} • Plug ${p.plugType} (${p.voltageHz})"
     }
+
+    fun survivalPhraseCategories(country: CountryInfo): Map<String, List<PhraseItem>> {
+        val profile = profileFor(country)
+        val tag = profile.ttsLocaleTag
+        val food = when {
+            tag.startsWith("ja") -> listOf(
+                PhraseItem("allergy", "Food allergy (nuts/peanuts)", "ナッツアレルギーがあります。", "nat-tsu a-re-ru-gee ga a-ri-mas", tag),
+                PhraseItem("veg", "Vegetarian meal please", "ベジタリアン料理はありますか？", "be-ji-ta-ri-an ryo-ri wa a-ri-mas-ka", tag),
+                PhraseItem("bill", "Check / Bill please", "お会計をお願いします。", "o-kai-kei o o-ne-gai shi-mas", tag)
+            )
+            tag.startsWith("fr") -> listOf(
+                PhraseItem("allergy", "Food allergy (nuts/dairy)", "Je suis allergique aux noix et produits laitiers.", "zhuh swee ah-lehr-zheek oh nwah", tag),
+                PhraseItem("veg", "Vegetarian option", "Avez-vous un plat végétarien ?", "ah-vay voo un plah vay-zhay-tah-ryen", tag),
+                PhraseItem("bill", "Check / Bill please", "L'addition, s'il vous plaît.", "lah-dee-syon seel voo pleh", tag)
+            )
+            tag.startsWith("es") -> listOf(
+                PhraseItem("allergy", "Food allergy", "Tengo alergia alimentaria grave.", "ten-go ah-lehr-hee-ah", tag),
+                PhraseItem("veg", "Vegetarian option", "¿Tienen opciones vegetarianas?", "tyeh-nen op-syo-nes", tag),
+                PhraseItem("bill", "Check / Bill please", "La cuenta, por favor.", "lah kwen-tah por fah-vor", tag)
+            )
+            tag.startsWith("de") -> listOf(
+                PhraseItem("allergy", "Food allergy", "Ich habe eine Lebensmittelallergie.", "ikh hah-beh eye-neh al-lehr-gee", tag),
+                PhraseItem("veg", "Vegetarian option", "Haben Sie vegetarische Gerichte?", "hah-ben zee veh-geh-tah-ri-sheh", tag),
+                PhraseItem("bill", "Check / Bill please", "Die Rechnung, bitte.", "dee rekh-noong bit-teh", tag)
+            )
+            tag.startsWith("hi") -> listOf(
+                PhraseItem("allergy", "Food allergy", "मुझे खाने से एलर्जी है।", "mu-jhe khaa-ne se e-ler-jee hai", tag),
+                PhraseItem("veg", "Vegetarian food", "क्या शुद्ध शाकाहारी खाना मिलेगा?", "kya shudh shaa-kaa-haa-ree khaa-na", tag),
+                PhraseItem("bill", "Check / Bill please", "कृपया बिल दे दीजिए।", "krip-ya bil de dee-ji-ye", tag)
+            )
+            tag.startsWith("it") -> listOf(
+                PhraseItem("allergy", "Food allergy", "Ho una grave allergia alimentare.", "oh oo-nah ah-lehr-jee-ah", tag),
+                PhraseItem("veg", "Vegetarian option", "Avete piatti vegetariani?", "ah-veh-teh pyah-tee veh-jeh-tah-ryah-nee", tag),
+                PhraseItem("bill", "Check / Bill please", "Il conto, per favore.", "eel kon-toh per fah-vo-reh", tag)
+            )
+            tag.startsWith("ko") -> listOf(
+                PhraseItem("allergy", "Food allergy", "음식 알레르기가 있어요.", "eum-sik al-le-reu-gi-ga is-seo-yo", tag),
+                PhraseItem("veg", "Vegetarian option", "채식 메뉴가 있나요?", "chae-sik me-nyu-ga in-na-yo", tag),
+                PhraseItem("bill", "Check / Bill please", "계산서 부탁드립니다.", "gye-san-seo bu-tak-deu-rim-ni-da", tag)
+            )
+            tag.startsWith("pt") -> listOf(
+                PhraseItem("allergy", "Food allergy", "Tenho alergia alimentar grave.", "ten-yoo ah-lehr-zhee-ah", tag),
+                PhraseItem("veg", "Vegetarian option", "Vocês têm opções vegetarianas?", "vo-ses tem op-soys", tag),
+                PhraseItem("bill", "Check / Bill please", "A conta, por favor.", "ah kon-tah por fah-vor", tag)
+            )
+            else -> listOf(
+                PhraseItem("allergy", "Food allergy", "I have a serious food allergy—no nuts or shellfish please.", "ser-ee-us food al-er-jee", tag),
+                PhraseItem("veg", "Vegetarian option", "Could you recommend a vegetarian dish?", "vej-eh-tair-ee-an dish", tag),
+                PhraseItem("bill", "Check / Bill please", "May I have the bill please?", "may eye hav the bil", tag)
+            )
+        }
+
+        val transit = when {
+            tag.startsWith("ja") -> listOf(
+                PhraseItem("airport", "To the airport", "空港までお願いします。", "koo-ko ma-de o-ne-gai shi-mas", tag),
+                PhraseItem("station", "Nearest train station", "一番近い駅はどこですか？", "i-chi-ban chi-kai e-ki wa do-ko des-ka", tag),
+                PhraseItem("stop", "Stop here please", "ここで止めてください。", "ko-ko de to-me-te koo-dah-sai", tag)
+            )
+            tag.startsWith("fr") -> listOf(
+                PhraseItem("airport", "To the airport", "À l'aéroport, s'il vous plaît.", "ah lah-eh-ro-por seel voo pleh", tag),
+                PhraseItem("station", "Nearest metro/train", "Où est la station de métro la plus proche ?", "oo eh lah stah-syon duh meh-tro", tag),
+                PhraseItem("stop", "Stop here please", "Arrêtez-vous ici, s'il vous plaît.", "ah-reh-tay voo ee-see", tag)
+            )
+            tag.startsWith("es") -> listOf(
+                PhraseItem("airport", "To the airport", "Al aeropuerto, por favor.", "ahl ah-eh-ro-pwehr-toh", tag),
+                PhraseItem("station", "Nearest station", "¿Dónde está la estación de metro más cercana?", "don-deh es-tah lah es-tah-syon", tag),
+                PhraseItem("stop", "Stop here please", "Pare aquí, por favor.", "pah-reh ah-kee por fah-vor", tag)
+            )
+            tag.startsWith("hi") -> listOf(
+                PhraseItem("airport", "To the airport", "कृपया एयरपोर्ट ले चलिए।", "krip-ya air-port le cha-li-ye", tag),
+                PhraseItem("station", "Nearest metro/station", "पास का मेट्रो स्टेशन कहाँ है?", "paas ka met-ro stay-shun ka-haan hai", tag),
+                PhraseItem("stop", "Stop here please", "कृपया यहीं रोक दीजिए।", "krip-ya ya-heen rok dee-ji-ye", tag)
+            )
+            else -> listOf(
+                PhraseItem("airport", "To the airport", "Please take me to the international airport.", "tayk mee to air-port", tag),
+                PhraseItem("station", "Nearest station", "Where is the nearest metro or rail station?", "wair iz the stay-shun", tag),
+                PhraseItem("stop", "Stop here please", "Please stop right here. Thank you!", "pleez stop rite heer", tag)
+            )
+        }
+
+        val hotelShop = when {
+            tag.startsWith("ja") -> listOf(
+                PhraseItem("checkin", "Hotel check-in", "予約しています。チェックインお願いします。", "yo-ya-ku shi-te i-mas", tag),
+                PhraseItem("price", "How much is this?", "これはいくらですか？", "ko-re wa i-ku-ra des-ka", tag),
+                PhraseItem("card", "Do you take card?", "クレジットカードは使えますか？", "ku-re-jit-to kaa-do wa tsu-ka-e-mas-ka", tag)
+            )
+            tag.startsWith("fr") -> listOf(
+                PhraseItem("checkin", "Hotel check-in", "J'ai une réservation à ce nom.", "zhay oon ray-zehr-vah-syon", tag),
+                PhraseItem("price", "How much is this?", "Combien coûte ceci ?", "kom-byen koot suh-see", tag),
+                PhraseItem("card", "Card payment", "Acceptez-vous la carte bancaire ?", "ak-sep-tay voo lah kart", tag)
+            )
+            tag.startsWith("es") -> listOf(
+                PhraseItem("checkin", "Hotel check-in", "Tengo una reserva a mi nombre.", "ten-go oo-nah reh-sehr-vah", tag),
+                PhraseItem("price", "How much is this?", "¿Cuánto cuesta esto?", "kwan-toh kwes-tah es-toh", tag),
+                PhraseItem("card", "Card payment", "¿Aceptan tarjeta de crédito?", "ah-sep-tan tar-heh-tah", tag)
+            )
+            else -> listOf(
+                PhraseItem("checkin", "Hotel check-in", "Hello, I have a hotel reservation under my name.", "ho-tel rez-er-vay-shun", tag),
+                PhraseItem("price", "How much is this?", "How much does this cost in local currency?", "how much duz this kost", tag),
+                PhraseItem("card", "Card payment", "Do you accept contactless card payment?", "kon-takt-les kard pay-ment", tag)
+            )
+        }
+
+        return linkedMapOf(
+            "Emergency" to profile.phrases,
+            "Food & Allergies" to food,
+            "Transit & Taxi" to transit,
+            "Hotel & Shop" to hotelShop
+        )
+    }
 }

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.CachedArticleEntity
+import com.example.data.local.CountryCatalog
 import com.example.data.local.GlobalWorldDirectory
 import com.example.util.ArticleShareFormat
 import com.example.util.ArticleShareHelper
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.unit.dp
 import com.example.data.local.MeridianDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -957,5 +959,874 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("geospatial_interactive_canvas").assertExists()
   }
+
+  @Test
+  fun `world news dao, weather cache dao, offline repository, and gemini news weather repository work end to end`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = MeridianDatabase.getInstance(context)
+    val offlineRepo = com.example.data.local.OfflineNewsWeatherRepository(
+      worldNewsDao = db.worldNewsDao(),
+      weatherCacheDao = db.weatherCacheDao()
+    )
+
+    val now = 1_750_000_000_000L
+    val article = CachedArticleEntity(
+      id = "world_dao_test_1",
+      countryCode = "CA",
+      title = "Arctic Atmospheric Observatory Upgrades Storm Telemetry",
+      summary = "High-latitude weather stations expand real-time satellite downlink coverage.",
+      offlineBody = "Full offline dispatch body detailing Arctic storm monitoring upgrades across northern stations.",
+      category = "Science",
+      tagsCsv = "arctic,weather,science",
+      imageUrl = null,
+      videoUrl = null,
+      sourceName = "Northern Wire",
+      sourceUrl = "https://example.org/ca/1",
+      publishedAtMillis = now,
+      fetchedAtMillis = now
+    )
+
+    offlineRepo.cacheWorldNews(listOf(article))
+    offlineRepo.saveArticleSummary(article.id, "Arctic stations upgraded storm telemetry for faster forecasts.", now)
+    offlineRepo.setArticleBookmark(article.id, true, now)
+
+    // Re-syncing fresh remote article without local summary/bookmark must preserve local state
+    val resynced = offlineRepo.cacheWorldNews(listOf(article.copy(summary = "Updated remote summary")))
+    assertEquals(1, resynced.size)
+    assertTrue(resynced.first().bookmarked)
+    assertEquals("Arctic stations upgraded storm telemetry for faster forecasts.", resynced.first().aiConciseSummary)
+
+    // Offline search and TTL staleness checks
+    val searchHits = offlineRepo.searchOfflineNews("CA", "Arctic").first()
+    assertTrue(searchHits.any { it.id == article.id })
+    assertFalse(offlineRepo.isNewsCacheStale("CA", nowMillis = now + 60_000L))
+    assertTrue(offlineRepo.isNewsCacheStale("CA", nowMillis = now + 20 * 60_000L))
+
+    // WeatherCacheDao caching + AI weather insight persistence across weather refreshes
+    val weather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "CA",
+      cityName = "Ottawa",
+      latitude = 45.4215,
+      longitude = -75.6972,
+      tempCelsius = 14.0,
+      feelsLikeCelsius = 12.5,
+      weatherCode = 2,
+      conditionLabel = "Partly Cloudy",
+      humidityPct = 58,
+      windKph = 16.0,
+      uvIndex = 4.0,
+      severeAlertTitle = null,
+      severeAlertSeverity = null,
+      hourlyTempsCsv = "11,13,14,15,12",
+      fetchedAtMillis = now
+    )
+    offlineRepo.cacheWeather(weather)
+    offlineRepo.saveWeatherInsight("CA", "Crisp and breezy in Ottawa — pack a light windbreaker for late afternoon.", now)
+
+    // Refreshing telemetry with empty insight preserves the cached AI weather insight
+    val refreshedWeather = offlineRepo.cacheWeather(weather.copy(tempCelsius = 15.0, fetchedAtMillis = now + 60_000L))
+    assertEquals("Crisp and breezy in Ottawa — pack a light windbreaker for late afternoon.", refreshedWeather.aiWeatherInsight)
+    assertFalse(offlineRepo.isWeatherCacheStale("CA", nowMillis = now + 120_000L))
+    assertTrue(offlineRepo.isWeatherCacheStale("CA", nowMillis = now + 30 * 60_000L))
+
+    // GeminiNewsWeatherRepository lazy instantiation + prompt & structured JSON parsers
+    val geminiNewsWeatherRepo = com.example.data.ai.GeminiNewsWeatherRepository(offlineRepo)
+    assertEquals("GeminiNewsWeatherRepository", geminiNewsWeatherRepo::class.java.simpleName)
+    val caInfo = com.example.data.local.CountryCatalog.byCode("CA")
+    val weatherPromptF = com.example.data.ai.GeminiNewsWeatherRepository.buildWeatherInsightPrompt(
+      weather = refreshedWeather,
+      country = caInfo,
+      tempUnit = "F",
+      languageName = "English"
+    )
+    assertTrue(weatherPromptF.contains("Ottawa"))
+    assertTrue(weatherPromptF.contains("°F"))
+
+    val parsedNews = com.example.data.ai.GeminiNewsWeatherRepository.parseStructuredNewsSummaryJson(
+      """{"headlineTakeaway":"Arctic telemetry expanded.","keyPoints":["Faster storm alerts","Satellite downlink"],"regionalImpact":"Improves polar aviation safety.","toneLabel":"Informative"}"""
+    )
+    assertEquals("Arctic telemetry expanded.", parsedNews.headlineTakeaway)
+    assertEquals(2, parsedNews.keyPoints.size)
+    assertEquals("Informative", parsedNews.toneLabel)
+
+    val parsedWeather = com.example.data.ai.GeminiNewsWeatherRepository.parseStructuredWeatherInsightJson(
+      """{"naturalSummary":"Cool and clear.","comfortLevel":"Cool","clothingAdvice":"Wear a light jacket.","outdoorWindow":"Midday sun is mildest.","safetyNote":"No severe alerts."}"""
+    )
+    assertEquals("Cool", parsedWeather.comfortLevel)
+    assertEquals("Wear a light jacket.", parsedWeather.clothingAdvice)
+
+    // Clean up test bookmark flag
+    offlineRepo.setArticleBookmark(article.id, false, 0L)
+
+    // Verify Pulse Dashboard weather insight panel renders cleanly
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("weather_clock_hero_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("weather_insight_panel").assertExists()
+    composeTestRule.onNodeWithTag("weather_insight_trigger_button").assertExists()
+  }
+
+  @Test
+  fun `google sign in control card and cloud sync models support preferences and offline cache`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val firestoreDbId = context.getString(R.string.firestore_database_id)
+    assertTrue("Expected non-empty firestore_database_id", firestoreDbId.isNotBlank())
+
+    val profile = com.example.data.cloud.UserProfile(
+      userId = "user_sync_test",
+      displayName = "Alex Mercer",
+      email = "alex@example.com",
+      preferredCountry = "IN",
+      preferredState = "DL",
+      watchlistKeywordsCsv = "monsoon,ai,aviation",
+      languageCode = "en",
+      temperatureUnit = "C",
+      themeMode = "DARK"
+    )
+    assertEquals("DL", profile.preferredState)
+    assertEquals("monsoon,ai,aviation", profile.watchlistKeywordsCsv)
+
+    val bookmark = com.example.data.cloud.CloudBookmark(
+      id = "art_offline_sync_1",
+      userId = "user_sync_test",
+      title = "Global Satellite Weather Network Expands",
+      summary = "Real-time atmospheric sensors go live.",
+      offlineBody = "Complete offline article body cached for flight.",
+      personalNote = "Review before Tokyo departure",
+      aiConciseSummary = "Satellite upgrades boost forecast accuracy.",
+      readOffline = true
+    )
+    assertEquals("Review before Tokyo departure", bookmark.personalNote)
+    assertEquals("Satellite upgrades boost forecast accuracy.", bookmark.aiConciseSummary)
+    assertTrue(bookmark.readOffline)
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("account_google_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("account_google_card").assertExists()
+    composeTestRule.onNodeWithTag("control_google_sign_in_button").assertExists()
+  }
+
+  @Test
+  fun `settings screen toggles theme and notifications and clears room cache safely`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = MeridianDatabase.getInstance(context)
+    val now = 1_760_000_000_000L
+
+    // Seed an ephemeral cached article, a bookmarked article, and a weather row in Room
+    val ephemeralArticle = CachedArticleEntity(
+      id = "settings_cache_ephemeral_1",
+      countryCode = "DE",
+      title = "Ephemeral Berlin Briefing",
+      summary = "Should be removed when Room cache is cleared.",
+      offlineBody = "Body text",
+      category = "World",
+      tagsCsv = "de,world",
+      imageUrl = null,
+      videoUrl = null,
+      sourceName = "QA Desk",
+      sourceUrl = null,
+      publishedAtMillis = now,
+      fetchedAtMillis = now,
+      bookmarked = false
+    )
+    val bookmarkedArticle = ephemeralArticle.copy(
+      id = "settings_cache_bookmark_1",
+      title = "Saved Offline Bookmark",
+      bookmarked = true,
+      bookmarkedAtMillis = now
+    )
+    val cachedWeather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "DE",
+      cityName = "Berlin",
+      latitude = 52.52,
+      longitude = 13.405,
+      tempCelsius = 16.0,
+      feelsLikeCelsius = 15.0,
+      weatherCode = 1,
+      conditionLabel = "Mainly Clear",
+      humidityPct = 52,
+      windKph = 11.0,
+      uvIndex = 3.5,
+      severeAlertTitle = null,
+      severeAlertSeverity = null,
+      hourlyTempsCsv = "14,15,16",
+      fetchedAtMillis = now
+    )
+    db.worldNewsDao().upsertArticles(listOf(ephemeralArticle, bookmarkedArticle))
+    db.weatherCacheDao().upsertWeather(cachedWeather)
+
+    // Navigate to Control Panel -> open dedicated SettingsScreen
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("open_settings_screen_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // 1. Switch Light / Dark / System themes
+    composeTestRule.onNodeWithTag("settings_theme_card").assertExists()
+    composeTestRule.onNodeWithTag("settings_theme_dark").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_theme_light").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_dark_mode_switch").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // 2. Toggle notification preferences
+    composeTestRule.onNodeWithTag("settings_screen_list")
+      .performScrollToNode(hasTestTag("settings_notifications_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_toggle_severe_weather").assertExists().performClick()
+    composeTestRule.onNodeWithTag("settings_toggle_breaking_news").assertExists().performClick()
+    composeTestRule.onNodeWithTag("settings_quiet_hours_0_0").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // 3. Clear cached Room database data via confirmation dialog
+    composeTestRule.onNodeWithTag("settings_screen_list")
+      .performScrollToNode(hasTestTag("settings_room_cache_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_room_cache_card").assertExists()
+    composeTestRule.onNodeWithTag("settings_screen_list")
+      .performScrollToNode(hasTestTag("settings_clear_cache_button"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_clear_cache_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_clear_cache_dialog").assertExists()
+    composeTestRule.onNodeWithTag("settings_confirm_clear_cache_button").performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 5000) {
+      composeTestRule.onAllNodesWithTag("settings_cache_clear_result_banner")
+        .fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Verify ephemeral article & weather cache cleared while bookmark preserved
+    assertEquals(null, db.worldNewsDao().getArticleById(ephemeralArticle.id))
+    assertEquals(null, db.weatherCacheDao().getWeatherSync("DE"))
+    assertTrue(
+      "Saved offline bookmark should be preserved when includeBookmarks is false",
+      db.worldNewsDao().getArticleById(bookmarkedArticle.id) != null
+    )
+
+    // Clean up test bookmark and verify back navigation
+    db.worldNewsDao().setBookmark(bookmarkedArticle.id, false, 0L)
+    db.worldNewsDao().clearUnbookmarkedArticles()
+
+    composeTestRule.onNodeWithTag("settings_screen_list")
+      .performScrollToNode(hasTestTag("settings_header_banner"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_back_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("control_panel_list").assertExists()
+  }
+
+  @Test
+  fun `airport radar, public holidays, visa, cost tipping, smart packing, and daily world quiz engines work end to end`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val remote = com.example.data.remote.AirportAndHolidayRemoteSource()
+    val jp = com.example.data.local.CountryCatalog.byCode("JP")
+    val jpHub = com.example.data.remote.AirportAndHolidayRemoteSource.hubsForCountry(jp).first()
+    assertEquals("HND", jpHub.iataCode)
+
+    // 1. Airport Delay Radar telemetry parsing & delay risk classification
+    val stormRadar = remote.parseAirportTelemetryJson(
+      hub = jpHub,
+      jsonText = """{"current":{"temperature_2m":17.5,"wind_speed_10m":42.0,"wind_gusts_10m":72.0,"visibility":900.0,"weather_code":95,"precipitation":12.0}}""",
+      nowMillis = 1_760_000_000_000L
+    )
+    assertEquals(com.example.data.remote.AirportDelayRisk.GROUND_STOP_WATCH, stormRadar.delayRisk)
+    assertEquals("Thunderstorm", stormRadar.conditionLabel)
+
+    val clearRadar = remote.parseAirportTelemetryJson(
+      hub = jpHub,
+      jsonText = """{"current":{"temperature_2m":21.0,"wind_speed_10m":8.0,"wind_gusts_10m":12.0,"visibility":10000.0,"weather_code":0,"precipitation":0.0}}""",
+      nowMillis = 1_760_000_000_000L
+    )
+    assertEquals(com.example.data.remote.AirportDelayRisk.ON_TIME, clearRadar.delayRisk)
+
+    // 2. Public Holidays Nager.Date JSON parser & API-24-safe IsoDateCompat date math
+    val parsedHolidays = remote.parseNagerHolidaysJson(
+      jsonText = """[{"date":"2026-12-25","localName":"Christmas Day","name":"Christmas Day","types":["Public","Bank"]}]""",
+      countryCode = "US",
+      todayIso = "2026-12-06"
+    )
+    assertEquals(1, parsedHolidays.size)
+    assertEquals(19L, parsedHolidays.first().daysUntil)
+    assertTrue(parsedHolidays.first().isBankClosure)
+    assertEquals("2026-12-05", com.example.util.IsoDateCompat.minusDays("2026-12-06", 1))
+    assertEquals(null, com.example.util.IsoDateCompat.daysBetween("2026-02-30", "2026-03-01"))
+    assertTrue(com.example.data.remote.AirportAndHolidayRemoteSource.workweekForCountry("SA").contains("Fri–Sat"))
+
+    // 3. Offline Visa/Customs & Cost-of-Living/Tipping catalogs
+    val usToJpVisa = com.example.data.local.VisaAndCostOfLivingCatalog.visaGuide("US", jp)
+    assertTrue(usToJpVisa.entryStatus.contains("Visa-Free"))
+    val jpCost = com.example.data.local.VisaAndCostOfLivingCatalog.costAndTippingGuide(jp)
+    assertEquals("JPY", jpCost.currencyCode)
+    assertTrue(jpCost.restaurantTippingRule.contains("Do NOT tip"))
+
+    // 4. Smart Packing List weather/plug adaptation & DataStore persistence
+    val rainyWeather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "JP",
+      cityName = "Tokyo",
+      latitude = 35.6762,
+      longitude = 139.6503,
+      tempCelsius = 14.0,
+      feelsLikeCelsius = 13.0,
+      weatherCode = 63,
+      conditionLabel = "Rain",
+      humidityPct = 85,
+      windKph = 18.0,
+      uvIndex = 2.0,
+      severeAlertTitle = null,
+      severeAlertSeverity = null,
+      hourlyTempsCsv = "13,14,15",
+      fetchedAtMillis = 1_760_000_000_000L
+    )
+    val packing = com.example.data.local.SmartPackingGenerator.generate(jp, rainyWeather, tripDays = 5, tripStyle = "Business")
+    assertTrue("Rainy forecast should inject umbrella", packing.items.any { it.id == "wx_umbrella" && it.weatherTriggered })
+    assertTrue("Business style should inject blazer", packing.items.any { it.id == "style_blazer" })
+
+    val suiteRepo = com.example.data.local.GlobalTravelSuiteRepository(context)
+    suiteRepo.savePackingState(packing)
+    suiteRepo.saveAirportRadar("JP", listOf(clearRadar))
+    assertEquals("JP", suiteRepo.packingStateFlow.first()?.countryCode)
+    assertEquals("HND", suiteRepo.observeAirportRadar("JP").first().firstOrNull()?.iataCode)
+
+    // 5. Daily World Quiz deterministic generator & streak/XP persistence
+    val dailyQuestions = com.example.data.local.WorldQuizEngine.generateChallenge(dateSeedIso = "2026-12-06")
+    val nextDayQuestions = com.example.data.local.WorldQuizEngine.generateChallenge(dateSeedIso = "2026-12-07")
+    assertEquals(5, dailyQuestions.size)
+    assertTrue(dailyQuestions.all { it.correctIndex in it.options.indices })
+    assertFalse("Different dates should auto-generate different daily questions", dailyQuestions.map { it.prompt } == nextDayQuestions.map { it.prompt })
+
+    suiteRepo.recordQuizCompletion(correctCount = 4, totalQuestions = 5, isDailyChallenge = true, todayIso = "2026-12-06")
+    val quizStats = suiteRepo.quizStatsFlow.first()
+    assertTrue(quizStats.totalXp >= 80)
+    assertTrue(quizStats.currentStreak >= 1)
+  }
+
+  @Test
+  fun `new travel hub cards, smart packing card, and ai voice interpreter tab render cleanly across screens`() {
+    composeTestRule.waitForIdle()
+
+    // 1. Explore: Airport Radar & Holidays, Visa & Cost, and Daily World Quiz cards
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("airport_radar_and_holidays_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("public_holidays_tab").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("visa_cost_tipping_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("cost_tipping_tab").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("world_quiz_challenge_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_quiz_option_0").assertExists()
+
+    // 2. Saved: Smart Packing Checklist card
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("smart_packing_list_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("packing_days_10").assertExists()
+
+    // 3. AI Lab: 4th tab Voice Travel Interpreter
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_tab_3").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_voice_interpreter_pane").assertExists()
+    composeTestRule.onNodeWithTag("interpreter_swap_direction_button").assertExists().performClick()
+    composeTestRule.onNodeWithTag("interpreter_phrase_input").assertExists()
+  }
+
+  @Test
+  fun `travel passport, safety guide, moon phases, countdowns, and vision or itinerary parsers work end to end`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val jp = CountryCatalog.byCode("JP")
+    val ind = CountryCatalog.byCode("IN")
+
+    // 1. City Safety, Tap-Water, Transit & Cultural Etiquette Catalog
+    val jpSafety = com.example.data.local.CitySafetyAndTransitCatalog.guideFor(jp)
+    val inSafety = com.example.data.local.CitySafetyAndTransitCatalog.guideFor(ind)
+    assertEquals(com.example.data.local.TapWaterSafety.SAFE, jpSafety.tapWaterSafety)
+    assertEquals(com.example.data.local.TapWaterSafety.BOTTLED_ONLY, inSafety.tapWaterSafety)
+    assertTrue(jpSafety.rideHailingApps.isNotEmpty())
+    assertTrue(jpSafety.culturalDos.isNotEmpty() && jpSafety.culturalDonts.isNotEmpty())
+
+    // 2. Categorized Offline Survival Phrasebook
+    val categories = com.example.data.local.EmergencyToolkitCatalog.survivalPhraseCategories(jp)
+    assertTrue(categories.keys.containsAll(listOf("Emergency", "Food & Allergies", "Transit & Taxi", "Hotel & Shop")))
+    assertTrue(categories["Food & Allergies"]!!.isNotEmpty())
+
+    // 3. Solar Arc, UV Burn Time & 4-Day Moon Phase Astronomy Forecast
+    val skyPlan = com.example.util.JetLagAndSkyPlanner.deriveSkyPhotographyAndUvPlan(jp, weather = null)
+    assertEquals(4, skyPlan.moonForecast.size)
+    assertTrue(skyPlan.sunProgressFraction in 0f..1f)
+    assertTrue(skyPlan.nextEventCountdown.isNotBlank())
+    assertTrue(skyPlan.uvBurnTimeSummary.isNotBlank())
+
+    // 4. Travel Passport, Badges, Trip Countdowns & Jet-Lag Reminder Persistence
+    val expRepo = com.example.data.local.TravelExperienceRepository(context)
+    expRepo.upsertPassportStamp("JP", "VISITED", "2025", "Autumn foliage in Kyoto")
+    expRepo.upsertPassportStamp("AU", "VISITED", "2026", "Sydney Opera House")
+    expRepo.upsertPassportStamp("FR", "BUCKET")
+    val passport = expRepo.passportFlow.first()
+    assertTrue("JP" in passport.visitedCodes && "AU" in passport.visitedCodes)
+    assertTrue("FR" in passport.bucketCodes)
+    assertTrue(passport.badges().first { it.id == "first_stamp" }.unlocked)
+    assertTrue(passport.badges().first { it.id == "hemisphere_hopper" }.unlocked)
+
+    val trip = expRepo.addTripCountdown("Tokyo Spring Trip", "JP", daysFromNow = 5, fxCurrencyCode = "JPY", fxTargetRate = 150.0)
+    expRepo.toggleTripChecklist(trip.id, "passport")
+    val savedTrips = expRepo.tripCountdownsFlow.first()
+    assertTrue(savedTrips.any { it.id == trip.id && it.passportChecked && it.daysRemaining() >= 4 })
+
+    expRepo.saveJetLagReminderConfig(
+      com.example.data.local.JetLagReminderConfig(enabled = true, originCode = "US", destinationCode = "JP", leadDays = 2, usualBedtimeHour = 22)
+    )
+    assertTrue(expRepo.jetLagReminderFlow.first().enabled)
+
+    // 5. Gemini Vision Menu/Receipt JSON Parser + USD FX Conversion
+    val sampleReceiptJson = """
+      {
+        "headline": "Ichiran Ramen Shibuya",
+        "summary": "Classic tonkotsu ramen meal with extra noodles.",
+        "detectedCurrency": "JPY",
+        "totalAmountLocal": 3040.0,
+        "expenseCategory": "Dining",
+        "dietaryAndSafetyAlerts": ["Contains pork broth", "Contains wheat/gluten"],
+        "items": [
+          {"originalText": "天然とんこつラーメン", "translatedText": "Natural Tonkotsu Ramen", "localPrice": 1520.0, "note": "Rich pork broth"}
+        ]
+      }
+    """.trimIndent()
+    val scanResult = com.example.data.ai.GeminiIntelligenceRepository.parsePhotoScanJson(
+      rawJson = sampleReceiptJson,
+      scanMode = com.example.data.ai.TravelPhotoScanMode.RECEIPT,
+      fallbackCurrency = "JPY",
+      liveRatesPerUsd = mapOf("JPY" to 152.0)
+    )
+    assertEquals("Ichiran Ramen Shibuya", scanResult.headline)
+    assertEquals(20.0, scanResult.totalUsdEquivalent, 0.05)
+    assertEquals(2, scanResult.dietaryAndSafetyAlerts.size)
+    assertEquals(1, scanResult.items.size)
+
+    // 6. Structured Gemini AI Day-by-Day Itinerary JSON Parser & Persistence
+    val sampleItinJson = """
+      {
+        "title": "2-Day Tokyo Cultural Escape",
+        "daylightTip": "Visit Senso-ji before 08:00 and catch golden hour at Shibuya Sky.",
+        "holidayNote": "Check national Monday museum closures.",
+        "days": [
+          {
+            "dayNumber": 1,
+            "themeTitle": "Historic Asakusa & Modern Shibuya",
+            "weatherNote": "Carry a light rain shell for afternoon drizzle.",
+            "activities": [
+              {"timeSlot": "Morning", "title": "Senso-ji Temple", "detail": "Explore Nakamise shopping street early."},
+              {"timeSlot": "Afternoon", "title": "Meiji Jingu Shrine", "detail": "Forested walk near Harajuku station."},
+              {"timeSlot": "Evening", "title": "Shibuya Crossing", "detail": "Watch sunset glow from Shibuya Sky."}
+            ]
+          }
+        ]
+      }
+    """.trimIndent()
+    val itinerary = com.example.data.ai.GeminiIntelligenceRepository.parseItineraryJson(sampleItinJson, jp, 2, "Culture")
+    expRepo.saveItinerary(itinerary)
+    val storedItins = expRepo.itinerariesFlow.first()
+    assertTrue(storedItins.any { it.title == "2-Day Tokyo Cultural Escape" && it.days.first().activities.size == 3 })
+  }
+
+  @Test
+  fun `new passport scratch map, safety transit guide, countdowns, scanner, and itinerary tabs render cleanly`() {
+    composeTestRule.waitForIdle()
+
+    // 1. Explore: Upgraded Solar Arc & Moon Calendar, City Safety/Water/Transit, and Travel Passport Scratch Map
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("golden_hour_stargazing_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("solar_arc_canvas").assertExists()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("city_safety_transit_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tap_water_safety_badge").assertExists()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("travel_passport_scratch_map_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("passport_scratch_map_canvas").assertExists()
+
+    // 2. Saved: Trip Countdown & Auto-Alerts + AI Trip Itinerary cards
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("trip_countdown_alerts_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("trip_countdown_add_button").assertExists()
+
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("ai_trip_itinerary_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("generate_itinerary_button").assertExists()
+
+    // 3. AI Lab: Tab 4 (Vision Menu/Receipt Scanner) & Tab 5 (Itinerary Planner)
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_studio_tabs")
+      .performScrollToNode(hasTestTag("ai_tab_4"))
+    composeTestRule.onNodeWithTag("ai_tab_4").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_menu_receipt_scanner_pane").assertExists()
+    composeTestRule.onNodeWithTag("scanner_mode_receipt").assertExists().performClick()
+
+    composeTestRule.onNodeWithTag("ai_studio_tabs")
+      .performScrollToNode(hasTestTag("ai_tab_5"))
+    composeTestRule.onNodeWithTag("ai_tab_5").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_trip_itinerary_card").assertExists()
+  }
+
+  @Test
+  fun `room world clock repository, multi-api ingestion logs, rbac matrix, and encryption specs work offline`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = MeridianDatabase.getInstance(context)
+    val clockRepo = com.example.data.local.WorldClockRepository(db.worldClockDao())
+    val ingestionDao = db.apiIngestionDao()
+
+    // 1. World Clock Room CRUD: Add, Label, Reorder, Remove
+    val france = CountryCatalog.byCode("FR")
+    val brazil = CountryCatalog.byCode("BR")
+    clockRepo.addOrPinTimeZone(france, "Paris HQ")
+    clockRepo.addOrPinTimeZone(brazil, "Rio Office")
+
+    val savedAfterAdd = clockRepo.pinnedClocksFlow.first()
+    assertTrue(savedAfterAdd.any { it.zoneId == france.zoneId && it.customLabel == "Paris HQ" })
+    assertTrue(savedAfterAdd.any { it.zoneId == brazil.zoneId && it.customLabel == "Rio Office" })
+
+    clockRepo.updateCustomLabel(france.zoneId, "EU Hub")
+    val updatedFrance = db.worldClockDao().getClockByZoneId(france.zoneId)
+    assertEquals("EU Hub", updatedFrance?.customLabel)
+
+    val beforeMoveIdx = clockRepo.pinnedClocksFlow.first().indexOfFirst { it.zoneId == brazil.zoneId }
+    assertTrue(beforeMoveIdx > 0)
+    clockRepo.moveClock(brazil.zoneId, moveUp = true)
+    val afterMoveIdx = clockRepo.pinnedClocksFlow.first().indexOfFirst { it.zoneId == brazil.zoneId }
+    assertEquals(beforeMoveIdx - 1, afterMoveIdx)
+
+    clockRepo.removeTimeZone(brazil.zoneId)
+    assertTrue(db.worldClockDao().getClockByZoneId(brazil.zoneId) == null)
+
+    // 2. Automated Multi-API Ingestion Telemetry Log persistence in Room
+    val now = System.currentTimeMillis()
+    val receipt = com.example.data.local.ApiIngestionLogEntity(
+      id = "test_auto_sync_$now",
+      providerName = "Open-Meteo Weather API",
+      apiCategory = "WEATHER",
+      regionCode = "FR",
+      status = "SUCCESS",
+      recordsIngested = 1,
+      latencyMs = 142L,
+      cacheTtlSeconds = 900,
+      triggerSource = "AUTO_WORKMANAGER",
+      checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest("FR:$now"),
+      ingestedAtMillis = now
+    )
+    ingestionDao.insertLog(receipt)
+    val logs = ingestionDao.getRecentLogsSync(10)
+    assertTrue(logs.any { it.id == receipt.id && it.triggerSource == "AUTO_WORKMANAGER" })
+
+    // 3. Multi-API Schemas, 3-Tier Cache Policy, 4-Tier RBAC, Encryption & MET Norway Failover Parser
+    assertEquals(6, com.example.data.local.MultiApiIngestionArchitectureCatalog.connectorSpecs.size)
+    assertEquals(3, com.example.data.local.MultiApiIngestionArchitectureCatalog.offlineCacheTiers.size)
+    assertEquals(4, com.example.security.RbacRole.entries.size)
+    assertTrue(com.example.security.RbacRole.entries.all { it.firestoreRulesEnforcement.isNotBlank() })
+    assertEquals(4, com.example.security.BiometricSecurityManager.encryptionProtocols.size)
+
+    val sampleMetNorwayJson = """
+      {
+        "properties": {
+          "timeseries": [
+            {
+              "data": {
+                "instant": { "details": { "air_temperature": 18.5, "relative_humidity": 64.0, "wind_speed": 4.0 } },
+                "next_1_hours": { "summary": { "symbol_code": "partlycloudy_day" } }
+              }
+            }
+          ]
+        }
+      }
+    """.trimIndent()
+    val failoverWeather = com.example.data.remote.WeatherApiService().parseMetNorwayJson(sampleMetNorwayJson, france).getOrThrow()
+    assertEquals(18.5, failoverWeather.tempCelsius, 0.01)
+    assertEquals(64, failoverWeather.humidityPct)
+    assertEquals("Partly Cloudy", failoverWeather.conditionLabel)
+  }
+
+  @Test
+  fun `interactive world clock map and multi-api encryption architecture tabs render and interact cleanly`() {
+    composeTestRule.waitForIdle()
+
+    // 1. Explore tab: Interactive World Clock Map, Zoom & Search-to-Add Room persistence
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("interactive_world_clock_map_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_clock_timezone_canvas").assertExists()
+    composeTestRule.onNodeWithTag("world_clock_map_inspector").assertExists()
+    composeTestRule.onNodeWithTag("world_clock_map_filter_row")
+      .performScrollToNode(hasTestTag("world_clock_zoom_chip"))
+    composeTestRule.onNodeWithTag("world_clock_zoom_chip").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_clock_map_search_input").performTextInput("Singapore")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("world_clock_search_add_SG").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // 2. Control tab: Multi-API Ingestion & Encryption Protocols tab + 4-Tier RBAC tab
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("technical_architecture_security_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_ingestion_encryption").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ingestion_crypto_panel").assertExists()
+  }
+
+  @Test
+  fun `full app 4k uhd display config, coil cache pipeline, ai 4k resolution, and settings controls work end to end`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. 4K Hardware Display Profile vs Compact Handheld Profile
+    val uhd4kProfile = com.example.util.UhdDisplayResolver.buildProfile(
+      physicalWidthPx = 3840,
+      physicalHeightPx = 2160,
+      densityDpi = 480,
+      screenWidthDp = 1440,
+      isExpandedScreen = true,
+      uhd4kEnabled = true,
+      adaptive4kGridEnabled = true,
+      aiResolutionCode = "4K"
+    )
+    assertTrue(uhd4kProfile.is4kHardwareDisplay)
+    assertTrue(uhd4kProfile.isUltraWideViewport)
+    assertEquals(3, uhd4kProfile.gridColumns)
+    assertEquals(1360.dp, uhd4kProfile.maxContentWidthDp)
+    assertEquals(androidx.compose.ui.graphics.FilterQuality.High, uhd4kProfile.imageFilterQuality)
+
+    val phoneProfile = com.example.util.UhdDisplayResolver.buildProfile(
+      physicalWidthPx = 1080,
+      physicalHeightPx = 2400,
+      densityDpi = 420,
+      screenWidthDp = 411,
+      isExpandedScreen = false,
+      uhd4kEnabled = true,
+      adaptive4kGridEnabled = true,
+      aiResolutionCode = "4K"
+    )
+    assertFalse(phoneProfile.is4kHardwareDisplay)
+    assertEquals(1, phoneProfile.gridColumns)
+    assertEquals(840.dp, phoneProfile.maxContentWidthDp)
+
+    // 2. Gemini 4K Visual Resolution enum mapping
+    assertEquals(com.example.data.ai.ImageResolutionOption.RES_4K, com.example.data.ai.ImageResolutionOption.fromCode("4K"))
+    assertEquals("4096px", com.example.data.ai.ImageResolutionOption.RES_4K.pixelTarget)
+    assertEquals(com.example.data.ai.ImageResolutionOption.RES_2K, com.example.data.ai.ImageResolutionOption.fromCode("2K"))
+
+    // 3. Coil 4K Pipeline respects uhd4kEnabled & dataSaverMode
+    com.example.data.remote.CoilCacheProvider.initialize(context, uhd4kEnabled = true, dataSaverMode = false)
+    assertTrue(com.example.data.remote.CoilCacheProvider.isUhd4kActive)
+    com.example.data.remote.CoilCacheProvider.initialize(context, uhd4kEnabled = true, dataSaverMode = true)
+    assertFalse(com.example.data.remote.CoilCacheProvider.isUhd4kActive)
+    com.example.data.remote.CoilCacheProvider.initialize(context, uhd4kEnabled = true, dataSaverMode = false)
+
+    // 4. PreferencesRepository persists 4K preferences
+    val prefsRepo = com.example.data.local.PreferencesRepository(context)
+    prefsRepo.updateSettings {
+      it.copy(uhd4kEnabled = true, adaptive4kGridEnabled = true, aiImageResolution = "4K")
+    }
+    val savedPrefs = prefsRepo.settingsFlow.first()
+    assertTrue(savedPrefs.uhd4kEnabled)
+    assertTrue(savedPrefs.adaptive4kGridEnabled)
+    assertEquals("4K", savedPrefs.aiImageResolution)
+
+    // 5. SettingsScreen renders 4K Ultra-HD controls & AI Studio renders 4K chip
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_tab_2").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("image_res_4k").assertExists()
+
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("open_settings_screen_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_screen_list")
+      .performScrollToNode(hasTestTag("settings_4k_uhd_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_toggle_uhd_4k").assertExists().performClick()
+    composeTestRule.onNodeWithTag("settings_toggle_adaptive_4k_grid").assertExists().performClick()
+    composeTestRule.onNodeWithTag("settings_ai_res_4k").assertExists().performClick()
+  }
+
+  @Test
+  fun `market overlap, 4k bio-weather radar, story threader, walking tour, layover concierge, and 4k poster exporter work end to end`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val autoRepo = com.example.data.local.AutoIntelligenceSuiteRepository(context)
+    val jp = CountryCatalog.byCode("JP")
+    val gb = CountryCatalog.byCode("GB")
+    val now = 1_760_000_000_000L
+
+    // 1. Global Market Exchange Sessions & Cross-Zone Golden Overlap Finder
+    val sessions = com.example.data.local.AutoIntelligenceSuiteRepository.evaluateExchangeSessions(now)
+    assertEquals(7, sessions.size)
+    assertTrue(sessions.all { it.statusBadge.isNotBlank() && it.countdownLabel.isNotBlank() })
+
+    val overlapSlots = com.example.data.local.AutoIntelligenceSuiteRepository.computeGoldenMeetingOverlap(
+      activeCountry = jp,
+      pinnedClocks = emptyList(),
+      nowMillis = now
+    )
+    assertEquals(24, overlapSlots.size)
+    assertTrue(overlapSlots.any { it.overlapScorePct >= 60 })
+
+    // 2. 4K Severe Weather Radar & Barometric Migraine/Comfort Index + DataStore Auto-Persistence
+    val stormyWeather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "JP",
+      cityName = "Tokyo",
+      latitude = 35.6762,
+      longitude = 139.6503,
+      tempCelsius = 16.0,
+      feelsLikeCelsius = 15.0,
+      weatherCode = 65,
+      conditionLabel = "Heavy Rain",
+      humidityPct = 88,
+      windKph = 28.0,
+      uvIndex = 2.0,
+      severeAlertTitle = "Typhoon Outer Band Advisory",
+      severeAlertSeverity = "HIGH",
+      hourlyTempsCsv = "15,16,16,15,14",
+      fetchedAtMillis = now
+    )
+    val bioReport = com.example.data.local.AutoIntelligenceSuiteRepository.deriveBarometricBioWeatherReport(
+      country = jp,
+      weather = stormyWeather,
+      nowMillis = now
+    )
+    assertEquals(24, bioReport.hourlyRadarFrames.size)
+    assertTrue(bioReport.migraineRiskLevel.startsWith("HIGH"))
+    assertTrue(bioReport.runningComfortScore in 18..98)
+    autoRepo.saveAutoRefreshedBioWeather(bioReport)
+    assertEquals(now, autoRepo.lastAutoSyncMillisFlow.first())
+
+    // 3. Multi-Country Story Comparison & Chronological Timeline Threader
+    val comparison = com.example.data.local.AutoIntelligenceSuiteRepository.buildStoryComparisonAndTimeline(
+      activeCountry = jp,
+      comparisonCountry = gb,
+      articles = emptyList(),
+      bookmarks = emptyList()
+    )
+    assertEquals("JP", comparison.primaryCountryCode)
+    assertEquals("GB", comparison.secondaryCountryCode)
+    assertTrue(comparison.timelineThread.isNotEmpty())
+
+    // 4. Offline Neighborhood Audio Walking Tour & Stop Completion Persistence
+    val jpTour = com.example.data.local.AutoIntelligenceSuiteRepository.buildWalkingTourForCountry(jp)
+    assertEquals(5, jpTour.stops.size)
+    assertTrue(jpTour.stops.first().landmarkTitle.contains("Senso-ji"))
+    autoRepo.toggleWalkingStopCompleted("JP_1")
+    assertTrue("JP_1" in autoRepo.completedTourStopsFlow.first())
+
+    // 5. Layover Concierge & Offline Transit Cheat-Sheet (4h airside vs 8h downtown exploration)
+    val shortLayover = com.example.data.local.AutoIntelligenceSuiteRepository.buildLayoverConciergePlan(jp, 4)
+    assertFalse(shortLayover.canLeaveAirportSafely)
+    val longLayover = com.example.data.local.AutoIntelligenceSuiteRepository.buildLayoverConciergePlan(jp, 8)
+    assertTrue(longLayover.canLeaveAirportSafely)
+    assertEquals("HND", longLayover.airportIata)
+    assertTrue(longLayover.timetable.size >= 4)
+
+    // 6. 4K Dynamic Wallpaper & Executive Briefing Poster Exporter
+    val posterFile = com.example.util.ReportExporter.export4kExecutivePosterAndShare(
+      context = context,
+      baseBitmap = null,
+      countryName = "Japan",
+      cityName = "Tokyo",
+      liveTime = "09:42:00",
+      weatherSummary = "18°C • Clear Sky",
+      topHeadline = "Tokyo Expands High-Speed Rail & Climate Telemetry Network",
+      posterStyle = "WALLPAPER"
+    ).getOrThrow()
+    assertTrue(posterFile.exists() && posterFile.length() > 1024L)
+  }
+
+  @Test
+  fun `all six new auto-updating intelligence cards render and interact cleanly across screens`() {
+    composeTestRule.waitForIdle()
+
+    // 1. Pulse Dashboard: 4K Weather Radar & Bio-Comfort card + Story Comparison & Timeline card
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("weather_radar_bio_comfort_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("weather_radar_4k_canvas").assertExists()
+    composeTestRule.onNodeWithTag("barometric_migraine_advisory_box").assertExists()
+
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("story_comparison_timeline_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("story_tab_timeline").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("story_timeline_thread_column").assertExists()
+
+    // 2. Explore Clocks: Global Market Hours & Overlap Finder + Offline Audio Walking Tour
+    composeTestRule.onNodeWithTag("nav_item_explore").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("global_market_overlap_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("global_market_exchanges_row").assertExists()
+    composeTestRule.onNodeWithTag("golden_overlap_jump_best_chip").assertExists().performClick()
+
+    composeTestRule.onNodeWithTag("explore_clocks_list")
+      .performScrollToNode(hasTestTag("offline_audio_walking_tour_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("walking_tour_stops_row").assertExists()
+    composeTestRule.onNodeWithTag("walking_tour_stop_2").assertExists().performClick()
+
+    // 3. Saved Vault: Layover Concierge & Offline Rail Guide
+    composeTestRule.onNodeWithTag("nav_item_saved").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("saved_offline_list")
+      .performScrollToNode(hasTestTag("layover_concierge_transit_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("layover_hours_14").assertExists().performClick()
+    composeTestRule.onNodeWithTag("layover_verdict_banner").assertExists()
+
+    // 4. AI Lab (Tab 2 Visual Studio): 4K Dynamic Wallpaper & Executive Briefing Poster Exporter
+    composeTestRule.onNodeWithTag("nav_item_ai_lab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("ai_tab_2").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("executive_4k_poster_exporter_card").assertExists()
+    composeTestRule.onNodeWithTag("poster_style_briefing").assertExists().performClick()
+  }
 }
+
+
+
 

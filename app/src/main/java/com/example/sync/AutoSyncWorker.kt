@@ -14,9 +14,11 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.local.CountryCatalog
+import com.example.data.local.GlobalTravelSuiteRepository
 import com.example.data.local.MeridianDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.TravelAlertsAndPackRepository
+import com.example.data.remote.AirportAndHolidayRemoteSource
 import com.example.data.remote.CoilCacheProvider
 import com.example.data.remote.CurrencyAndHazardRemoteSource
 import com.example.data.remote.WeatherApiService
@@ -55,7 +57,9 @@ class AutoSyncWorker(
                 countryCode = settings.preferredCountry,
                 stateName = settings.preferredState
             )
-            val dao = MeridianDatabase.getInstance(applicationContext).meridianDao()
+            val db = MeridianDatabase.getInstance(applicationContext)
+            val dao = db.meridianDao()
+            val apiIngestionDao = db.apiIngestionDao()
 
             // Adaptive Bandwidth Optimization: detect metered cellular/hotspot connections
             val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -74,9 +78,12 @@ class AutoSyncWorker(
                 .distinctBy { it.code }
                 .take(maxWeatherZones)
 
+            val weatherStartMs = System.currentTimeMillis()
+            var weatherSyncedCount = 0
             for (country in countriesToSyncWeather) {
                 weatherService.fetchLiveWeather(country).onSuccess { weather ->
                     anySuccess = true
+                    weatherSyncedCount++
                     dao.upsertWeather(weather)
                     if (country.code == primaryCountry.code && !weather.severeAlertTitle.isNullOrBlank()) {
                         AlertNotificationManager.postSevereWeatherAlert(
@@ -89,8 +96,30 @@ class AutoSyncWorker(
                     }
                 }
             }
+            val weatherEndMs = System.currentTimeMillis()
+            runCatching {
+                apiIngestionDao.insertLog(
+                    com.example.data.local.ApiIngestionLogEntity(
+                        id = "wm_weather_${primaryCountry.code}_$weatherEndMs",
+                        providerName = "Open-Meteo Weather API",
+                        apiCategory = "WEATHER",
+                        regionCode = primaryCountry.code,
+                        status = if (weatherSyncedCount > 0) "SUCCESS" else "RETRY_BACKOFF",
+                        recordsIngested = weatherSyncedCount,
+                        latencyMs = (weatherEndMs - weatherStartMs).coerceAtLeast(1L),
+                        cacheTtlSeconds = 900,
+                        triggerSource = "AUTO_WORKMANAGER",
+                        checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                            "weather:${primaryCountry.code}:$weatherSyncedCount:$weatherEndMs"
+                        ),
+                        ingestedAtMillis = weatherEndMs
+                    )
+                )
+            }
 
             // 2. Live World News sync + preserve bookmarks + adaptive offline image prefetch + breaking alert
+            val newsStartMs = System.currentTimeMillis()
+            var newsSyncedCount = 0
             val newsSource = WorldNewsRemoteSource()
             newsSource.fetchCountryNews(
                 country = primaryCountry,
@@ -102,6 +131,7 @@ class AutoSyncWorker(
                 anySuccess = true
                 // Atomic Room @Transaction merge preserves bookmarks, notes, read state, and cached AI summaries
                 val merged = dao.syncArticlesPreservingLocalState(fresh)
+                newsSyncedCount = merged.size
 
                 // Adaptive prefetch into Coil's 75 MB disk cache: skip on Data Saver, cap at 2 on metered cellular, 6 on Wi-Fi
                 val prefetchCount = when {
@@ -127,6 +157,27 @@ class AutoSyncWorker(
                         body = breakingStory.title
                     )
                 }
+            }
+            val newsEndMs = System.currentTimeMillis()
+            runCatching {
+                apiIngestionDao.insertLog(
+                    com.example.data.local.ApiIngestionLogEntity(
+                        id = "wm_news_${primaryCountry.code}_$newsEndMs",
+                        providerName = "Google News Localized RSS",
+                        apiCategory = "NEWS",
+                        regionCode = primaryCountry.code,
+                        status = if (newsSyncedCount > 0) "SUCCESS" else "RETRY_BACKOFF",
+                        recordsIngested = newsSyncedCount,
+                        latencyMs = (newsEndMs - newsStartMs).coerceAtLeast(1L),
+                        cacheTtlSeconds = 600,
+                        triggerSource = "AUTO_WORKMANAGER",
+                        checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                            "news:${primaryCountry.code}:$newsSyncedCount:$newsEndMs"
+                        ),
+                        ingestedAtMillis = newsEndMs
+                    )
+                )
+                apiIngestionDao.pruneOldLogs(80)
             }
 
             // 3. Evaluate Custom FX Exchange Rate Alerts
@@ -159,6 +210,107 @@ class AutoSyncWorker(
                     }
                     if (triggeredIds.isNotEmpty()) {
                         alertsRepo.markAlertsTriggered(triggeredIds, now)
+                    }
+                }
+            }
+
+            // 3b. Auto-update Airport Delay Radar & Upcoming Public Holidays for primary + pinned regions
+            runCatching {
+                val travelSuiteRepo = GlobalTravelSuiteRepository(applicationContext)
+                val airportHolidayApi = AirportAndHolidayRemoteSource()
+                val suiteTargets = countriesToSyncWeather.take(if (lowBandwidthActive) 1 else 3)
+                for (region in suiteTargets) {
+                    airportHolidayApi.fetchAirportRadarForCountry(region).onSuccess { radarList ->
+                        anySuccess = true
+                        travelSuiteRepo.saveAirportRadar(region.code, radarList)
+                    }
+                    airportHolidayApi.fetchUpcomingHolidays(region.code).onSuccess { schedule ->
+                        anySuccess = true
+                        travelSuiteRepo.saveHolidaySchedule(schedule)
+                    }
+                }
+            }
+
+            // 3c. Auto-evaluate Trip Countdown Milestones & Jet-Lag Circadian Reminders
+            runCatching {
+                val expRepo = com.example.data.local.TravelExperienceRepository(applicationContext)
+                val now = System.currentTimeMillis()
+                val upcomingTrips = expRepo.tripCountdownsFlow.first()
+                upcomingTrips.forEach { trip ->
+                    val daysLeft = trip.daysRemaining(now)
+                    val milestoneBucket = when {
+                        daysLeft <= 0 -> 0
+                        daysLeft <= 1 -> 1
+                        daysLeft <= 3 -> 3
+                        daysLeft <= 7 -> 7
+                        else -> -1
+                    }
+                    if (milestoneBucket >= 0 && trip.lastReminderDayBucket != milestoneBucket) {
+                        val dest = CountryCatalog.byCode(trip.countryCode)
+                        val destWeather = dao.getWeatherSync(dest.code)
+                        val weatherNote = destWeather?.let {
+                            " Forecast: ${it.tempCelsius.toInt()}°C ${it.conditionLabel}."
+                        }.orEmpty()
+                        val prepHint = when {
+                            !trip.passportChecked -> " Verify 6-month passport validity."
+                            !trip.packingChecked -> " Review your Smart Packing List."
+                            !trip.offlinePackChecked -> " Download your Pre-Flight Offline Pack."
+                            else -> " All readiness checks complete!"
+                        }
+                        AlertNotificationManager.postTravelReminderAlert(
+                            context = applicationContext,
+                            title = "${dest.flagEmoji} ${trip.title}: ${if (daysLeft == 0) "Departure Today!" else "$daysLeft Day(s) Left"}",
+                            body = "${dest.capitalCity} countdown reminder.$prepHint$weatherNote",
+                            notificationId = 4420 + (trip.id.hashCode() and 0x7F)
+                        )
+                        expRepo.markTripReminderSent(trip.id, milestoneBucket)
+                    }
+                }
+
+                val jlConfig = expRepo.jetLagReminderFlow.first()
+                val twelveHoursMs = TimeUnit.HOURS.toMillis(12)
+                if (jlConfig.enabled && (now - jlConfig.lastNotifiedMillis) >= twelveHoursMs) {
+                    val origin = CountryCatalog.byCode(jlConfig.originCode)
+                    val dest = CountryCatalog.byCode(jlConfig.destinationCode)
+                    val plan = com.example.util.JetLagAndSkyPlanner.calculateJetLagPlan(
+                        originCountry = origin,
+                        destinationCountry = dest,
+                        departureDaysOut = jlConfig.leadDays,
+                        nowMillis = now,
+                        usualBedtimeHour = jlConfig.usualBedtimeHour
+                    )
+                    plan.dailySchedule.firstOrNull()?.let { cue ->
+                        AlertNotificationManager.postTravelReminderAlert(
+                            context = applicationContext,
+                            title = "Jet-Lag Shift Cue • ${dest.capitalCity}",
+                            body = "${cue.dayLabel}: Seek light ${cue.seekLightWindow}. Caffeine cutoff ${cue.caffeineCutoff}; sleep ${cue.targetBedtime}.",
+                            notificationId = 4415
+                        )
+                        expRepo.saveJetLagReminderConfig(jlConfig.copy(lastNotifiedMillis = now))
+                    }
+                }
+            }
+
+            // 3d. Auto-update 4K Barometric Bio-Weather & Migraine Comfort Index for active + pinned regions
+            runCatching {
+                val autoSuiteRepo = com.example.data.local.AutoIntelligenceSuiteRepository(applicationContext)
+                val now = System.currentTimeMillis()
+                for (country in countriesToSyncWeather.take(3)) {
+                    val cachedWeather = dao.getWeatherSync(country.code)
+                    val bioReport = com.example.data.local.AutoIntelligenceSuiteRepository.deriveBarometricBioWeatherReport(
+                        country = country,
+                        weather = cachedWeather,
+                        nowMillis = now
+                    )
+                    autoSuiteRepo.saveAutoRefreshedBioWeather(bioReport)
+                    if (country.code == primaryCountry.code && bioReport.migraineRiskLevel.startsWith("HIGH")) {
+                        AlertNotificationManager.postSevereWeatherAlert(
+                            context = applicationContext,
+                            settings = settings,
+                            title = "Barometric Shift Alert • ${bioReport.cityName}",
+                            body = bioReport.migraineAdvisory,
+                            bypassQuietHours = false
+                        )
                     }
                 }
             }

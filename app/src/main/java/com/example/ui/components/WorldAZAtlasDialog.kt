@@ -1,8 +1,8 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -581,7 +581,7 @@ fun WorldAZAtlasDialog(
                                         OutlinedButton(
                                             onClick = {
                                                 runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(art.pageUrl)))
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, art.pageUrl.toUri()))
                                                 }.onFailure {
                                                     Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
                                                 }

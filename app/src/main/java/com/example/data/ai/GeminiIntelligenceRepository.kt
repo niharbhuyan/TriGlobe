@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import androidx.core.graphics.scale
 import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
 import com.google.firebase.ai.GenerativeModel
@@ -66,6 +67,25 @@ enum class AspectRatioOption(val label: String) {
     RATIO_9_16("9:16"),
     RATIO_16_9("16:9"),
     RATIO_21_9("21:9")
+}
+
+enum class ImageResolutionOption(
+    val code: String,
+    val label: String,
+    val pixelTarget: String,
+    val sdkSize: ImageSize
+) {
+    RES_1K("1K", "1K Standard", "1024px", ImageSize.SIZE_1K),
+    RES_2K("2K", "2K QHD", "2048px", ImageSize.SIZE_2K),
+    RES_4K("4K", "4K UHD", "4096px", ImageSize.SIZE_4K);
+
+    companion object {
+        fun fromCode(code: String?): ImageResolutionOption = when (code?.trim()?.uppercase()) {
+            "1K" -> RES_1K
+            "2K" -> RES_2K
+            else -> RES_4K
+        }
+    }
 }
 
 data class GroundedSource(
@@ -1065,16 +1085,17 @@ class GeminiIntelligenceRepository {
     }
 
     /**
-     * Aspect-ratio controlled visual generation using gemini-nano-banana-2.1.
+     * Aspect-ratio & resolution (1K / 2K / 4K UHD) controlled visual generation using gemini-nano-banana-2.1.
      */
     suspend fun generateEditorialImage(
         prompt: String,
-        aspectRatio: AspectRatioOption
+        aspectRatio: AspectRatioOption,
+        resolution: ImageResolutionOption = ImageResolutionOption.RES_4K
     ): Result<Bitmap> {
         return try {
             val sdkRatio = mapAspectRatio(aspectRatio)
             val imageConfigBuilder = ImageConfig.builder()
-                .setImageSize(ImageSize.SIZE_1K)
+                .setImageSize(resolution.sdkSize)
             if (sdkRatio != null) {
                 imageConfigBuilder.setAspectRatio(sdkRatio)
             }
@@ -1088,8 +1109,14 @@ class GeminiIntelligenceRepository {
                 generationConfig = config
             )
             val ratioHint = if (sdkRatio == null) " Compose strictly in ${aspectRatio.label} framing." else ""
-            val response = withTimeout(60_000L) {
-                imageModel.generateContent("$prompt$ratioHint")
+            val uhdHint = if (resolution == ImageResolutionOption.RES_4K) {
+                " Render with crisp ultra-high-definition 4K detail and micro-textures."
+            } else {
+                ""
+            }
+            val timeoutMs = if (resolution == ImageResolutionOption.RES_4K) 75_000L else 60_000L
+            val response = withTimeout(timeoutMs) {
+                imageModel.generateContent("$prompt$ratioHint$uhdHint")
             }
             val bitmap = response.candidates.firstOrNull()
                 ?.content?.parts?.filterIsInstance<ImagePart>()
@@ -1123,4 +1150,446 @@ class GeminiIntelligenceRepository {
             AspectRatioOption.RATIO_21_9 -> null
         }
     }
+
+    /**
+     * Translates a traveler phrase into polite natural local phrasing with phonetic pronunciation
+     * and etiquette guidance using Firebase AI Logic (Gemini).
+     */
+    suspend fun translateTravelPhrase(
+        phrase: String,
+        sourceLanguageName: String,
+        targetLanguageName: String,
+        targetLocaleTag: String
+    ): Result<com.example.ui.components.TravelTranslationResult> {
+        return try {
+            val prompt = """
+                You are a polite, accurate travel interpreter.
+                Translate the following phrase from $sourceLanguageName into natural, polite $targetLanguageName.
+                Return ONLY a valid JSON object (no markdown fences) with exact keys:
+                {"translatedText":"...","phoneticGuide":"...","culturalTip":"..."}
+                Phrase: "$phrase"
+            """.trimIndent()
+
+            val raw = runWithFallback(
+                primary = primaryConciseSummaryModel,
+                fallback = fallbackConciseSummaryModel
+            ) { model ->
+                model.generateContent(prompt).text.orEmpty()
+            }.trim()
+
+            val cleaned = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val startIdx = cleaned.indexOf('{')
+            val endIdx = cleaned.lastIndexOf('}')
+            val jsonSlice = if (startIdx >= 0 && endIdx > startIdx) {
+                cleaned.substring(startIdx, endIdx + 1)
+            } else {
+                ""
+            }
+            val parsed = if (jsonSlice.isNotBlank()) {
+                runCatching {
+                    val o = org.json.JSONObject(jsonSlice)
+                    com.example.ui.components.TravelTranslationResult(
+                        originalText = phrase,
+                        translatedText = o.optString("translatedText").ifBlank { cleaned },
+                        phoneticGuide = o.optString("phoneticGuide"),
+                        culturalTip = o.optString("culturalTip"),
+                        targetLanguageName = targetLanguageName,
+                        targetLocaleTag = targetLocaleTag
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            Result.success(
+                parsed ?: com.example.ui.components.TravelTranslationResult(
+                    originalText = phrase,
+                    translatedText = cleaned.ifBlank { phrase },
+                    phoneticGuide = "",
+                    culturalTip = "Speak calmly and smile when showing this card.",
+                    targetLanguageName = targetLanguageName,
+                    targetLocaleTag = targetLocaleTag
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Travel interpreter translation failed", e)
+            Result.failure(IllegalStateException(formatAiExceptionMessage(e), e))
+        }
+    }
+
+    // 7. Structured Gemini Vision Scanner (Restaurant Menus, Receipts & Street Signs)
+    private val photoScanSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "headline" to Schema.string("Short merchant name, menu section, or sign title"),
+                "summary" to Schema.string("Concise 1-2 sentence practical traveler takeaway"),
+                "detectedCurrency" to Schema.string("3-letter ISO currency code if prices appear, else empty string"),
+                "totalAmountLocal" to Schema.double("Receipt or meal total amount in local currency, or 0 if none"),
+                "expenseCategory" to Schema.string("Best Trip Budget category: Dining, Transit, Lodging, Shopping, or General"),
+                "dietaryAndSafetyAlerts" to Schema.array(
+                    items = Schema.string(),
+                    description = "Allergen, dietary, or safety warnings detected (e.g. peanuts, shellfish, pork, restricted zone)"
+                ),
+                "items" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "originalText" to Schema.string("Original foreign text"),
+                            "translatedText" to Schema.string("Natural English/target language translation"),
+                            "localPrice" to Schema.double("Item price in local currency, or 0 if unavailable"),
+                            "note" to Schema.string("Short dish explanation, ingredient flag, or sign guidance")
+                        )
+                    ),
+                    description = "Up to 10 extracted menu dishes, receipt line items, or sign segments"
+                )
+            )
+        )
+    }
+
+    private fun buildPhotoScanModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = photoScanSchema
+                maxOutputTokens = 4096
+                temperature = 0.2f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryPhotoScanModel by lazy {
+        buildPhotoScanModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+
+    private val fallbackPhotoScanModel by lazy {
+        buildPhotoScanModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+    }
+
+    /**
+     * Multimodal Gemini Vision scanner for foreign menus, receipts, and street signs.
+     * Scales bitmap safely to stay well below the 20 MB inline limit and converts prices to USD.
+     */
+    suspend fun scanTravelPhoto(
+        bitmap: Bitmap,
+        scanMode: TravelPhotoScanMode,
+        country: CountryInfo,
+        targetLanguageName: String,
+        liveRatesPerUsd: Map<String, Double> = emptyMap(),
+        uhd4kEnabled: Boolean = true
+    ): Result<TravelPhotoScanResult> {
+        return try {
+            val scaled = scaleBitmapForVision(bitmap, maxEdgePx = if (uhd4kEnabled) 2560 else 1024)
+            val fallbackCurrency = com.example.data.remote.CurrencyAndHazardRemoteSource.currencyForCountry(country.code)
+            val modePrompt = when (scanMode) {
+                TravelPhotoScanMode.MENU ->
+                    "Analyze this restaurant menu photo from ${country.name}. Translate key dishes into $targetLanguageName, extract prices, and flag allergens/dietary notes (nuts, shellfish, dairy, gluten, vegetarian, spicy)."
+                TravelPhotoScanMode.RECEIPT ->
+                    "Analyze this travel receipt photo from ${country.name}. Extract merchant headline, line items, totalAmountLocal, detectedCurrency (default $fallbackCurrency if unclear), and suggest the best expenseCategory."
+                TravelPhotoScanMode.SIGN ->
+                    "Analyze this street sign, transit board, or label from ${country.name}. Translate all important text into $targetLanguageName and explain practical rules, warnings, or directions clearly."
+            }
+
+            val promptContent = content {
+                image(scaled)
+                text("$modePrompt Return strictly valid JSON matching the schema.")
+            }
+
+            val rawJson = runWithFallback(
+                primary = primaryPhotoScanModel,
+                fallback = fallbackPhotoScanModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }.trim()
+
+            if (rawJson.isBlank()) {
+                return Result.failure(IllegalStateException("Gemini Vision returned an empty scan result."))
+            }
+
+            val parsed = parsePhotoScanJson(
+                rawJson = rawJson,
+                scanMode = scanMode,
+                fallbackCurrency = fallbackCurrency,
+                liveRatesPerUsd = liveRatesPerUsd
+            )
+            Result.success(parsed)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Photo vision scan timed out", e)
+            Result.failure(IllegalStateException("Photo scan timed out. Try a clearer image or retry."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Photo vision scan failed", e)
+            Result.failure(IllegalStateException(formatAiExceptionMessage(e), e))
+        }
+    }
+
+    // 8. Structured AI Day-by-Day Trip Itinerary Planner
+    private val itinerarySchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string("Crisp trip title e.g. '3-Day Tokyo Cultural Escape'"),
+                "daylightTip" to Schema.string("1 concise tip on utilizing golden hour and local daylight"),
+                "holidayNote" to Schema.string("1 concise note about public holidays or closures during travel"),
+                "days" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "dayNumber" to Schema.integer("1-based day index"),
+                            "themeTitle" to Schema.string("Short day theme title"),
+                            "weatherNote" to Schema.string("1-line weather/clothing adaptation note for this day"),
+                            "activities" to Schema.array(
+                                items = Schema.obj(
+                                    properties = mapOf(
+                                        "timeSlot" to Schema.string("Morning, Afternoon, or Evening"),
+                                        "title" to Schema.string("Concise place or activity name"),
+                                        "detail" to Schema.string("1 crisp sentence with neighborhood & practical tip")
+                                    )
+                                ),
+                                description = "Exactly 3 curated activities: Morning, Afternoon, Evening"
+                            )
+                        )
+                    ),
+                    description = "Day-by-day itinerary plans"
+                )
+            )
+        )
+    }
+
+    private fun buildItineraryModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = itinerarySchema
+                maxOutputTokens = 6144
+                temperature = 0.35f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryItineraryModel by lazy {
+        buildItineraryModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+
+    private val fallbackItineraryModel by lazy {
+        buildItineraryModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+    }
+
+    suspend fun generateTripItinerary(
+        country: CountryInfo,
+        daysCount: Int,
+        travelStyle: String,
+        weatherSummary: String,
+        holidayContext: String,
+        daylightWindow: String,
+        languageName: String
+    ): Result<com.example.data.local.SavedTripItinerary> {
+        val safeDays = daysCount.coerceIn(2, 5)
+        return try {
+            val prompt = """
+                Build a practical $safeDays-day travel itinerary for ${country.capitalCity}, ${country.name} in $languageName.
+                Travel style: $travelStyle.
+                Live weather context: $weatherSummary.
+                Public holiday / closure context: $holidayContext.
+                Local daylight & golden hour window: $daylightWindow.
+                For each day, include 3 realistic activities (Morning, Afternoon, Evening) paced with minimal transit backtracking, adapting indoor/outdoor stops to the weather and holiday context.
+                Return strictly valid JSON matching the schema.
+            """.trimIndent()
+
+            val rawJson = runWithFallback(
+                primary = primaryItineraryModel,
+                fallback = fallbackItineraryModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }.trim()
+
+            if (rawJson.isBlank()) {
+                return Result.failure(IllegalStateException("Gemini returned an empty itinerary payload."))
+            }
+
+            val parsed = parseItineraryJson(
+                rawJson = rawJson,
+                country = country,
+                daysCount = safeDays,
+                travelStyle = travelStyle
+            )
+            Result.success(parsed)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(AI_TAG, "Trip itinerary generation timed out", e)
+            Result.failure(IllegalStateException("Itinerary generation timed out. Please retry."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AI_TAG, "Trip itinerary generation failed", e)
+            Result.failure(IllegalStateException(formatAiExceptionMessage(e), e))
+        }
+    }
+
+    private fun scaleBitmapForVision(source: Bitmap, maxEdgePx: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= maxEdgePx && h <= maxEdgePx) return source
+        val scale = maxEdgePx.toFloat() / maxOf(w, h).toFloat()
+        val nw = (w * scale).toInt().coerceAtLeast(1)
+        val nh = (h * scale).toInt().coerceAtLeast(1)
+        return source.scale(nw, nh)
+    }
+
+    companion object {
+        fun parsePhotoScanJson(
+            rawJson: String,
+            scanMode: TravelPhotoScanMode,
+            fallbackCurrency: String,
+            liveRatesPerUsd: Map<String, Double> = emptyMap()
+        ): TravelPhotoScanResult {
+            val root = JSONObject(rawJson.trim())
+            val detectedCurr = root.optString("detectedCurrency")
+                .trim()
+                .uppercase(java.util.Locale.US)
+                .take(3)
+                .ifBlank { fallbackCurrency }
+            val totalLocal = root.optDouble("totalAmountLocal", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val convertedUsd = if (totalLocal > 0.0) {
+                com.example.data.local.TripExpenseRepository.convertToUsd(totalLocal, detectedCurr, liveRatesPerUsd)
+            } else {
+                0.0
+            }
+
+            val alertsArr = root.optJSONArray("dietaryAndSafetyAlerts") ?: JSONArray()
+            val alerts = buildList {
+                for (i in 0 until alertsArr.length()) {
+                    val v = alertsArr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+
+            val itemsArr = root.optJSONArray("items") ?: JSONArray()
+            val items = buildList {
+                for (i in 0 until itemsArr.length()) {
+                    val o = itemsArr.optJSONObject(i) ?: continue
+                    val localPrice = o.optDouble("localPrice", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    val usdPrice = if (localPrice > 0.0) {
+                        com.example.data.local.TripExpenseRepository.convertToUsd(localPrice, detectedCurr, liveRatesPerUsd)
+                    } else {
+                        0.0
+                    }
+                    add(
+                        ScannedPhotoItem(
+                            originalText = o.optString("originalText", ""),
+                            translatedText = o.optString("translatedText", ""),
+                            localPrice = localPrice,
+                            usdEquivalent = usdPrice,
+                            note = o.optString("note", "")
+                        )
+                    )
+                }
+            }
+
+            return TravelPhotoScanResult(
+                mode = scanMode,
+                headline = root.optString("headline").ifBlank { "${scanMode.label} Scan" },
+                summary = root.optString("summary", ""),
+                detectedCurrency = detectedCurr,
+                totalAmountLocal = totalLocal,
+                totalUsdEquivalent = convertedUsd,
+                expenseCategory = root.optString("expenseCategory").ifBlank {
+                    if (scanMode == TravelPhotoScanMode.MENU) "Dining" else "General"
+                },
+                dietaryAndSafetyAlerts = alerts,
+                items = items
+            )
+        }
+
+        fun parseItineraryJson(
+            rawJson: String,
+            country: CountryInfo,
+            daysCount: Int,
+            travelStyle: String
+        ): com.example.data.local.SavedTripItinerary {
+            val root = JSONObject(rawJson.trim())
+            val daysArr = root.optJSONArray("days") ?: JSONArray()
+            val days = buildList {
+                for (d in 0 until daysArr.length()) {
+                    val dObj = daysArr.optJSONObject(d) ?: continue
+                    val dayNum = dObj.optInt("dayNumber", d + 1)
+                    val actsArr = dObj.optJSONArray("activities") ?: JSONArray()
+                    val acts = buildList {
+                        for (a in 0 until actsArr.length()) {
+                            val aObj = actsArr.optJSONObject(a) ?: continue
+                            add(
+                                com.example.data.local.ItineraryActivity(
+                                    id = "d${dayNum}_a${a}_${System.currentTimeMillis() % 10000}",
+                                    timeSlot = aObj.optString("timeSlot", "Morning"),
+                                    title = aObj.optString("title", "City Highlight"),
+                                    detail = aObj.optString("detail", "")
+                                )
+                            )
+                        }
+                    }
+                    add(
+                        com.example.data.local.ItineraryDayPlan(
+                            dayNumber = dayNum,
+                            themeTitle = dObj.optString("themeTitle", "Day $dayNum in ${country.capitalCity}"),
+                            weatherNote = dObj.optString("weatherNote", ""),
+                            activities = acts
+                        )
+                    )
+                }
+            }
+            return com.example.data.local.SavedTripItinerary(
+                id = "itin_${java.util.UUID.randomUUID().toString().take(10)}",
+                title = root.optString("title").ifBlank { "$daysCount-Day ${country.capitalCity} $travelStyle Plan" },
+                countryCode = country.code,
+                cityName = country.capitalCity,
+                daysCount = days.size.coerceAtLeast(1),
+                travelStyle = travelStyle,
+                daylightTip = root.optString("daylightTip", ""),
+                holidayNote = root.optString("holidayNote", ""),
+                days = days,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
 }
+
+enum class TravelPhotoScanMode(val label: String) {
+    MENU("Menu"),
+    RECEIPT("Receipt"),
+    SIGN("Sign / Label")
+}
+
+data class ScannedPhotoItem(
+    val originalText: String,
+    val translatedText: String,
+    val localPrice: Double,
+    val usdEquivalent: Double,
+    val note: String
+)
+
+data class TravelPhotoScanResult(
+    val mode: TravelPhotoScanMode,
+    val headline: String,
+    val summary: String,
+    val detectedCurrency: String,
+    val totalAmountLocal: Double,
+    val totalUsdEquivalent: Double,
+    val expenseCategory: String,
+    val dietaryAndSafetyAlerts: List<String>,
+    val items: List<ScannedPhotoItem>
+)

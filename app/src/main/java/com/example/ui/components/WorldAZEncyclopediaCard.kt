@@ -1,8 +1,8 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -306,7 +306,7 @@ fun WorldAZEncyclopediaCard(
                     OutlinedButton(
                         onClick = {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(displayedDossier.wikiUrl)))
+                                context.startActivity(Intent(Intent.ACTION_VIEW, displayedDossier.wikiUrl.toUri()))
                             }.onFailure {
                                 Toast.makeText(context, "No browser available.", Toast.LENGTH_SHORT).show()
                             }

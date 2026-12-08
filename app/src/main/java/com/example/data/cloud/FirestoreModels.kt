@@ -14,6 +14,7 @@ data class UserProfile(
     val displayName: String = "Reader",
     val email: String? = null,
     val preferredCountry: String = "US",
+    val preferredState: String? = null,
     val languageCode: String = "en",
     val themeMode: String = "SYSTEM",
     val biometricLockEnabled: Boolean = false,
@@ -23,6 +24,7 @@ data class UserProfile(
     val temperatureUnit: String = "C",
     val quietHoursStart: Long = 22L,
     val quietHoursEnd: Long = 7L,
+    val watchlistKeywordsCsv: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -43,6 +45,9 @@ data class CloudBookmark(
     val videoUrl: String? = null,
     val sourceUrl: String? = null,
     val tags: List<String> = emptyList(),
+    val personalNote: String? = null,
+    val aiConciseSummary: String? = null,
+    val readOffline: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

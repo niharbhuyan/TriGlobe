@@ -8,18 +8,25 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.GeminiIntelligenceRepository
+import com.example.data.ai.GeminiNewsWeatherRepository
 import com.example.data.ai.GroundedSource
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.ApiIngestionDao
+import com.example.data.local.ApiIngestionLogEntity
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.DailyNewsDigestEntity
 import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.MeridianDao
+import com.example.data.local.MeridianDatabase
+import com.example.data.local.MultiApiIngestionArchitectureCatalog
+import com.example.data.local.OfflineNewsWeatherRepository
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserSettingsState
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.data.local.WorldClockRepository
 import com.example.data.remote.CoilCacheProvider
 import com.example.data.remote.WeatherApiService
 import com.example.data.remote.WorldNewsRemoteSource
@@ -102,7 +109,16 @@ class DashboardViewModel(
     private val cloudSync: CloudSyncRepository,
     private val geminiRepo: GeminiIntelligenceRepository,
     private val currentUserId: String,
-    private val prefsRepo: PreferencesRepository? = null
+    private val prefsRepo: PreferencesRepository? = null,
+    private val offlineNewsWeatherRepo: OfflineNewsWeatherRepository = OfflineNewsWeatherRepository(
+        worldNewsDao = MeridianDatabase.getInstance(appContext).worldNewsDao(),
+        weatherCacheDao = MeridianDatabase.getInstance(appContext).weatherCacheDao()
+    ),
+    private val geminiNewsWeatherRepo: GeminiNewsWeatherRepository = GeminiNewsWeatherRepository(offlineNewsWeatherRepo),
+    private val worldClockRepo: WorldClockRepository = WorldClockRepository(
+        MeridianDatabase.getInstance(appContext).worldClockDao()
+    ),
+    private val apiIngestionDao: ApiIngestionDao = MeridianDatabase.getInstance(appContext).apiIngestionDao()
 ) : ViewModel() {
 
     private val _filterState = MutableStateFlow(DashboardFilterState())
@@ -110,6 +126,9 @@ class DashboardViewModel(
 
     private val _dailyBriefingState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val dailyBriefingState: StateFlow<AiTextUiState> = _dailyBriefingState.asStateFlow()
+
+    private val _weatherInsightState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
+    val weatherInsightState: StateFlow<AiTextUiState> = _weatherInsightState.asStateFlow()
 
     private val _articleAiState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val articleAiState: StateFlow<AiTextUiState> = _articleAiState.asStateFlow()
@@ -141,13 +160,16 @@ class DashboardViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), System.currentTimeMillis())
 
     val currentWeather: StateFlow<WeatherCacheEntity?> = _filterState
-        .flatMapLatest { state -> dao.observeWeather(state.selectedCountryCode) }
+        .flatMapLatest { state -> offlineNewsWeatherRepo.observeWeather(state.selectedCountryCode) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val allCachedWeather: StateFlow<List<WeatherCacheEntity>> = dao.observeAllWeather()
+    val allCachedWeather: StateFlow<List<WeatherCacheEntity>> = offlineNewsWeatherRepo.observeAllCachedWeather()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val pinnedClocks: StateFlow<List<WorldClockEntity>> = dao.observePinnedClocks()
+    val pinnedClocks: StateFlow<List<WorldClockEntity>> = worldClockRepo.pinnedClocksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val recentIngestionLogs: StateFlow<List<ApiIngestionLogEntity>> = apiIngestionDao.observeRecentLogs(20)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val bookmarkedArticles: StateFlow<List<CachedArticleEntity>> = dao.observeBookmarkedArticles()
@@ -178,7 +200,7 @@ class DashboardViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SqlDatabaseStats())
 
     val filteredArticles: StateFlow<List<CachedArticleEntity>> = combine(
-        _filterState.flatMapLatest { state -> dao.observeArticlesByCountry(state.selectedCountryCode) },
+        _filterState.flatMapLatest { state -> offlineNewsWeatherRepo.observeWorldNews(state.selectedCountryCode) },
         _filterState
     ) { articles, filter ->
         articles.filter { article ->
@@ -203,6 +225,7 @@ class DashboardViewModel(
         if (currentUserId.isNotBlank()) {
             observeCloudBookmarksAndMerge()
             observeCloudLocationsAndMerge()
+            reconcileOfflineCacheToCloud()
         }
         viewModelScope.launch {
             val initialSettings = prefsRepo?.settingsFlow?.first() ?: UserSettingsState()
@@ -361,14 +384,62 @@ class DashboardViewModel(
                             breaking = false,
                             bookmarkedAtMillis = local?.bookmarkedAtMillis?.takeIf { it > 0L }
                                 ?: (bm.createdAt?.toDate()?.time ?: now),
-                            isReadOffline = local?.isReadOffline ?: false,
-                            personalNote = local?.personalNote.orEmpty()
+                            isReadOffline = local?.isReadOffline == true || bm.readOffline,
+                            personalNote = local?.personalNote?.ifBlank { bm.personalNote.orEmpty() }
+                                ?: bm.personalNote.orEmpty(),
+                            aiConciseSummary = local?.aiConciseSummary?.ifBlank { bm.aiConciseSummary.orEmpty() }
+                                ?: bm.aiConciseSummary.orEmpty(),
+                            aiSummaryGeneratedAtMillis = local?.aiSummaryGeneratedAtMillis?.takeIf { it > 0L }
+                                ?: if (!bm.aiConciseSummary.isNullOrBlank()) (bm.updatedAt?.toDate()?.time ?: now) else 0L
                         )
                     }
                     if (entities.isNotEmpty()) {
                         dao.syncArticlesPreservingLocalState(entities)
                     }
                 }
+        }
+    }
+
+    /**
+     * Pushes locally cached bookmarks (including offline bodies, personal notes, read state,
+     * and Gemini summaries) and pinned world clock locations up to Firestore when signed in.
+     */
+    fun reconcileOfflineCacheToCloud(onComplete: ((String) -> Unit)? = null) {
+        if (!isSignedIn) {
+            onComplete?.invoke("Sign in with Google to back up your offline vault to the cloud.")
+            return
+        }
+        viewModelScope.launch {
+            var syncedBookmarks = 0
+            var syncedLocations = 0
+            try {
+                val localBookmarks = dao.getBookmarkedArticlesSync()
+                localBookmarks.forEach { article ->
+                    if (cloudSync.saveBookmark(article).isSuccess) {
+                        syncedBookmarks++
+                    }
+                }
+                val localClocks = dao.observePinnedClocks().first()
+                localClocks.forEachIndexed { idx, clock ->
+                    val countryInfo = CountryCatalog.byCode(clock.countryCode).copy(
+                        capitalCity = clock.cityName,
+                        zoneId = clock.zoneId,
+                        latitude = clock.latitude,
+                        longitude = clock.longitude
+                    )
+                    if (cloudSync.saveLocation(countryInfo, idx).isSuccess) {
+                        syncedLocations++
+                    }
+                }
+                val summary = "Synced $syncedBookmarks offline stories & $syncedLocations world clocks to your Google account."
+                _filterState.update { it.copy(syncStatusMessage = summary) }
+                onComplete?.invoke(summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(DASH_TAG, "Offline cache cloud reconciliation warning", e)
+                onComplete?.invoke("Local offline vault preserved — cloud sync will retry when online.")
+            }
         }
     }
 
@@ -572,11 +643,38 @@ class DashboardViewModel(
                 )
             }
 
+            val triggerTag = when {
+                isReconnectReconciliation -> "AUTO_RECONNECT"
+                forceRefresh -> "MANUAL"
+                else -> "AUTO_FOREGROUND_SWR"
+            }
+
+            val weatherStartMs = System.currentTimeMillis()
             val weatherResult: Result<WeatherCacheEntity>? = if (isWeatherFresh) {
                 null
             } else {
                 weatherApi.fetchLiveWeather(country).onSuccess { weather ->
-                    dao.upsertWeather(weather)
+                    offlineNewsWeatherRepo.cacheWeather(weather)
+                    val wEnd = System.currentTimeMillis()
+                    runCatching {
+                        apiIngestionDao.insertLog(
+                            ApiIngestionLogEntity(
+                                id = "fg_weather_${country.code}_$wEnd",
+                                providerName = "Open-Meteo Weather API",
+                                apiCategory = "WEATHER",
+                                regionCode = country.code,
+                                status = "SUCCESS",
+                                recordsIngested = 1,
+                                latencyMs = (wEnd - weatherStartMs).coerceAtLeast(1L),
+                                cacheTtlSeconds = (WEATHER_CACHE_TTL_MS / 1000L).toInt(),
+                                triggerSource = triggerTag,
+                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                                    "${country.code}:${weather.tempCelsius}:${weather.weatherCode}:$wEnd"
+                                ),
+                                ingestedAtMillis = wEnd
+                            )
+                        )
+                    }
                     if (isSignedIn) {
                         cloudSync.logAnalyticsEvent(
                             eventType = "WEATHER_CHECK",
@@ -597,6 +695,7 @@ class DashboardViewModel(
                 }
             }
 
+            val newsStartMs = System.currentTimeMillis()
             val newsResult: Result<List<CachedArticleEntity>>? = if (isNewsFresh) {
                 null
             } else {
@@ -608,7 +707,28 @@ class DashboardViewModel(
                     languageCode = settings.languageCode
                 ).onSuccess { fetched ->
                     // Atomic Room @Transaction merge guarantees zero data loss for bookmarks, notes, and cached AI summaries
-                    val merged = dao.syncArticlesPreservingLocalState(fetched)
+                    val merged = offlineNewsWeatherRepo.cacheWorldNews(fetched)
+                    val nEnd = System.currentTimeMillis()
+                    runCatching {
+                        apiIngestionDao.insertLog(
+                            ApiIngestionLogEntity(
+                                id = "fg_news_${country.code}_$nEnd",
+                                providerName = "Google News Localized RSS",
+                                apiCategory = "NEWS",
+                                regionCode = country.code,
+                                status = "SUCCESS",
+                                recordsIngested = merged.size,
+                                latencyMs = (nEnd - newsStartMs).coerceAtLeast(1L),
+                                cacheTtlSeconds = (NEWS_CACHE_TTL_MS / 1000L).toInt(),
+                                triggerSource = triggerTag,
+                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                                    "${country.code}:${merged.size}:${merged.firstOrNull()?.id.orEmpty()}"
+                                ),
+                                ingestedAtMillis = nEnd
+                            )
+                        )
+                        apiIngestionDao.pruneOldLogs(80)
+                    }
                     if (!settings.dataSaverMode) {
                         val prefetchLimit = if (net.isUnmetered) 5 else 2
                         merged.take(prefetchLimit).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
@@ -753,12 +873,22 @@ class DashboardViewModel(
     fun toggleBookmarkReadStatus(articleId: String, isRead: Boolean) {
         viewModelScope.launch {
             dao.setArticleReadStatus(articleId, isRead)
+            if (isSignedIn) {
+                dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
+                    cloudSync.saveBookmark(updated)
+                }
+            }
         }
     }
 
     fun saveBookmarkNote(articleId: String, note: String) {
         viewModelScope.launch {
             dao.updateArticlePersonalNote(articleId, note.trim().take(500))
+            if (isSignedIn) {
+                dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
+                    cloudSync.saveBookmark(updated)
+                }
+            }
         }
     }
 
@@ -813,28 +943,50 @@ class DashboardViewModel(
     fun togglePinClock(country: CountryInfo, currentlyPinned: Boolean) {
         viewModelScope.launch {
             if (currentlyPinned) {
-                dao.deleteClock(country.zoneId)
+                worldClockRepo.removeTimeZone(country.zoneId)
                 if (isSignedIn) {
                     cloudSync.removeLocation(country.code)
                 }
             } else {
-                val order = pinnedClocks.value.size
-                dao.upsertClock(
-                    WorldClockEntity(
-                        zoneId = country.zoneId,
-                        countryCode = country.code,
-                        countryName = country.name,
-                        cityName = country.capitalCity,
-                        latitude = country.latitude,
-                        longitude = country.longitude,
-                        pinned = true,
-                        displayOrder = order
-                    )
-                )
+                val saved = worldClockRepo.addOrPinTimeZone(country)
                 if (isSignedIn) {
-                    cloudSync.saveLocation(country, order)
+                    cloudSync.saveLocation(country, saved.displayOrder)
                 }
             }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+        }
+    }
+
+    fun addOrPinClockFromMap(country: CountryInfo, customLabel: String = "") {
+        viewModelScope.launch {
+            val saved = worldClockRepo.addOrPinTimeZone(country, customLabel)
+            if (isSignedIn) {
+                cloudSync.saveLocation(country, saved.displayOrder)
+            }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+        }
+    }
+
+    fun removeClockFromMap(zoneId: String, countryCode: String) {
+        viewModelScope.launch {
+            worldClockRepo.removeTimeZone(zoneId)
+            if (isSignedIn) {
+                cloudSync.removeLocation(countryCode)
+            }
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+        }
+    }
+
+    fun reorderPinnedClock(zoneId: String, moveUp: Boolean) {
+        viewModelScope.launch {
+            worldClockRepo.moveClock(zoneId, moveUp)
+            TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+        }
+    }
+
+    fun updateClockCustomLabel(zoneId: String, label: String) {
+        viewModelScope.launch {
+            worldClockRepo.updateCustomLabel(zoneId, label)
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }
     }
@@ -1020,12 +1172,11 @@ class DashboardViewModel(
             _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Loading) }
             try {
                 var latest = ""
-                geminiRepo.streamConciseArticleSummary(article, langName).collect { partial ->
+                geminiNewsWeatherRepo.streamArticleSummary(article, langName).collect { partial ->
                     latest = partial
                     _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Streaming(partial)) }
                 }
                 if (latest.isNotBlank()) {
-                    dao.updateArticleAiSummary(article.id, latest, System.currentTimeMillis())
                     _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Success(latest)) }
                     if (isSignedIn) {
                         cloudSync.logAnalyticsEvent(
@@ -1057,6 +1208,75 @@ class DashboardViewModel(
         }
     }
 
+    /**
+     * Generates (or restores from Room WeatherCacheDao) a natural-language Gemini weather insight
+     * for the active region's live telemetry so users get accessible, offline-ready weather guidance.
+     */
+    fun generateNaturalLanguageWeatherInsight(
+        tempUnit: String,
+        languageCode: String,
+        forceRefresh: Boolean = false
+    ) {
+        val weather = currentWeather.value
+        if (weather == null) {
+            _weatherInsightState.value = AiTextUiState.Error("Weather telemetry is still loading. Pull to refresh first.")
+            return
+        }
+        if (!forceRefresh && weather.aiWeatherInsight.isNotBlank()) {
+            _weatherInsightState.value = AiTextUiState.Success(weather.aiWeatherInsight)
+            return
+        }
+        if (!connectivityState.value.isOnline) {
+            _weatherInsightState.value = if (weather.aiWeatherInsight.isNotBlank()) {
+                AiTextUiState.Success(weather.aiWeatherInsight)
+            } else {
+                AiTextUiState.Error("Offline — reconnect to generate a fresh Gemini weather insight.")
+            }
+            return
+        }
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val langName = LocalizedStrings.languageEnglishName(languageCode)
+
+        viewModelScope.launch {
+            _weatherInsightState.value = AiTextUiState.Loading
+            try {
+                var latest = ""
+                geminiNewsWeatherRepo.streamWeatherInsight(
+                    weather = weather,
+                    country = country,
+                    tempUnit = tempUnit,
+                    languageName = langName
+                ).collect { partial ->
+                    latest = partial
+                    _weatherInsightState.value = AiTextUiState.Streaming(partial)
+                }
+                if (latest.isNotBlank()) {
+                    _weatherInsightState.value = AiTextUiState.Success(latest)
+                    if (isSignedIn) {
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "AI_QUERY",
+                            category = "WeatherInsight",
+                            countryCode = country.code,
+                            durationSeconds = 5,
+                            detailLabel = "Weather Insight (${weather.cityName})"
+                        )
+                    }
+                } else {
+                    _weatherInsightState.value = AiTextUiState.Error("Gemini returned an empty weather insight.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(DASH_TAG, "Weather insight timed out", e)
+                _weatherInsightState.value = AiTextUiState.Error("Weather insight timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DASH_TAG, "Weather insight failed", e)
+                _weatherInsightState.value = AiTextUiState.Error(e.localizedMessage ?: "Failed to generate weather insight.")
+            }
+        }
+    }
+
     fun dismissInlineArticleSummary(articleId: String) {
         _inlineArticleSummaries.update { it - articleId }
     }
@@ -1078,12 +1298,9 @@ class DashboardViewModel(
                         _articleAiState.value = AiTextUiState.Streaming(partial)
                     }
                 } else {
-                    geminiRepo.streamConciseArticleSummary(article, langName).collect { partial ->
+                    geminiNewsWeatherRepo.streamArticleSummary(article, langName).collect { partial ->
                         latest = partial
                         _articleAiState.value = AiTextUiState.Streaming(partial)
-                    }
-                    if (latest.isNotBlank()) {
-                        dao.updateArticleAiSummary(article.id, latest, System.currentTimeMillis())
                     }
                 }
                 _articleAiState.value = AiTextUiState.Success(latest)
@@ -1330,6 +1547,11 @@ class DashboardViewModel(
             prefsRepo: PreferencesRepository? = null
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
+                val db = MeridianDatabase.getInstance(appContext.applicationContext)
+                val offlineRepo = OfflineNewsWeatherRepository(
+                    worldNewsDao = db.worldNewsDao(),
+                    weatherCacheDao = db.weatherCacheDao()
+                )
                 DashboardViewModel(
                     appContext = appContext.applicationContext,
                     dao = dao,
@@ -1338,7 +1560,9 @@ class DashboardViewModel(
                     cloudSync = cloudSync,
                     geminiRepo = geminiRepo,
                     currentUserId = currentUserId,
-                    prefsRepo = prefsRepo
+                    prefsRepo = prefsRepo,
+                    offlineNewsWeatherRepo = offlineRepo,
+                    geminiNewsWeatherRepo = GeminiNewsWeatherRepository(offlineRepo)
                 )
             }
         }

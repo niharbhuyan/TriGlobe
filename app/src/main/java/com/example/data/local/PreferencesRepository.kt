@@ -34,7 +34,10 @@ data class UserSettingsState(
     val autoSyncIntervalMinutes: Int = 30,
     val lastSyncMillis: Long = 0L,
     val encryptedAuditMarker: String = "",
-    val watchlistKeywordsCsv: String = "AI,Climate,Markets,Space"
+    val watchlistKeywordsCsv: String = "AI,Climate,Markets,Space",
+    val uhd4kEnabled: Boolean = true,
+    val aiImageResolution: String = "4K",
+    val adaptive4kGridEnabled: Boolean = true
 ) {
     fun watchlistKeywords(): List<String> =
         watchlistKeywordsCsv.split(",")
@@ -63,6 +66,9 @@ class PreferencesRepository(private val context: Context) {
         val LAST_SYNC_MILLIS = longPreferencesKey("last_sync_millis")
         val ENCRYPTED_AUDIT = stringPreferencesKey("encrypted_audit_marker")
         val WATCHLIST_KEYWORDS = stringPreferencesKey("watchlist_keywords_csv")
+        val UHD_4K_ENABLED = booleanPreferencesKey("uhd_4k_enabled")
+        val AI_IMAGE_RESOLUTION = stringPreferencesKey("ai_image_resolution")
+        val ADAPTIVE_4K_GRID = booleanPreferencesKey("adaptive_4k_grid_enabled")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.meridianDataStore.data.map { prefs ->
@@ -83,7 +89,10 @@ class PreferencesRepository(private val context: Context) {
             autoSyncIntervalMinutes = prefs[Keys.AUTO_SYNC_MIN] ?: 30,
             lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
             encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT] ?: "",
-            watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space"
+            watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space",
+            uhd4kEnabled = prefs[Keys.UHD_4K_ENABLED] ?: true,
+            aiImageResolution = prefs[Keys.AI_IMAGE_RESOLUTION] ?: "4K",
+            adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true
         )
     }
 
@@ -106,7 +115,10 @@ class PreferencesRepository(private val context: Context) {
                 autoSyncIntervalMinutes = prefs[Keys.AUTO_SYNC_MIN] ?: 30,
                 lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
                 encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT] ?: "",
-                watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space"
+                watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space",
+                uhd4kEnabled = prefs[Keys.UHD_4K_ENABLED] ?: true,
+                aiImageResolution = prefs[Keys.AI_IMAGE_RESOLUTION] ?: "4K",
+                adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true
             )
             val updated = transform(current)
             prefs[Keys.PREFERRED_COUNTRY] = updated.preferredCountry
@@ -125,6 +137,11 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.AUTO_SYNC_MIN] = updated.autoSyncIntervalMinutes.coerceIn(15, 240)
             prefs[Keys.LAST_SYNC_MILLIS] = updated.lastSyncMillis
             prefs[Keys.WATCHLIST_KEYWORDS] = updated.watchlistKeywordsCsv
+            prefs[Keys.UHD_4K_ENABLED] = updated.uhd4kEnabled
+            prefs[Keys.AI_IMAGE_RESOLUTION] = updated.aiImageResolution.uppercase().takeIf {
+                it in setOf("1K", "2K", "4K")
+            } ?: "4K"
+            prefs[Keys.ADAPTIVE_4K_GRID] = updated.adaptive4kGridEnabled
             // Encrypt sync audit stamp via Android Keystore AES-256-GCM
             val encryptedStamp = BiometricSecurityManager.encryptPayload(
                 "${updated.preferredCountry}|${updated.preferredState}|${updated.languageCode}|${System.currentTimeMillis()}"

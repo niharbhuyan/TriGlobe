@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +78,7 @@ fun TriGlobeSyncTopAppBar(
     onRefreshClick: () -> Unit,
     onGoogleSignIn: () -> Unit,
     onOpenAccountSettings: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val effectiveLastSyncMillis = maxOf(
@@ -100,6 +102,7 @@ fun TriGlobeSyncTopAppBar(
                     lastSyncMillis = effectiveLastSyncMillis,
                     nowMillis = nowMillis,
                     onSyncNow = onRefreshClick,
+                    onOpenSettings = onOpenSettings,
                     modifier = Modifier.padding(start = 8.dp)
                 )
             },
@@ -202,6 +205,7 @@ fun TopBarSyncStatusBadge(
     lastSyncMillis: Long,
     nowMillis: Long,
     onSyncNow: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -370,6 +374,24 @@ fun TopBarSyncStatusBadge(
                 },
                 modifier = Modifier.testTag("top_bar_sync_now_menu_item")
             )
+
+            if (onOpenSettings != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(id = R.string.settings_title)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.testTag("top_bar_open_settings_menu_item")
+                )
+            }
         }
     }
 }

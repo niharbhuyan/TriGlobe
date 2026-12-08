@@ -34,6 +34,13 @@ data class JetLagCoachPlan(
     val dailySchedule: List<JetLagDaySchedule>
 )
 
+data class MoonPhaseDay(
+    val dayLabel: String,
+    val phaseName: String,
+    val emoji: String,
+    val illuminationPct: Int
+)
+
 data class SkyPhotographyAndUvPlan(
     val uvIndex: Double,
     val uvSeverity: String,
@@ -44,7 +51,14 @@ data class SkyPhotographyAndUvPlan(
     val eveningBlueHour: String,
     val stargazingScore: Int,
     val stargazingVerdict: String,
-    val stargazingBestWindow: String
+    val stargazingBestWindow: String,
+    val sunriseTime: String = "06:15",
+    val sunsetTime: String = "18:30",
+    val sunProgressFraction: Float = 0.5f,
+    val isDaylightNow: Boolean = true,
+    val nextEventCountdown: String = "Golden Hour soon",
+    val uvBurnTimeSummary: String = "Safe 60+ min",
+    val moonForecast: List<MoonPhaseDay> = emptyList()
 )
 
 object JetLagAndSkyPlanner {
@@ -53,12 +67,13 @@ object JetLagAndSkyPlanner {
         originCountry: CountryInfo,
         destinationCountry: CountryInfo,
         departureDaysOut: Int = 2,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        usualBedtimeHour: Int = 23
     ): JetLagCoachPlan {
         val originOffsetHrs = TimeZone.getTimeZone(originCountry.zoneId).getOffset(nowMillis) / 3_600_000.0
         val destOffsetHrs = TimeZone.getTimeZone(destinationCountry.zoneId).getOffset(nowMillis) / 3_600_000.0
 
-        //Shortest signed circadian phase shift between -12h and +12h
+        // Shortest signed circadian phase shift between -12h and +12h
         var diff = destOffsetHrs - originOffsetHrs
         while (diff > 12.0) diff -= 24.0
         while (diff < -12.0) diff += 24.0
@@ -99,7 +114,7 @@ object JetLagAndSkyPlanner {
         }
 
         val leadDays = departureDaysOut.coerceIn(0, 3)
-        val baseBedHour = 23.0
+        val baseBedHour = usualBedtimeHour.coerceIn(19, 23).toDouble()
         val dailyList = buildList {
             for (d in -leadDays..2) {
                 val label = when {
@@ -115,8 +130,8 @@ object JetLagAndSkyPlanner {
                             shiftTargetNote = "No circadian adjustment needed",
                             seekLightWindow = "08:00 – 10:30 local",
                             avoidLightWindow = "After 22:30 (dim screens)",
-                            caffeineCutoff = "14:00 local",
-                            targetBedtime = "23:00 local"
+                            caffeineCutoff = formatDecimalHour(((baseBedHour - 8.5) % 24.0 + 24.0) % 24.0),
+                            targetBedtime = formatDecimalHour(baseBedHour)
                         )
                     )
                 } else {
@@ -179,13 +194,33 @@ object JetLagAndSkyPlanner {
         val sunriseMin = parseHhMmToMinutes(solar.sunriseTime, 375)
         val sunsetMin = parseHhMmToMinutes(solar.sunsetTime, 1110)
 
+        val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone(country.zoneId)).apply {
+            timeInMillis = nowMillis
+        }
+        val localMinNow = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val isDaylight = localMinNow in sunriseMin..sunsetMin
+        val daylightSpan = (sunsetMin - sunriseMin).coerceAtLeast(60)
+        val sunProgress = when {
+            localMinNow <= sunriseMin -> 0f
+            localMinNow >= sunsetMin -> 1f
+            else -> ((localMinNow - sunriseMin).toFloat() / daylightSpan.toFloat()).coerceIn(0f, 1f)
+        }
+
+        val eveningGoldenStart = (sunsetMin - 60).coerceAtLeast(sunriseMin + 60)
+        val nextEventCountdown = when {
+            localMinNow < sunriseMin -> "Sunrise in ${formatDurationMin(sunriseMin - localMinNow)}"
+            localMinNow < eveningGoldenStart -> "Golden Hour in ${formatDurationMin(eveningGoldenStart - localMinNow)}"
+            localMinNow < sunsetMin -> "Golden Hour LIVE • Sunset in ${formatDurationMin(sunsetMin - localMinNow)}"
+            else -> "Next Sunrise in ${formatDurationMin((1440 - localMinNow) + sunriseMin)}"
+        }
+
         val uv = (weather?.uvIndex ?: 5.0).coerceIn(0.0, 14.0)
-        val (uvSeverity, spfAdvice) = when {
-            uv >= 11.0 -> "Extreme (${uv.roundToInt()})" to "SPF 50+ every 75m • Seek shade 10:30–16:00"
-            uv >= 8.0 -> "Very High (${uv.roundToInt()})" to "SPF 50+ & UV400 eyewear • Reapply every 90m"
-            uv >= 6.0 -> "High (${uv.roundToInt()})" to "SPF 30–50 required for midday walks • Hat advised"
-            uv >= 3.0 -> "Moderate (${uv.roundToInt()})" to "SPF 30 before midday sightseeing (11:00–15:00)"
-            else -> "Low (${uv.roundToInt()})" to "Minimal UV stress • Ideal light for all-day walking"
+        val (uvSeverity, spfAdvice, burnSummary) = when {
+            uv >= 11.0 -> Triple("Extreme (${uv.roundToInt()})", "SPF 50+ every 75m • Seek shade 10:30–16:00", "Unprotected burn ~10–15 min")
+            uv >= 8.0 -> Triple("Very High (${uv.roundToInt()})", "SPF 50+ & UV400 eyewear • Reapply every 90m", "Unprotected burn ~15–25 min")
+            uv >= 6.0 -> Triple("High (${uv.roundToInt()})", "SPF 30–50 required for midday walks • Hat advised", "Unprotected burn ~25–35 min")
+            uv >= 3.0 -> Triple("Moderate (${uv.roundToInt()})", "SPF 30 before midday sightseeing (11:00–15:00)", "Unprotected burn ~40–60 min")
+            else -> Triple("Low (${uv.roundToInt()})", "Minimal UV stress • Ideal light for all-day walking", "Low burn risk (60+ min safe)")
         }
 
         val cond = weather?.conditionLabel.orEmpty().lowercase(Locale.US)
@@ -213,6 +248,7 @@ object JetLagAndSkyPlanner {
 
         val bestStarStart = formatMin(sunsetMin + 95)
         val bestStarEnd = formatMin(sunriseMin - 90)
+        val moonDays = computeMoonPhaseForecast(nowMillis, days = 4)
 
         return SkyPhotographyAndUvPlan(
             uvIndex = uv,
@@ -224,8 +260,57 @@ object JetLagAndSkyPlanner {
             eveningBlueHour = "${solar.sunsetTime} – ${formatMin(sunsetMin + 34)}",
             stargazingScore = starScore,
             stargazingVerdict = starVerdict,
-            stargazingBestWindow = "$bestStarStart – $bestStarEnd"
+            stargazingBestWindow = "$bestStarStart – $bestStarEnd",
+            sunriseTime = solar.sunriseTime,
+            sunsetTime = solar.sunsetTime,
+            sunProgressFraction = sunProgress,
+            isDaylightNow = isDaylight,
+            nextEventCountdown = nextEventCountdown,
+            uvBurnTimeSummary = burnSummary,
+            moonForecast = moonDays
         )
+    }
+
+    /**
+     * Synodic lunar phase calculation anchored to known New Moon epoch (2000-01-06 18:14 UTC).
+     */
+    fun computeMoonPhaseForecast(nowMillis: Long, days: Int = 4): List<MoonPhaseDay> {
+        val synodicDays = 29.53058867
+        val refNewMoonMs = 947_182_440_000L // 2000-01-06T18:14:00Z
+        val dayMs = 86_400_000.0
+        val labels = listOf("Today", "Tomorrow", "+2 Days", "+3 Days")
+        return (0 until days.coerceIn(1, 4)).map { offset ->
+            val tMs = nowMillis + offset * 86_400_000L
+            val daysSinceRef = (tMs - refNewMoonMs) / dayMs
+            val age = ((daysSinceRef % synodicDays) + synodicDays) % synodicDays
+            val phaseFrac = age / synodicDays
+            val illumination = ((1.0 - kotlin.math.cos(phaseFrac * 2.0 * Math.PI)) * 50.0)
+                .roundToInt()
+                .coerceIn(0, 100)
+            val (name, emoji) = when {
+                phaseFrac < 0.03 || phaseFrac >= 0.97 -> "New Moon" to "🌑"
+                phaseFrac < 0.22 -> "Waxing Crescent" to "🌒"
+                phaseFrac < 0.28 -> "First Quarter" to "🌓"
+                phaseFrac < 0.47 -> "Waxing Gibbous" to "🌔"
+                phaseFrac < 0.53 -> "Full Moon" to "🌕"
+                phaseFrac < 0.72 -> "Waning Gibbous" to "🌖"
+                phaseFrac < 0.78 -> "Last Quarter" to "🌗"
+                else -> "Waning Crescent" to "🌘"
+            }
+            MoonPhaseDay(
+                dayLabel = labels.getOrElse(offset) { "+$offset d" },
+                phaseName = name,
+                emoji = emoji,
+                illuminationPct = illumination
+            )
+        }
+    }
+
+    private fun formatDurationMin(mins: Int): String {
+        val clamped = mins.coerceAtLeast(1)
+        val h = clamped / 60
+        val m = clamped % 60
+        return if (h > 0) "${h}h ${m}m" else "${m}m"
     }
 
     private fun parseHhMmToMinutes(hhMm: String, fallbackMin: Int): Int {

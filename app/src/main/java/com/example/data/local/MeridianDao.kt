@@ -170,4 +170,10 @@ interface MeridianDao {
 
     @Query("DELETE FROM daily_news_digests WHERE generatedAtMillis < :cutoffMillis")
     suspend fun purgeOldDailyDigests(cutoffMillis: Long)
+
+    @Query("DELETE FROM daily_news_digests")
+    suspend fun clearAllDailyNewsDigests(): Int
+
+    @Query("DELETE FROM decision_evaluations")
+    suspend fun clearAllDecisionEvaluations(): Int
 }

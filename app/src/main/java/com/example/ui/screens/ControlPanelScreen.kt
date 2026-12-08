@@ -39,18 +39,20 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +92,7 @@ import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AnalyticsSummary
 import com.example.ui.viewmodel.SqlDatabaseStats
+import com.example.util.LocalUhdDisplayProfile
 import com.example.util.LocalizedStrings
 import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
@@ -112,6 +115,7 @@ fun ControlPanelScreen(
     bookmarks: List<CachedArticleEntity>,
     sqlDatabaseStats: SqlDatabaseStats = SqlDatabaseStats(),
     syncSnapshot: com.example.sync.RealtimeSyncSnapshot = com.example.sync.RealtimeSyncSnapshot(),
+    recentIngestionLogs: List<com.example.data.local.ApiIngestionLogEntity> = emptyList(),
     onRunRubricScorer: () -> Unit = {},
     onGoogleSignIn: () -> Unit,
     onBiometricUnlocked: (Boolean) -> Unit,
@@ -121,7 +125,9 @@ fun ControlPanelScreen(
     onTestNotification: () -> Unit,
     onExportCsv: () -> Unit,
     onExportPdf: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSyncCloudVaultNow: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -210,6 +216,8 @@ fun ControlPanelScreen(
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
     }
 
+    val uhdProfile = LocalUhdDisplayProfile.current
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -218,17 +226,20 @@ fun ControlPanelScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp)
+                .widthIn(max = uhdProfile.maxContentWidthDp)
                 .testTag("control_panel_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 76.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         com.example.ui.components.TriGlobeLogoBadge(size = 42.dp)
                         Spacer(Modifier.width(12.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = copy.secureControlTitle,
                                 style = MaterialTheme.typography.headlineLarge,
@@ -238,6 +249,25 @@ fun ControlPanelScreen(
                                 text = "Global Intelligence Across Time, Sky, and Story.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenSettings,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_settings_screen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = stringResource(R.string.settings_open_button),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.settings_open_button),
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }
@@ -377,6 +407,35 @@ fun ControlPanelScreen(
                             }
                         }
 
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Synced Personal Vault • ${bookmarks.size} offline stories • ${sqlDatabaseStats.worldClocksCount} world clocks • Preferences & Watchlist",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onSyncCloudVaultNow,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sync_cloud_vault_button")
+                                ) {
+                                    Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Sync Preferences & Offline Vault Now")
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -458,6 +517,7 @@ fun ControlPanelScreen(
                 sqlStats = sqlDatabaseStats,
                 backgroundSyncState = backgroundSyncState,
                 syncSnapshot = syncSnapshot,
+                recentIngestionLogs = recentIngestionLogs,
                 onBiometricStepUpSuccess = { onBiometricUnlocked(true) },
                 onTotpStepUpSuccess = { onTotpStepUpVerified(true) },
                 onTriggerImmediateSync = onSyncNow,
@@ -859,7 +919,7 @@ fun ControlPanelScreen(
                         Column {
                             Text("Privacy Policy & Play Compliance", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Package: com.niharsales.triglobe • v1.0",
+                                text = "Package: com.niharsales.triglobe • v1.0 • ${uhdProfile.physicalResolutionLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -875,7 +935,7 @@ fun ControlPanelScreen(
                             runCatching {
                                 val intent = Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://ais-dev-ipkt2x2wldee3dt7qk55fw-613265325843.asia-east1.run.app/privacy-policy.html")
+                                    "https://ais-dev-ipkt2x2wldee3dt7qk55fw-613265325843.asia-east1.run.app/privacy-policy.html".toUri()
                                 )
                                 context.startActivity(intent)
                             }

@@ -2,9 +2,11 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -75,6 +78,8 @@ import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
 import com.example.util.ArticleShareFormat
 import com.example.util.ArticleShareHelper
+import com.example.util.LocalUhdDisplayProfile
+import com.example.util.UhdZoomableImageDialog
 import com.example.util.WorldClockFormatter
 import com.example.util.rememberAudioBriefingRadio
 
@@ -328,17 +333,61 @@ fun ArticleReaderContent(
         }
 
         if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+            val uhdProfile = LocalUhdDisplayProfile.current
+            var showZoomImage by remember(article.id) { mutableStateOf(false) }
+
             Spacer(modifier = Modifier.height(14.dp))
-            AsyncImage(
-                model = article.imageUrl,
-                contentDescription = article.title,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            )
+                    .clickable { showZoomImage = true }
+            ) {
+                AsyncImage(
+                    model = article.imageUrl,
+                    contentDescription = article.title,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = uhdProfile.imageFilterQuality,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (uhdProfile.isUltraWideViewport) 260.dp else 200.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
+                Surface(
+                    color = androidx.compose.ui.graphics.Color(0xAA091020),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ZoomIn,
+                            contentDescription = "Zoom hero image in 4K viewer",
+                            tint = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (uhdProfile.uhd4kEnabled) "4K UHD" else "Zoom",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.ui.graphics.Color.White
+                        )
+                    }
+                }
+            }
+
+            if (showZoomImage) {
+                UhdZoomableImageDialog(
+                    title = article.title,
+                    subtitle = "${article.sourceName} • ${article.countryCode}",
+                    imageModel = article.imageUrl,
+                    onDismiss = { showZoomImage = false }
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -558,7 +607,7 @@ fun ArticleReaderContent(
             OutlinedButton(
                 onClick = {
                     runCatching {
-                        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(article.sourceUrl))
+                        val viewIntent = Intent(Intent.ACTION_VIEW, article.sourceUrl.toUri())
                         context.startActivity(viewIntent)
                     }.onFailure {
                         android.widget.Toast.makeText(

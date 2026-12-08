@@ -1,8 +1,8 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -110,7 +110,7 @@ fun GroundedSourcesStrip(
                 AssistChip(
                     onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.uri)))
+                            context.startActivity(Intent(Intent.ACTION_VIEW, source.uri.toUri()))
                         }.onFailure {
                             Toast.makeText(context, "Unable to open source link.", Toast.LENGTH_SHORT).show()
                         }

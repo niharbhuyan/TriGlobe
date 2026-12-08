@@ -42,7 +42,10 @@ data class CachedArticleEntity(
         (title.length + summary.length + offlineBody.length + personalNote.length + aiConciseSummary.length + sourceName.length + tagsCsv.length) * 2
 }
 
-@Entity(tableName = "weather_cache")
+@Entity(
+    tableName = "weather_cache",
+    indices = [Index("fetchedAtMillis")]
+)
 data class WeatherCacheEntity(
     @PrimaryKey val countryCode: String,
     val cityName: String,
@@ -58,7 +61,9 @@ data class WeatherCacheEntity(
     val severeAlertTitle: String?,
     val severeAlertSeverity: String?,
     val hourlyTempsCsv: String,
-    val fetchedAtMillis: Long
+    val fetchedAtMillis: Long,
+    val aiWeatherInsight: String = "",
+    val aiWeatherInsightGeneratedAtMillis: Long = 0L
 ) {
     fun hourlyTemperatures(): List<Double> =
         hourlyTempsCsv.split(",").mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }
@@ -73,7 +78,9 @@ data class WorldClockEntity(
     val latitude: Double,
     val longitude: Double,
     val pinned: Boolean = true,
-    val displayOrder: Int = 0
+    val displayOrder: Int = 0,
+    val customLabel: String = "",
+    val addedAtMillis: Long = 0L
 )
 
 @Entity(
@@ -114,6 +121,24 @@ data class DailyNewsDigestEntity(
     val focusTopicsCsv: String,
     val generationMode: String, // "MORNING_AUTO", "FAST_LITE", "SEARCH_GROUNDED", "DEEP_THINKING"
     val generatedAtMillis: Long
+)
+
+@Entity(
+    tableName = "api_ingestion_logs",
+    indices = [Index("apiCategory"), Index("ingestedAtMillis")]
+)
+data class ApiIngestionLogEntity(
+    @PrimaryKey val id: String,
+    val providerName: String,
+    val apiCategory: String, // NEWS, WEATHER, HAZARD, FX, HOLIDAYS, AIRPORT
+    val regionCode: String,
+    val status: String, // SUCCESS, CACHE_HIT, RETRY_BACKOFF, FAILED
+    val recordsIngested: Int,
+    val latencyMs: Long,
+    val cacheTtlSeconds: Int,
+    val triggerSource: String, // AUTO_WORKMANAGER, AUTO_RECONNECT, AUTO_FOREGROUND_SWR, MANUAL
+    val checksumSha256: String,
+    val ingestedAtMillis: Long
 )
 
 data class CountryInfo(

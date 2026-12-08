@@ -11,7 +11,10 @@ import androidx.work.WorkInfo
 import com.example.data.cloud.AnalyticsEvent
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.CachedArticleEntity
+import com.example.data.local.MeridianDatabase
+import com.example.data.local.OfflineNewsWeatherRepository
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.RoomCacheClearSummary
 import com.example.data.local.UserSettingsState
 import com.example.sync.AlertNotificationManager
 import com.example.sync.AutoSyncWorker
@@ -21,6 +24,8 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +88,12 @@ class ControlViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _isClearingCache = MutableStateFlow(false)
+    val isClearingCache: StateFlow<Boolean> = _isClearingCache.asStateFlow()
+
+    private val _lastCacheClearMessage = MutableStateFlow<String?>(null)
+    val lastCacheClearMessage: StateFlow<String?> = _lastCacheClearMessage.asStateFlow()
+
     private val _analyticsEvents = MutableStateFlow<List<AnalyticsEvent>>(emptyList())
     val analyticsEvents: StateFlow<List<AnalyticsEvent>> = _analyticsEvents.asStateFlow()
 
@@ -113,7 +124,12 @@ class ControlViewModel(
     private fun syncInitialProfileFromCloud() {
         viewModelScope.launch {
             val local = prefsRepo.settingsFlow.first()
-            cloudSync.ensureAndSyncProfile(local)
+            val existingRemote = cloudSync.fetchProfileOnce(currentUserId).getOrNull()
+            if (existingRemote != null) {
+                applyRemoteProfile(existingRemote)
+            } else {
+                cloudSync.ensureAndSyncProfile(local)
+            }
 
             cloudSync.observeProfile(currentUserId)
                 .catch { error ->
@@ -125,22 +141,48 @@ class ControlViewModel(
                 }
                 .collect { remoteProfile ->
                     if (remoteProfile != null) {
-                        prefsRepo.updateSettings { current ->
-                            current.copy(
-                                preferredCountry = remoteProfile.preferredCountry,
-                                languageCode = remoteProfile.languageCode,
-                                themeMode = remoteProfile.themeMode,
-                                biometricLockEnabled = remoteProfile.biometricLockEnabled,
-                                severeWeatherAlerts = remoteProfile.severeWeatherAlerts,
-                                breakingNewsAlerts = remoteProfile.breakingNewsAlerts,
-                                dataSaverMode = remoteProfile.dataSaverMode,
-                                temperatureUnit = remoteProfile.temperatureUnit,
-                                quietHoursStart = remoteProfile.quietHoursStart.toInt(),
-                                quietHoursEnd = remoteProfile.quietHoursEnd.toInt()
-                            )
-                        }
+                        applyRemoteProfile(remoteProfile)
                     }
                 }
+        }
+    }
+
+    private suspend fun applyRemoteProfile(remoteProfile: com.example.data.cloud.UserProfile) {
+        prefsRepo.updateSettings { current ->
+            current.copy(
+                preferredCountry = remoteProfile.preferredCountry,
+                preferredState = remoteProfile.preferredState ?: current.preferredState,
+                languageCode = remoteProfile.languageCode,
+                themeMode = remoteProfile.themeMode,
+                biometricLockEnabled = remoteProfile.biometricLockEnabled,
+                severeWeatherAlerts = remoteProfile.severeWeatherAlerts,
+                breakingNewsAlerts = remoteProfile.breakingNewsAlerts,
+                dataSaverMode = remoteProfile.dataSaverMode,
+                temperatureUnit = remoteProfile.temperatureUnit,
+                quietHoursStart = remoteProfile.quietHoursStart.toInt(),
+                quietHoursEnd = remoteProfile.quietHoursEnd.toInt(),
+                watchlistKeywordsCsv = remoteProfile.watchlistKeywordsCsv?.takeIf { it.isNotBlank() }
+                    ?: current.watchlistKeywordsCsv
+            )
+        }
+    }
+
+    fun syncPreferencesToCloudNow(onResult: ((Boolean) -> Unit)? = null) {
+        if (!isSignedIn) {
+            _statusBanner.value = "Sign in with Google first to sync preferences across devices."
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            val current = prefsRepo.settingsFlow.first()
+            val res = cloudSync.ensureAndSyncProfile(current)
+            if (res.isSuccess) {
+                prefsRepo.recordLastSync()
+                _statusBanner.value = "Personal preferences & offline vault synced to Google account."
+            } else {
+                _statusBanner.value = "Saved locally — cloud sync will retry automatically when online."
+            }
+            onResult?.invoke(res.isSuccess)
         }
     }
 
@@ -184,6 +226,66 @@ class ControlViewModel(
 
     fun clearBanner() {
         _statusBanner.value = null
+    }
+
+    fun clearRoomDatabaseCache(
+        includeBookmarks: Boolean = false,
+        onCompleted: ((RoomCacheClearSummary) -> Unit)? = null
+    ) {
+        if (_isClearingCache.value) return
+        viewModelScope.launch {
+            _isClearingCache.value = true
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val db = MeridianDatabase.getInstance(appContext)
+                    val offlineRepo = OfflineNewsWeatherRepository(
+                        worldNewsDao = db.worldNewsDao(),
+                        weatherCacheDao = db.weatherCacheDao()
+                    )
+                    val baseClear = offlineRepo.clearCachedNewsAndWeather(includeBookmarks = includeBookmarks)
+                    val digestsCleared = db.meridianDao().clearAllDailyNewsDigests()
+                    val evalsCleared = db.meridianDao().clearAllDecisionEvaluations()
+                    RoomCacheClearSummary(
+                        articlesCleared = baseClear.articlesCleared,
+                        weatherCleared = baseClear.weatherCleared,
+                        digestsCleared = digestsCleared,
+                        evaluationsCleared = evalsCleared
+                    )
+                }
+            }
+            _isClearingCache.value = false
+            result.fold(
+                onSuccess = { summary ->
+                    val message = if (summary.totalCleared == 0) {
+                        "Room database cache is already clean."
+                    } else {
+                        buildString {
+                            append("Cleared ")
+                            append(summary.articlesCleared)
+                            append(" cached news, ")
+                            append(summary.weatherCleared)
+                            append(" weather, ")
+                            append(summary.digestsCleared)
+                            append(" digest & ")
+                            append(summary.evaluationsCleared)
+                            append(" rubric rows from Room.")
+                            if (!includeBookmarks) {
+                                append(" Bookmarks preserved.")
+                            }
+                        }
+                    }
+                    _lastCacheClearMessage.value = message
+                    _statusBanner.value = message
+                    TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+                    onCompleted?.invoke(summary)
+                },
+                onFailure = { err ->
+                    val errorMsg = "Failed to clear Room cache: ${err.localizedMessage ?: "Unknown error"}"
+                    _lastCacheClearMessage.value = errorMsg
+                    _statusBanner.value = errorMsg
+                }
+            )
+        }
     }
 
     fun triggerBackgroundSyncNow() {

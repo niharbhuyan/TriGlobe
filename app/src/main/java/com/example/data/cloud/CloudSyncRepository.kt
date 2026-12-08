@@ -89,6 +89,30 @@ class CloudSyncRepository(
         )
     }
 
+    suspend fun fetchProfileOnce(userId: String): Result<UserProfile?> {
+        if (userId.isBlank()) return Result.success(null)
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated UID mismatch." }
+            val snap = requireDb().collection("users").document(uid).get().await()
+            val profile = if (snap.exists()) {
+                snap.toObject(
+                    UserProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else {
+                null
+            }
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun ensureAndSyncProfile(
         settings: UserSettingsState,
         displayNameOverride: String? = null
@@ -106,6 +130,7 @@ class CloudSyncRepository(
                 .take(80)
             val safeEmail = auth?.currentUser?.email?.trim()?.take(160)?.takeIf { it.isNotBlank() }
             val safeCountry = settings.preferredCountry.uppercase(Locale.US).take(2).padEnd(2, 'U')
+            val safeState = settings.preferredState.trim().take(80)
             val safeLang = settings.languageCode.lowercase(Locale.US).take(10).ifBlank { "en" }
             val safeTheme = settings.themeMode.uppercase(Locale.US).takeIf {
                 it in setOf("SYSTEM", "LIGHT", "DARK")
@@ -113,6 +138,7 @@ class CloudSyncRepository(
             val safeUnit = settings.temperatureUnit.uppercase(Locale.US).takeIf {
                 it in setOf("C", "F")
             } ?: "C"
+            val safeWatchlist = settings.watchlistKeywordsCsv.trim().take(500)
 
             if (!existingSnap.exists()) {
                 val createMap = mapOf(
@@ -120,6 +146,7 @@ class CloudSyncRepository(
                     "displayName" to safeName,
                     "email" to safeEmail,
                     "preferredCountry" to safeCountry,
+                    "preferredState" to safeState,
                     "languageCode" to safeLang,
                     "themeMode" to safeTheme,
                     "biometricLockEnabled" to settings.biometricLockEnabled,
@@ -129,6 +156,7 @@ class CloudSyncRepository(
                     "temperatureUnit" to safeUnit,
                     "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
                     "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
+                    "watchlistKeywordsCsv" to safeWatchlist,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
@@ -138,6 +166,7 @@ class CloudSyncRepository(
                     "displayName" to safeName,
                     "email" to safeEmail,
                     "preferredCountry" to safeCountry,
+                    "preferredState" to safeState,
                     "languageCode" to safeLang,
                     "themeMode" to safeTheme,
                     "biometricLockEnabled" to settings.biometricLockEnabled,
@@ -147,6 +176,7 @@ class CloudSyncRepository(
                     "temperatureUnit" to safeUnit,
                     "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
                     "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
+                    "watchlistKeywordsCsv" to safeWatchlist,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updateMap).await()
@@ -202,6 +232,8 @@ class CloudSyncRepository(
             val existing = docRef.get().await()
 
             val safeTags = article.tagList().take(10)
+            val safeNote = article.personalNote.trim().take(2000).takeIf { it.isNotBlank() }
+            val safeAiSummary = article.aiConciseSummary.trim().take(4000).takeIf { it.isNotBlank() }
             if (!existing.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
@@ -216,6 +248,9 @@ class CloudSyncRepository(
                     "videoUrl" to article.videoUrl?.take(1000)?.takeIf { it.isNotBlank() },
                     "sourceUrl" to article.sourceUrl?.take(1000)?.takeIf { it.isNotBlank() },
                     "tags" to safeTags,
+                    "personalNote" to safeNote,
+                    "aiConciseSummary" to safeAiSummary,
+                    "readOffline" to article.isReadOffline,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
@@ -227,6 +262,9 @@ class CloudSyncRepository(
                     "offlineBody" to article.offlineBody.take(25000).takeIf { it.isNotBlank() },
                     "category" to article.category.trim().ifBlank { "World" }.take(60),
                     "tags" to safeTags,
+                    "personalNote" to safeNote,
+                    "aiConciseSummary" to safeAiSummary,
+                    "readOffline" to article.isReadOffline,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updatePayload).await()
