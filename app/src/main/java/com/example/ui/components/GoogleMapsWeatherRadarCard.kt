@@ -1,0 +1,1326 @@
+package com.example.ui.components
+
+import android.os.Build
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Thunderstorm
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.R
+import com.example.data.local.CountryInfo
+import com.example.data.local.WeatherCacheEntity
+import com.example.data.local.WorldClockEntity
+import com.example.data.remote.AnimatedPrecipitationCell
+import com.example.data.remote.PrecipitationTimelineStep
+import com.example.data.remote.RadarLayerType
+import com.example.data.remote.RadarTimeHorizon
+import com.example.data.remote.StormAlertMarker
+import com.example.data.remote.StormSeverity
+import com.example.data.remote.WeatherRadarRemoteSource
+import com.example.ui.theme.MeridianDeepNavy
+import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.theme.MeridianGoldAccent
+import com.example.util.WorldClockFormatter
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.maps.android.compose.Circle
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapType
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.TileOverlay
+import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberTileOverlayState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Interactive Google Maps Weather Radar & Severe Storm Alert Dashboard Card with an
+ * animated 24-hour precipitation timeline scrubber.
+ *
+ * - Renders native Google Maps (`GoogleMap`) with live RainViewer Doppler Precipitation Radar
+ *   and Infrared Satellite `TileOverlay` layers, animated 24-hour precipitation track `Circle`
+ *   overlays, and color-coded Severe Storm Alert `Marker` pins when `MAPS_API_KEY` is configured.
+ * - Seamlessly falls back to an interactive 4K Doppler Radar & Storm Canvas when offline or
+ *   before `MAPS_API_KEY` is added in AI Studio Secrets, preserving full 24-hour scrubbing,
+ *   animated playback, and storm alert inspection.
+ */
+@Composable
+fun GoogleMapsWeatherRadarCard(
+    activeCountry: CountryInfo,
+    activeWeather: WeatherCacheEntity?,
+    pinnedClocks: List<WorldClockEntity>,
+    allWeather: List<WeatherCacheEntity>,
+    tempUnit: String,
+    nowMillis: Long,
+    isOnline: Boolean,
+    onSelectCountry: (String) -> Unit,
+    onRefreshWeather: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
+    val hasConfiguredMapsKey = remember(isRobolectric) {
+        val key = BuildConfig.MAPS_API_KEY.trim()
+        key.isNotEmpty() && !key.startsWith("YOUR_", ignoreCase = true) && !isRobolectric
+    }
+
+    var manifest by remember {
+        mutableStateOf(
+            WeatherRadarRemoteSource.loadCachedManifest(context)
+                ?: WeatherRadarRemoteSource.buildFallbackManifest(nowMillis)
+        )
+    }
+    var isRefreshingRadar by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOnline, isRobolectric) {
+        if (isOnline && !isRobolectric) {
+            isRefreshingRadar = true
+            manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+            isRefreshingRadar = false
+        }
+    }
+
+    var useNativeGoogleMap by remember(hasConfiguredMapsKey) { mutableStateOf(hasConfiguredMapsKey) }
+    var selectedMapType by remember { mutableStateOf(MapType.NORMAL) }
+    var selectedLayer by remember { mutableStateOf(RadarLayerType.PRECIPITATION_RADAR) }
+    var selectedHorizon by remember { mutableStateOf(RadarTimeHorizon.PAST_24_HOURS) }
+    var radarOpacity by remember { mutableFloatStateOf(0.76f) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playbackSpeedIndex by remember { mutableIntStateOf(0) } // 0 = 1x, 1 = 2x, 2 = 4x
+
+    val speedOptions = remember { listOf(1 to 620L, 2 to 320L, 4 to 170L) }
+    val (speedMultiplier, frameDelayMs) = speedOptions[playbackSpeedIndex % speedOptions.size]
+
+    // Anchor timeline to 5-minute buckets so minute-ticks don't reset the scrubber position
+    val timelineBucketMillis = remember(nowMillis / 300_000L) { nowMillis }
+    val timelineSteps = remember(manifest, selectedLayer, selectedHorizon, activeWeather, timelineBucketMillis) {
+        when (selectedHorizon) {
+            RadarTimeHorizon.PAST_24_HOURS ->
+                WeatherRadarRemoteSource.build24HourPrecipitationTimeline(
+                    manifest = manifest,
+                    layerType = selectedLayer,
+                    activeWeather = activeWeather,
+                    nowMillis = timelineBucketMillis,
+                    stepMinutes = 30
+                )
+            RadarTimeHorizon.LIVE_NOWCAST ->
+                WeatherRadarRemoteSource.buildLiveNowcastTimeline(
+                    manifest = manifest,
+                    layerType = selectedLayer,
+                    activeWeather = activeWeather,
+                    nowMillis = timelineBucketMillis
+                )
+        }
+    }
+
+    var stepIndex by remember(timelineSteps.size, selectedHorizon, selectedLayer) {
+        val defaultIdx = when (selectedHorizon) {
+            RadarTimeHorizon.PAST_24_HOURS -> (timelineSteps.size - 1).coerceAtLeast(0)
+            RadarTimeHorizon.LIVE_NOWCAST -> timelineSteps.indexOfLast { !it.isNowcast }
+                .takeIf { it >= 0 } ?: (timelineSteps.size - 1).coerceAtLeast(0)
+        }
+        mutableIntStateOf(defaultIdx)
+    }
+    val safeStepIndex = stepIndex.coerceIn(0, (timelineSteps.size - 1).coerceAtLeast(0))
+    val activeStep = timelineSteps.getOrNull(safeStepIndex)
+
+    LaunchedEffect(isPlaying, timelineSteps.size, frameDelayMs) {
+        if (isPlaying && timelineSteps.size > 1) {
+            if (stepIndex >= timelineSteps.size - 1) {
+                stepIndex = 0
+            }
+            while (true) {
+                delay(frameDelayMs)
+                stepIndex = (stepIndex + 1) % timelineSteps.size
+            }
+        }
+    }
+
+    val stormMarkers = remember(activeCountry, activeWeather, pinnedClocks, allWeather) {
+        WeatherRadarRemoteSource.deriveStormAlertMarkers(
+            activeCountry = activeCountry,
+            activeWeather = activeWeather,
+            pinnedClocks = pinnedClocks,
+            allWeather = allWeather
+        )
+    }
+
+    val animatedPrecipitationCells = remember(stormMarkers, activeStep) {
+        if (activeStep != null && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+            WeatherRadarRemoteSource.derivePrecipitationTrackCells(stormMarkers, activeStep)
+        } else {
+            emptyList()
+        }
+    }
+
+    var focusedMarkerCode by remember(activeCountry.code) { mutableStateOf(activeCountry.code) }
+    val focusedMarker = remember(stormMarkers, focusedMarkerCode) {
+        stormMarkers.firstOrNull { it.countryCode.equals(focusedMarkerCode, ignoreCase = true) }
+            ?: stormMarkers.firstOrNull()
+    }
+    val severeCount = remember(stormMarkers) { stormMarkers.count { it.isSevere } }
+    val criticalCount = remember(stormMarkers) { stormMarkers.count { it.severity == StormSeverity.CRITICAL } }
+
+    val (relativeTimeLabel, localClockLabel) = remember(activeStep, activeCountry.zoneId, timelineBucketMillis) {
+        if (activeStep != null) {
+            WeatherRadarRemoteSource.format24HourScrubberLabel(
+                step = activeStep,
+                zoneId = activeCountry.zoneId,
+                nowMillis = timelineBucketMillis
+            )
+        } else {
+            "Live Now" to ""
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        TriGlobeSkyCyan.copy(alpha = 0.45f),
+                        if (criticalCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        else MeridianEmeraldAccent.copy(alpha = 0.45f)
+                    )
+                ),
+                shape = RoundedCornerShape(24.dp)
+            )
+            .testTag("google_maps_weather_radar_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = if (criticalCount > 0) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            TriGlobeSkyCyan.copy(alpha = 0.16f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (criticalCount > 0) Icons.Filled.Thunderstorm else Icons.Filled.Radar,
+                                contentDescription = stringResource(R.string.weather_radar_map_title),
+                                tint = if (criticalCount > 0) MaterialTheme.colorScheme.error else TriGlobeSkyCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.weather_radar_map_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(if (manifest.isLive) "Live RainViewer Doppler" else "Offline Radar Cache")
+                                append(" • ")
+                                if (severeCount > 0) {
+                                    append("$severeCount active storm alert${if (severeCount == 1) "" else "s"}")
+                                } else {
+                                    append("${stormMarkers.size} regions monitored")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        onRefreshWeather()
+                        if (!isRobolectric) {
+                            scope.launch {
+                                isRefreshingRadar = true
+                                manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                                isRefreshingRadar = false
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("weather_radar_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = stringResource(R.string.weather_radar_refresh_desc),
+                        tint = if (isRefreshingRadar) TriGlobeSkyCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Layer, Horizon & Map Mode Selector Row
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("weather_radar_layer_row")
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedHorizon == RadarTimeHorizon.PAST_24_HOURS,
+                        onClick = {
+                            isPlaying = false
+                            selectedHorizon = RadarTimeHorizon.PAST_24_HOURS
+                        },
+                        leadingIcon = { Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(RadarTimeHorizon.PAST_24_HOURS.displayLabel) },
+                        modifier = Modifier.testTag("radar_horizon_24h_chip")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedHorizon == RadarTimeHorizon.LIVE_NOWCAST,
+                        onClick = {
+                            isPlaying = false
+                            selectedHorizon = RadarTimeHorizon.LIVE_NOWCAST
+                        },
+                        leadingIcon = { Icon(Icons.Filled.Radar, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(RadarTimeHorizon.LIVE_NOWCAST.displayLabel) },
+                        modifier = Modifier.testTag("radar_horizon_live_chip")
+                    )
+                }
+
+                items(RadarLayerType.entries, key = { it.name }) { layer ->
+                    val icon = when (layer) {
+                        RadarLayerType.PRECIPITATION_RADAR -> Icons.Filled.Radar
+                        RadarLayerType.INFRARED_SATELLITE -> Icons.Filled.Cloud
+                        RadarLayerType.STORM_CELLS_ONLY -> Icons.Filled.Warning
+                    }
+                    FilterChip(
+                        selected = selectedLayer == layer,
+                        onClick = { selectedLayer = layer },
+                        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(layer.displayLabel) },
+                        modifier = Modifier.testTag("radar_layer_chip_${layer.name.lowercase(Locale.US)}")
+                    )
+                }
+
+                item {
+                    FilterChip(
+                        selected = useNativeGoogleMap && hasConfiguredMapsKey,
+                        enabled = hasConfiguredMapsKey,
+                        onClick = { useNativeGoogleMap = true },
+                        leadingIcon = { Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = {
+                            Text(
+                                if (hasConfiguredMapsKey) {
+                                    stringResource(R.string.weather_radar_google_maps_live)
+                                } else {
+                                    stringResource(R.string.weather_radar_google_maps_key_needed)
+                                }
+                            )
+                        },
+                        modifier = Modifier.testTag("radar_google_maps_toggle")
+                    )
+                }
+
+                item {
+                    FilterChip(
+                        selected = !useNativeGoogleMap || !hasConfiguredMapsKey,
+                        onClick = { useNativeGoogleMap = false },
+                        leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(stringResource(R.string.weather_radar_4k_canvas)) },
+                        modifier = Modifier.testTag("radar_canvas_toggle")
+                    )
+                }
+
+                if (useNativeGoogleMap && hasConfiguredMapsKey) {
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.NORMAL,
+                            onClick = { selectedMapType = MapType.NORMAL },
+                            leadingIcon = { Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Standard") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.HYBRID,
+                            onClick = { selectedMapType = MapType.HYBRID },
+                            label = { Text("Satellite") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedMapType == MapType.TERRAIN,
+                            onClick = { selectedMapType = MapType.TERRAIN },
+                            label = { Text("Terrain") }
+                        )
+                    }
+                }
+            }
+
+            // Interactive Google Map with Live RainViewer Radar TileOverlay + 24h Moving Precipitation Cells OR 4K Canvas
+            if (useNativeGoogleMap && hasConfiguredMapsKey) {
+                val targetLat = focusedMarker?.latitude ?: activeCountry.latitude
+                val targetLon = focusedMarker?.longitude ?: activeCountry.longitude
+                val cameraPositionState = rememberCameraPositionState {
+                    position = CameraPosition.fromLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
+                }
+                LaunchedEffect(targetLat, targetLon) {
+                    cameraPositionState.animate(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
+                    )
+                }
+
+                val tileOverlayState = rememberTileOverlayState()
+                val tileProvider = remember(manifest.host, activeStep?.tilePath, selectedLayer) {
+                    if (activeStep != null && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+                        WeatherRadarRemoteSource.createGoogleMapsTileProvider(
+                            host = manifest.host,
+                            framePath = activeStep.tilePath,
+                            layerType = selectedLayer
+                        )
+                    } else {
+                        null
+                    }
+                }
+                LaunchedEffect(activeStep?.tilePath, selectedLayer) {
+                    runCatching { tileOverlayState.clearTileCache() }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(
+                            width = 1.dp,
+                            color = TriGlobeSkyCyan.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .testTag("google_maps_radar_native_container")
+                ) {
+                    GoogleMap(
+                        modifier = Modifier.fillMaxSize(),
+                        cameraPositionState = cameraPositionState,
+                        properties = MapProperties(mapType = selectedMapType),
+                        uiSettings = MapUiSettings(
+                            zoomControlsEnabled = true,
+                            compassEnabled = true,
+                            mapToolbarEnabled = false
+                        )
+                    ) {
+                        if (tileProvider != null) {
+                            TileOverlay(
+                                tileProvider = tileProvider,
+                                state = tileOverlayState,
+                                transparency = (1f - radarOpacity).coerceIn(0.05f, 0.85f),
+                                zIndex = 1f
+                            )
+                        }
+
+                        // Animated 24-hour precipitation progression cells synced to the scrubber
+                        animatedPrecipitationCells.forEach { cell ->
+                            val precipColor = when {
+                                selectedLayer == RadarLayerType.INFRARED_SATELLITE -> Color(0xFF94A3B8)
+                                cell.isHeavy -> Color(0xFFF59E0B)
+                                cell.intensity >= 0.45f -> Color(0xFF22C55E)
+                                else -> Color(0xFF38BDF8)
+                            }
+                            Circle(
+                                center = LatLng(cell.centerLat, cell.centerLon),
+                                radius = cell.radiusMeters,
+                                fillColor = precipColor.copy(alpha = (0.26f * radarOpacity * cell.intensity).coerceIn(0.06f, 0.42f)),
+                                strokeColor = precipColor.copy(alpha = (0.55f * radarOpacity).coerceIn(0.15f, 0.7f)),
+                                strokeWidth = 2f,
+                                zIndex = 1.5f
+                            )
+                        }
+
+                        stormMarkers.forEach { marker ->
+                            val position = LatLng(marker.latitude, marker.longitude)
+                            val markerState = remember(marker.countryCode, marker.latitude, marker.longitude) {
+                                MarkerState(position = position)
+                            }
+                            val markerHue = when (marker.severity) {
+                                StormSeverity.CRITICAL -> BitmapDescriptorFactory.HUE_RED
+                                StormSeverity.ADVISORY -> BitmapDescriptorFactory.HUE_ORANGE
+                                StormSeverity.NORMAL -> BitmapDescriptorFactory.HUE_AZURE
+                            }
+                            val tempLabel = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
+                                "${WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit)} • "
+                            } else {
+                                ""
+                            }
+
+                            Marker(
+                                state = markerState,
+                                title = "${marker.flagEmoji} ${marker.cityName} (${marker.severity.label})",
+                                snippet = "$tempLabel${marker.alertTitle}",
+                                icon = BitmapDescriptorFactory.defaultMarker(markerHue),
+                                onClick = {
+                                    focusedMarkerCode = marker.countryCode
+                                    onSelectCountry(marker.countryCode)
+                                    false
+                                }
+                            )
+
+                            if (marker.isSevere || marker.countryCode.equals(focusedMarkerCode, ignoreCase = true)) {
+                                val circleTint = when (marker.severity) {
+                                    StormSeverity.CRITICAL -> Color(0xFFEF4444)
+                                    StormSeverity.ADVISORY -> Color(0xFFF59E0B)
+                                    StormSeverity.NORMAL -> TriGlobeSkyCyan
+                                }
+                                Circle(
+                                    center = position,
+                                    radius = marker.radiusMeters,
+                                    fillColor = circleTint.copy(alpha = 0.18f),
+                                    strokeColor = circleTint.copy(alpha = 0.85f),
+                                    strokeWidth = 3f,
+                                    zIndex = 2f
+                                )
+                            }
+                        }
+                    }
+
+                    RadarOverlayLegendBadge(
+                        layer = selectedLayer,
+                        frameLabel = "$relativeTimeLabel${if (localClockLabel.isNotBlank()) " • $localClockLabel" else ""}",
+                        isLive = activeStep?.isExactLiveTile ?: manifest.isLive,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    )
+                }
+            } else {
+                // Interactive 4K Doppler Radar & 24h Animated Precipitation Canvas (Offline & Pre-API-Key Mode)
+                InteractiveRadarFallbackCanvas(
+                    markers = stormMarkers,
+                    precipitationCells = animatedPrecipitationCells,
+                    focusedMarkerCode = focusedMarkerCode,
+                    selectedLayer = selectedLayer,
+                    stepIndex = safeStepIndex,
+                    totalSteps = timelineSteps.size.coerceAtLeast(1),
+                    radarOpacity = radarOpacity,
+                    isPlaying = isPlaying,
+                    frameLabel = "$relativeTimeLabel${if (localClockLabel.isNotBlank()) " • $localClockLabel" else ""}",
+                    isLive = activeStep?.isExactLiveTile ?: manifest.isLive,
+                    hasConfiguredMapsKey = hasConfiguredMapsKey,
+                    onTapMarker = { marker ->
+                        focusedMarkerCode = marker.countryCode
+                        onSelectCountry(marker.countryCode)
+                    }
+                )
+            }
+
+            // Animated 24-Hour Precipitation Timeline Scrubber & Playback Controls
+            if (selectedLayer != RadarLayerType.STORM_CELLS_ONLY && timelineSteps.isNotEmpty()) {
+                AnimatedPrecipitationScrubberPanel(
+                    horizon = selectedHorizon,
+                    layer = selectedLayer,
+                    steps = timelineSteps,
+                    activeIndex = safeStepIndex,
+                    relativeTimeLabel = relativeTimeLabel,
+                    localClockLabel = localClockLabel,
+                    isExactLiveTile = activeStep?.isExactLiveTile == true,
+                    isPlaying = isPlaying,
+                    speedMultiplier = speedMultiplier,
+                    radarOpacity = radarOpacity,
+                    onTogglePlay = { isPlaying = !isPlaying },
+                    onStepBack = {
+                        isPlaying = false
+                        stepIndex = (safeStepIndex - 1).coerceAtLeast(0)
+                    },
+                    onStepForward = {
+                        isPlaying = false
+                        stepIndex = (safeStepIndex + 1).coerceAtMost(timelineSteps.lastIndex)
+                    },
+                    onCycleSpeed = { playbackSpeedIndex = (playbackSpeedIndex + 1) % speedOptions.size },
+                    onScrubTo = { targetIdx ->
+                        isPlaying = false
+                        stepIndex = targetIdx.coerceIn(0, timelineSteps.lastIndex)
+                    },
+                    onOpacityChange = { radarOpacity = it }
+                )
+            }
+
+            // Focused Storm Alert Inspector
+            if (focusedMarker != null) {
+                FocusedStormMarkerCard(
+                    marker = focusedMarker,
+                    tempUnit = tempUnit,
+                    isActiveCountry = focusedMarker.countryCode.equals(activeCountry.code, ignoreCase = true),
+                    onFocusRegion = { onSelectCountry(focusedMarker.countryCode) }
+                )
+            }
+
+            // Horizontal Scrollable Severe Storm Alert Markers Strip
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.weather_radar_storm_markers_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("weather_radar_storm_strip")
+                ) {
+                    items(stormMarkers, key = { it.countryCode }) { marker ->
+                        val isFocused = marker.countryCode.equals(focusedMarkerCode, ignoreCase = true)
+                        val severityColor = when (marker.severity) {
+                            StormSeverity.CRITICAL -> MaterialTheme.colorScheme.error
+                            StormSeverity.ADVISORY -> MeridianGoldAccent
+                            StormSeverity.NORMAL -> MeridianEmeraldAccent
+                        }
+                        Surface(
+                            onClick = {
+                                focusedMarkerCode = marker.countryCode
+                                onSelectCountry(marker.countryCode)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isFocused) {
+                                severityColor.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                width = if (isFocused) 1.5.dp else 1.dp,
+                                color = if (isFocused) severityColor else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("storm_marker_chip_${marker.countryCode}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(severityColor)
+                                )
+                                Column {
+                                    Text(
+                                        text = "${marker.flagEmoji} ${marker.cityName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
+                                            "${WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit)} • ${marker.severity.label}"
+                                        } else {
+                                            marker.severity.label
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = severityColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedPrecipitationScrubberPanel(
+    horizon: RadarTimeHorizon,
+    layer: RadarLayerType,
+    steps: List<PrecipitationTimelineStep>,
+    activeIndex: Int,
+    relativeTimeLabel: String,
+    localClockLabel: String,
+    isExactLiveTile: Boolean,
+    isPlaying: Boolean,
+    speedMultiplier: Int,
+    radarOpacity: Float,
+    onTogglePlay: () -> Unit,
+    onStepBack: () -> Unit,
+    onStepForward: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onScrubTo: (Int) -> Unit,
+    onOpacityChange: (Float) -> Unit
+) {
+    val maxIdx = (steps.size - 1).coerceAtLeast(1)
+    val animatedProgress by animateFloatAsState(
+        targetValue = activeIndex.toFloat() / maxIdx.toFloat(),
+        animationSpec = tween(durationMillis = if (isPlaying) 240 else 120),
+        label = "radar_timeline_playhead"
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("weather_radar_24h_scrubber_panel")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top Status Row: Title + Live Offset & Local Clock Readout
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (horizon == RadarTimeHorizon.PAST_24_HOURS) {
+                            stringResource(R.string.weather_radar_24h_scrubber_title)
+                        } else {
+                            "${layer.displayLabel} Live + Forecast"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isExactLiveTile) {
+                            "Exact live RainViewer tile • Frame ${activeIndex + 1}/${steps.size}"
+                        } else {
+                            "24h advection radar track • Frame ${activeIndex + 1}/${steps.size}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    color = TriGlobeSkyCyan.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("weather_radar_active_time_badge")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = relativeTimeLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TriGlobeSkyCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (localClockLabel.isNotBlank()) {
+                            Text(
+                                text = localClockLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 24-Hour Precipitation Intensity Histogram Sparkline with Animated Playhead
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                    .testTag("weather_radar_intensity_sparkline")
+            ) {
+                val w = size.width
+                val h = size.height
+                val count = steps.size.coerceAtLeast(1)
+                val slotW = w / count.toFloat()
+                val barW = (slotW * 0.68f).coerceAtLeast(2f)
+
+                steps.forEachIndexed { idx, step ->
+                    val barH = (step.relativePrecipitationIntensity * (h - 6f)).coerceAtLeast(3f)
+                    val x = (idx * slotW) + ((slotW - barW) / 2f)
+                    val isPassed = idx <= activeIndex
+                    val barColor = when {
+                        step.relativePrecipitationIntensity >= 0.72f -> Color(0xFFF59E0B)
+                        step.relativePrecipitationIntensity >= 0.45f -> Color(0xFF22C55E)
+                        else -> TriGlobeSkyCyan
+                    }
+                    drawRoundRect(
+                        color = barColor.copy(alpha = if (isPassed) 0.88f else 0.28f),
+                        topLeft = Offset(x, h - barH - 2f),
+                        size = Size(barW, barH),
+                        cornerRadius = CornerRadius(3f, 3f)
+                    )
+                }
+
+                // Animated Playhead Marker
+                val headX = (animatedProgress * w).coerceIn(2f, w - 2f)
+                drawLine(
+                    color = Color.White,
+                    start = Offset(headX, 0f),
+                    end = Offset(headX, h),
+                    strokeWidth = 3f
+                )
+            }
+
+            // Interactive Timeline Scrubber Slider
+            Slider(
+                value = activeIndex.toFloat(),
+                onValueChange = { value ->
+                    onScrubTo(value.roundToInt())
+                },
+                valueRange = 0f..maxIdx.toFloat(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("weather_radar_timeline_slider")
+            )
+
+            // 24-Hour Axis Ticks (-24h -> -18h -> -12h -> -6h -> Now)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("weather_radar_24h_axis_row"),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val axisTicks = if (horizon == RadarTimeHorizon.PAST_24_HOURS) {
+                    listOf("-24h", "-18h", "-12h", "-6h", "Now")
+                } else {
+                    listOf("-2h", "-1h", "Live", "+15m", "+30m")
+                }
+                axisTicks.forEach { tick ->
+                    Text(
+                        text = tick,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (tick == "Now" || tick == "Live") TriGlobeSkyCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (tick == "Now" || tick == "Live") FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+
+            // Transport Playback Bar (Step Back, Play/Pause, Step Forward, Speed Chip)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onStepBack,
+                        enabled = activeIndex > 0,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("weather_radar_step_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = stringResource(R.string.weather_radar_step_back_desc)
+                        )
+                    }
+
+                    FilledTonalIconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("weather_radar_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause 24-hour radar playback" else "Play 24-hour radar animation"
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onStepForward,
+                        enabled = activeIndex < steps.lastIndex,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("weather_radar_step_forward_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = stringResource(R.string.weather_radar_step_forward_desc)
+                        )
+                    }
+                }
+
+                AssistChip(
+                    onClick = onCycleSpeed,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Speed,
+                            contentDescription = stringResource(R.string.weather_radar_speed_desc),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("${speedMultiplier}x Speed") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("weather_radar_speed_chip")
+                )
+            }
+
+            // Radar Opacity Control
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Radar Opacity ${(radarOpacity * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = radarOpacity,
+                    onValueChange = onOpacityChange,
+                    valueRange = 0.30f..0.95f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("weather_radar_opacity_slider")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadarOverlayLegendBadge(
+    layer: RadarLayerType,
+    frameLabel: String,
+    isLive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xCC091224),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (isLive) MeridianEmeraldAccent else MeridianGoldAccent)
+            )
+            Text(
+                text = "${layer.displayLabel} • $frameLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun InteractiveRadarFallbackCanvas(
+    markers: List<StormAlertMarker>,
+    precipitationCells: List<AnimatedPrecipitationCell>,
+    focusedMarkerCode: String,
+    selectedLayer: RadarLayerType,
+    stepIndex: Int,
+    totalSteps: Int,
+    radarOpacity: Float,
+    isPlaying: Boolean,
+    frameLabel: String,
+    isLive: Boolean,
+    hasConfiguredMapsKey: Boolean,
+    onTapMarker: (StormAlertMarker) -> Unit
+) {
+    val targetPhase = if (totalSteps > 1) stepIndex.toFloat() / (totalSteps - 1).toFloat() else 0.5f
+    val phaseFraction by animateFloatAsState(
+        targetValue = targetPhase,
+        animationSpec = tween(durationMillis = if (isPlaying) 240 else 140),
+        label = "radar_canvas_phase"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(230.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(MeridianDeepNavy, Color(0xFF0E2144), Color(0xFF071226))
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = TriGlobeSkyCyan.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(18.dp)
+            )
+            .pointerInput(markers) {
+                detectTapGestures { tapOffset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val nearest = markers.minByOrNull { m ->
+                        val px = ((m.longitude + 180.0) / 360.0).toFloat() * w
+                        val py = ((90.0 - m.latitude) / 180.0).toFloat() * h
+                        hypot(tapOffset.x - px, tapOffset.y - py)
+                    }
+                    if (nearest != null) {
+                        onTapMarker(nearest)
+                    }
+                }
+            }
+            .testTag("weather_radar_fallback_canvas")
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+
+            // Latitude & Longitude Graticule
+            val gridColor = TriGlobeSkyCyan.copy(alpha = 0.14f)
+            for (lonStep in 1..11) {
+                val x = (w / 12f) * lonStep
+                drawLine(gridColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
+            }
+            for (latStep in 1..5) {
+                val y = (h / 6f) * latStep
+                drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+            }
+            // Equator
+            drawLine(
+                color = MeridianGoldAccent.copy(alpha = 0.28f),
+                start = Offset(0f, h / 2f),
+                end = Offset(w, h / 2f),
+                strokeWidth = 1.5f
+            )
+
+            // Animated 24-Hour Precipitation Track Cells
+            if (selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+                precipitationCells.forEachIndexed { idx, cell ->
+                    val cx = (((cell.centerLon + 180.0) / 360.0).toFloat() * w).coerceIn(10f, w - 10f)
+                    val cy = (((90.0 - cell.centerLat) / 180.0).toFloat() * h).coerceIn(10f, h - 10f)
+                    val baseR = ((cell.radiusMeters / 4_000.0).toFloat()).coerceIn(14f, 48f)
+                    val pulseScale = 0.92f + (0.12f * sin((phaseFraction * 6.28f) + idx))
+
+                    val primaryColor = when {
+                        selectedLayer == RadarLayerType.INFRARED_SATELLITE -> Color(0xFFE2E8F0)
+                        cell.isHeavy -> Color(0xFFF59E0B)
+                        cell.intensity >= 0.45f -> Color(0xFF22C55E)
+                        else -> Color(0xFF38BDF8)
+                    }
+                    val outerColor = if (selectedLayer == RadarLayerType.INFRARED_SATELLITE) {
+                        Color(0xFF818CF8)
+                    } else {
+                        Color(0xFF38BDF8)
+                    }
+
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primaryColor.copy(alpha = (0.56f * radarOpacity * cell.intensity).coerceIn(0.12f, 0.75f)),
+                                outerColor.copy(alpha = (0.28f * radarOpacity).coerceIn(0.08f, 0.42f)),
+                                Color.Transparent
+                            ),
+                            center = Offset(cx, cy),
+                            radius = baseR * pulseScale
+                        ),
+                        radius = baseR * pulseScale,
+                        center = Offset(cx, cy)
+                    )
+                }
+            }
+
+            // Radar sweep beam centered on focused marker
+            val focused = markers.firstOrNull { it.countryCode.equals(focusedMarkerCode, ignoreCase = true) }
+            if (focused != null) {
+                val fx = ((focused.longitude + 180.0) / 360.0).toFloat() * w
+                val fy = ((90.0 - focused.latitude) / 180.0).toFloat() * h
+                val sweepAngleRad = (phaseFraction * 12.566f) + if (isPlaying) 0.4f else 0f
+                drawCircle(
+                    color = TriGlobeSkyCyan.copy(alpha = 0.28f),
+                    radius = 48f,
+                    center = Offset(fx, fy),
+                    style = Stroke(width = 1.5f)
+                )
+                drawLine(
+                    color = TriGlobeSkyCyan.copy(alpha = 0.65f),
+                    start = Offset(fx, fy),
+                    end = Offset(fx + cos(sweepAngleRad) * 48f, fy + sin(sweepAngleRad) * 48f),
+                    strokeWidth = 2f
+                )
+            }
+
+            // Plot Storm Alert Markers & Hazard Perimeter Rings
+            markers.forEach { marker ->
+                val mx = ((marker.longitude + 180.0) / 360.0).toFloat() * w
+                val my = ((90.0 - marker.latitude) / 180.0).toFloat() * h
+                val isSelected = marker.countryCode.equals(focusedMarkerCode, ignoreCase = true)
+                val pinColor = when (marker.severity) {
+                    StormSeverity.CRITICAL -> Color(0xFFEF4444)
+                    StormSeverity.ADVISORY -> Color(0xFFF59E0B)
+                    StormSeverity.NORMAL -> TriGlobeSkyCyan
+                }
+
+                if (marker.isSevere || isSelected) {
+                    val ringRadius = when {
+                        marker.severity == StormSeverity.CRITICAL -> 24f
+                        marker.severity == StormSeverity.ADVISORY -> 18f
+                        else -> 14f
+                    }
+                    drawCircle(
+                        color = pinColor.copy(alpha = 0.22f),
+                        radius = ringRadius,
+                        center = Offset(mx, my)
+                    )
+                    drawCircle(
+                        color = pinColor.copy(alpha = 0.85f),
+                        radius = ringRadius,
+                        center = Offset(mx, my),
+                        style = Stroke(width = if (isSelected) 2.5f else 1.5f)
+                    )
+                }
+
+                drawCircle(
+                    color = Color.White,
+                    radius = if (isSelected) 7.5f else 5.5f,
+                    center = Offset(mx, my)
+                )
+                drawCircle(
+                    color = pinColor,
+                    radius = if (isSelected) 5.5f else 4f,
+                    center = Offset(mx, my)
+                )
+            }
+        }
+
+        RadarOverlayLegendBadge(
+            layer = selectedLayer,
+            frameLabel = frameLabel,
+            isLive = isLive,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp)
+        )
+
+        Surface(
+            color = Color(0xCC091224),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(10.dp)
+        ) {
+            Text(
+                text = if (hasConfiguredMapsKey) {
+                    "Scrub 24h timeline or tap any storm pin • Switch to Live Google Map for interactive map tiles"
+                } else {
+                    "Scrub 24h timeline or tap any storm pin • Add MAPS_API_KEY in AI Studio Secrets for native Google Maps tiles"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFE2E8F0),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FocusedStormMarkerCard(
+    marker: StormAlertMarker,
+    tempUnit: String,
+    isActiveCountry: Boolean,
+    onFocusRegion: () -> Unit
+) {
+    val badgeColor = when (marker.severity) {
+        StormSeverity.CRITICAL -> MaterialTheme.colorScheme.error
+        StormSeverity.ADVISORY -> MeridianGoldAccent
+        StormSeverity.NORMAL -> MeridianEmeraldAccent
+    }
+
+    Surface(
+        color = badgeColor.copy(alpha = 0.11f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = badgeColor.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .testTag("weather_radar_focused_alert_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${marker.flagEmoji} ${marker.cityName}, ${marker.countryName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = marker.severity.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = marker.alertTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
+                        String.format(
+                            Locale.US,
+                            "%s • Wind %.0f km/h • Humidity %d%% • Radius %.0f km",
+                            WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit),
+                            marker.windKph,
+                            marker.humidityPct,
+                            marker.radiusMeters / 1000.0
+                        )
+                    } else {
+                        String.format(
+                            Locale.US,
+                            "LAT %.2f, LON %.2f • Tap Focus Region to fetch live weather",
+                            marker.latitude,
+                            marker.longitude
+                        )
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (!isActiveCountry) {
+                Spacer(Modifier.width(8.dp))
+                AssistChip(
+                    onClick = onFocusRegion,
+                    label = { Text("Focus") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("weather_radar_focus_region_button")
+                )
+            }
+        }
+    }
+}

@@ -175,6 +175,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ArticlePoll": {
+      "title": "ArticlePoll",
+      "description": "Real-time community voting poll attached to a world news article with live vote counts.",
+      "type": "object",
+      "properties": {
+        "articleId": { "type": "string", "description": "Associated CachedArticleEntity identifier." },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code of the article." },
+        "category": { "type": "string", "description": "Article news category." },
+        "question": { "type": "string", "description": "Community poll question for the article." },
+        "options": { "type": "array", "description": "Bounded list (2-4) of poll response options." },
+        "option0Votes": { "type": "integer", "description": "Vote tally for option 0." },
+        "option1Votes": { "type": "integer", "description": "Vote tally for option 1." },
+        "option2Votes": { "type": "integer", "description": "Vote tally for option 2." },
+        "option3Votes": { "type": "integer", "description": "Vote tally for option 3." },
+        "totalVotes": { "type": "integer", "description": "Sum of votes across all options." },
+        "createdBy": { "type": "string", "description": "Firebase Auth UID that initialized the poll." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "articleId",
+        "countryCode",
+        "category",
+        "question",
+        "options",
+        "option0Votes",
+        "option1Votes",
+        "option2Votes",
+        "option3Votes",
+        "totalVotes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArticlePollVote": {
+      "title": "ArticlePollVote",
+      "description": "Per-user vote receipt preventing duplicate ballot stuffing and enabling vote switching.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the voter." },
+        "pollId": { "type": "string", "description": "Parent poll document identifier." },
+        "articleId": { "type": "string", "description": "Associated news article identifier." },
+        "optionIndex": { "type": "integer", "description": "Zero-based index of the user's selected option." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "pollId",
+        "articleId",
+        "optionIndex",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -197,6 +253,14 @@
     "/trip_workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/TripWorkspace" },
       "description": "Collaborative multi-user trip workspaces shared by member UIDs."
+    },
+    "/article_polls/{pollId}": {
+      "schema": { "$ref": "#/entities/ArticlePoll" },
+      "description": "Real-time community voting polls linked to world news feed articles."
+    },
+    "/article_polls/{pollId}/votes/{voterUid}": {
+      "schema": { "$ref": "#/entities/ArticlePollVote" },
+      "description": "Authenticated per-user vote receipt bound atomically to ArticlePoll counts."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

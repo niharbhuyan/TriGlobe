@@ -417,3 +417,122 @@ test("TripWorkspaces: member-scoped collaboration enforces owner privilege, list
   );
   await assertSucceeds(aliceDb.collection("trip_workspaces").doc("ws_tokyo_1").delete());
 });
+
+test("ArticlePolls: atomic batch/transaction voting, vote switching, tamper resistance, and voter isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 5000);
+  const pollId = "poll_art_world_001";
+
+  const basePoll = {
+    articleId: "art_world_001",
+    countryCode: "US",
+    category: "World",
+    question: "How significant is this global climate agreement?",
+    options: ["Major breakthrough", "Positive step", "Needs stronger targets"],
+    option0Votes: 1,
+    option1Votes: 0,
+    option2Votes: 0,
+    option3Votes: 0,
+    totalVotes: 1,
+    createdBy: ALICE_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 1. Unauthenticated read/write must fail
+  await assertFails(unauthDb.collection("article_polls").doc(pollId).get());
+  await assertFails(unauthDb.collection("article_polls").doc(pollId).set(basePoll));
+
+  // 2. Non-atomic poll create without matching vote receipt must fail
+  await assertFails(aliceDb.collection("article_polls").doc(pollId).set(basePoll));
+
+  // 3. Ballot stuffing on create (totalVotes == 5) must fail even with vote receipt
+  const stuffBatch = aliceDb.batch();
+  stuffBatch.set(aliceDb.collection("article_polls").doc(pollId), {
+    ...basePoll,
+    option0Votes: 5,
+    totalVotes: 5,
+  });
+  stuffBatch.set(aliceDb.collection("article_polls").doc(pollId).collection("votes").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    pollId,
+    articleId: "art_world_001",
+    optionIndex: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertFails(stuffBatch.commit());
+
+  // 4. Atomic poll initialization + Alice's first vote succeeds
+  const initBatch = aliceDb.batch();
+  initBatch.set(aliceDb.collection("article_polls").doc(pollId), basePoll);
+  initBatch.set(aliceDb.collection("article_polls").doc(pollId).collection("votes").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    pollId,
+    articleId: "art_world_001",
+    optionIndex: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(initBatch.commit());
+
+  // 5. Bob can read the poll doc, cannot list all polls or read Alice's private vote doc
+  await assertSucceeds(bobDb.collection("article_polls").doc(pollId).get());
+  await assertFails(bobDb.collection("article_polls").get());
+  await assertFails(bobDb.collection("article_polls").doc(pollId).collection("votes").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("article_polls").doc(pollId).collection("votes").get());
+
+  // 6. Bob casts his vote atomically (+1 on option1Votes and totalVotes)
+  const bobCastTime = new Date(Date.now() - 2000);
+  const bobBatch = bobDb.batch();
+  bobBatch.update(bobDb.collection("article_polls").doc(pollId), {
+    option1Votes: 1,
+    totalVotes: 2,
+    updatedAt: bobCastTime,
+  });
+  bobBatch.set(bobDb.collection("article_polls").doc(pollId).collection("votes").doc(BOB_UID), {
+    userId: BOB_UID,
+    pollId,
+    articleId: "art_world_001",
+    optionIndex: 1,
+    createdAt: bobCastTime,
+    updatedAt: bobCastTime,
+  });
+  await assertSucceeds(bobBatch.commit());
+
+  // 7. Bob cannot double-vote by writing +10 or bypassing his votes/{bobUid} doc
+  await assertFails(
+    bobDb.collection("article_polls").doc(pollId).update({
+      option1Votes: 10,
+      totalVotes: 11,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 8. Bob switches his vote from option 1 -> option 2 atomically (totalVotes remains 2)
+  const switchTime = new Date(Date.now() - 1000);
+  const switchBatch = bobDb.batch();
+  switchBatch.update(bobDb.collection("article_polls").doc(pollId), {
+    option1Votes: 0,
+    option2Votes: 1,
+    totalVotes: 2,
+    updatedAt: switchTime,
+  });
+  switchBatch.update(bobDb.collection("article_polls").doc(pollId).collection("votes").doc(BOB_UID), {
+    optionIndex: 2,
+    updatedAt: switchTime,
+  });
+  await assertSucceeds(switchBatch.commit());
+
+  // 9. Normal users cannot mutate question/options or delete poll
+  await assertFails(
+    bobDb.collection("article_polls").doc(pollId).update({
+      question: "Tampered question",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(aliceDb.collection("article_polls").doc(pollId).delete());
+});
+

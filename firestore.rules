@@ -142,6 +142,94 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidArticlePoll(data) {
+      return data.articleId is string && data.articleId.size() >= 1 && data.articleId.size() <= 128 &&
+             data.countryCode is string && data.countryCode.size() == 2 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.question is string && data.question.size() >= 8 && data.question.size() <= 200 &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 4 &&
+             data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 80 &&
+             data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 80 &&
+             data.option0Votes is int && data.option0Votes >= 0 && data.option0Votes <= 10000000 &&
+             data.option1Votes is int && data.option1Votes >= 0 && data.option1Votes <= 10000000 &&
+             data.option2Votes is int && data.option2Votes >= 0 && data.option2Votes <= 10000000 &&
+             data.option3Votes is int && data.option3Votes >= 0 && data.option3Votes <= 10000000 &&
+             data.totalVotes is int && data.totalVotes >= 0 && data.totalVotes <= 40000000 &&
+             data.totalVotes == (data.option0Votes + data.option1Votes + data.option2Votes + data.option3Votes) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidArticlePollVote(data, voterUid, pollId) {
+      return data.userId is string && data.userId == voterUid &&
+             data.pollId is string && data.pollId == pollId &&
+             data.articleId is string && data.articleId.size() >= 1 && data.articleId.size() <= 128 &&
+             data.optionIndex is int && data.optionIndex >= 0 && data.optionIndex <= 3 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPollInitWithVote(pollId, uid, incomingData) {
+      let votePath = /databases/$(database)/documents/article_polls/$(pollId)/votes/$(uid);
+      let chosen = getAfter(votePath).data.optionIndex;
+      return existsAfter(votePath) &&
+             chosen is int &&
+             chosen >= 0 &&
+             chosen < incomingData.options.size() &&
+             incomingData.totalVotes == 1 &&
+             incomingData.option0Votes == (chosen == 0 ? 1 : 0) &&
+             incomingData.option1Votes == (chosen == 1 ? 1 : 0) &&
+             incomingData.option2Votes == (chosen == 2 ? 1 : 0) &&
+             incomingData.option3Votes == (chosen == 3 ? 1 : 0);
+    }
+
+    function isValidPollVoteCast(pollId, uid, incomingData, existingData) {
+      let votePath = /databases/$(database)/documents/article_polls/$(pollId)/votes/$(uid);
+      let newIdx = getAfter(votePath).data.optionIndex;
+      return !exists(votePath) &&
+             existsAfter(votePath) &&
+             newIdx is int &&
+             newIdx >= 0 &&
+             newIdx < existingData.options.size() &&
+             incomingData.totalVotes == existingData.totalVotes + 1 &&
+             incomingData.option0Votes == existingData.option0Votes + (newIdx == 0 ? 1 : 0) &&
+             incomingData.option1Votes == existingData.option1Votes + (newIdx == 1 ? 1 : 0) &&
+             incomingData.option2Votes == existingData.option2Votes + (newIdx == 2 ? 1 : 0) &&
+             incomingData.option3Votes == existingData.option3Votes + (newIdx == 3 ? 1 : 0);
+    }
+
+    function isValidPollVoteSwitch(pollId, uid, incomingData, existingData) {
+      let votePath = /databases/$(database)/documents/article_polls/$(pollId)/votes/$(uid);
+      let oldIdx = get(votePath).data.optionIndex;
+      let newIdx = getAfter(votePath).data.optionIndex;
+      return exists(votePath) &&
+             existsAfter(votePath) &&
+             oldIdx is int &&
+             newIdx is int &&
+             newIdx >= 0 &&
+             newIdx < existingData.options.size() &&
+             newIdx != oldIdx &&
+             incomingData.totalVotes == existingData.totalVotes &&
+             incomingData.option0Votes == existingData.option0Votes + (newIdx == 0 ? 1 : 0) - (oldIdx == 0 ? 1 : 0) &&
+             incomingData.option1Votes == existingData.option1Votes + (newIdx == 1 ? 1 : 0) - (oldIdx == 1 ? 1 : 0) &&
+             incomingData.option2Votes == existingData.option2Votes + (newIdx == 2 ? 1 : 0) - (oldIdx == 2 ? 1 : 0) &&
+             incomingData.option3Votes == existingData.option3Votes + (newIdx == 3 ? 1 : 0) - (oldIdx == 3 ? 1 : 0);
+    }
+
+    function isVoteSyncedWithPoll(pollId, incomingVote, isCreate) {
+      let pollPath = /databases/$(database)/documents/article_polls/$(pollId);
+      let afterPoll = getAfter(pollPath).data;
+      return existsAfter(pollPath) &&
+             incomingVote.articleId == afterPoll.articleId &&
+             incomingVote.optionIndex < afterPoll.options.size() &&
+             (
+               (isCreate && !exists(pollPath) && afterPoll.totalVotes == 1) ||
+               (isCreate && exists(pollPath) && afterPoll.totalVotes == get(pollPath).data.totalVotes + 1) ||
+               (!isCreate && exists(pollPath) && afterPoll.totalVotes == get(pollPath).data.totalVotes)
+             );
+    }
+
     // --- Collection: /users/{userId} ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -338,6 +426,88 @@ service cloud.firestore {
                        );
 
       allow delete: if isSignedIn() && isValidId(workspaceId) && (request.auth.uid == existing().ownerId || isAdmin());
+    }
+
+    // --- Collection: /article_polls/{pollId} ---
+    match /article_polls/{pollId} {
+      allow get: if isSignedIn() && isValidId(pollId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(pollId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'articleId', 'countryCode', 'category', 'question', 'options',
+                         'option0Votes', 'option1Votes', 'option2Votes', 'option3Votes',
+                         'totalVotes', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'articleId', 'countryCode', 'category', 'question', 'options',
+                         'option0Votes', 'option1Votes', 'option2Votes', 'option3Votes',
+                         'totalVotes', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidArticlePoll(incoming()) &&
+                       isValidPollInitWithVote(pollId, request.auth.uid, incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(pollId) &&
+                       isValidArticlePoll(incoming()) &&
+                       incoming().articleId == existing().articleId &&
+                       incoming().countryCode == existing().countryCode &&
+                       incoming().category == existing().category &&
+                       incoming().question == existing().question &&
+                       incoming().options == existing().options &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'option0Votes', 'option1Votes', 'option2Votes', 'option3Votes',
+                             'totalVotes', 'updatedAt'
+                           ]) &&
+                           (
+                             isValidPollVoteCast(pollId, request.auth.uid, incoming(), existing()) ||
+                             isValidPollVoteSwitch(pollId, request.auth.uid, incoming(), existing())
+                           )
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(pollId);
+
+      // --- Subcollection: /article_polls/{pollId}/votes/{voterUid} ---
+      match /votes/{voterUid} {
+        allow get: if isSignedIn() && isValidId(pollId) && isValidId(voterUid) && (isOwner(voterUid) || isAdmin());
+        allow list: if isAdmin();
+
+        allow create: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidId(voterUid) &&
+                         isOwner(voterUid) &&
+                         incoming().keys().hasAll([
+                           'userId', 'pollId', 'articleId', 'optionIndex', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'pollId', 'articleId', 'optionIndex', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidArticlePollVote(incoming(), voterUid, pollId) &&
+                         isVoteSyncedWithPoll(pollId, incoming(), true);
+
+        allow update: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidId(voterUid) &&
+                         isOwner(voterUid) &&
+                         isValidArticlePollVote(incoming(), voterUid, pollId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().pollId == existing().pollId &&
+                         incoming().articleId == existing().articleId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().optionIndex != existing().optionIndex &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['optionIndex', 'updatedAt']) &&
+                         isVoteSyncedWithPoll(pollId, incoming(), false);
+
+        allow delete: if isAdmin() && isValidId(pollId) && isValidId(voterUid);
+      }
     }
 
     // --- Collection: /admins/{adminUid} ---

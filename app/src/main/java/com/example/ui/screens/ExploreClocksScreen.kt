@@ -493,7 +493,8 @@ fun ExploreClocksScreen(
                 activeCountry = activeCountry,
                 pinnedClocks = pinnedClocks,
                 onSelectCountry = onSelectCountry,
-                onRequestMapsGroundedBrief = onFetchMapsInsight
+                onRequestMapsGroundedBrief = onFetchMapsInsight,
+                allWeather = allWeather
             )
         }
 

@@ -77,8 +77,9 @@ class GeminiNewsWeatherRepository(
         content {
             text(
                 "You are TriGlobe's accessible news summarization editor. " +
-                    "Produce crisp, neutral, screen-reader-friendly summaries so readers immediately " +
-                    "understand what happened, why it matters, and key verified details without fluff."
+                    "Produce exactly 3 ultra-concise, factual bullet points (each starting with '• ' and under 22 words) " +
+                    "so readers immediately grasp what happened, key verified facts, and why it matters globally. " +
+                    "Output only the bullet points with no intro or markdown headings."
             )
         }
     }
@@ -258,8 +259,9 @@ class GeminiNewsWeatherRepository(
     }
 
     /**
-     * Streams a concise news article summary in [languageName] and caches the final
-     * summary in Room when [offlineCache] is configured.
+     * Streams a concise 3-bullet-point news article summary in [languageName] using Firebase AI Logic
+     * (`gemini-4-hydrogen` with automatic failover to `gemini-3.5-flash-lite`) and caches the final
+     * bullet-point summary in Room when [offlineCache] is configured.
      */
     fun streamArticleSummary(
         article: CachedArticleEntity,
@@ -283,7 +285,10 @@ class GeminiNewsWeatherRepository(
         if (completed.isBlank()) {
             throw IllegalStateException("Gemini returned an empty article summary.")
         }
-        offlineCache?.saveArticleSummary(article.id, completed)
+        val normalizedBullets = formatAsConciseBullets(parseBulletPointLines(completed))
+        val finalSummary = normalizedBullets.ifBlank { completed }
+        emit(finalSummary)
+        offlineCache?.saveArticleSummary(article.id, finalSummary)
     }
 
     /**
@@ -404,7 +409,15 @@ class GeminiNewsWeatherRepository(
         ): String {
             val body = article.offlineBody.ifBlank { article.summary }.take(3200)
             return """
-                Summarize this world news article in $languageName using clear, accessible prose (3-4 sentences or concise bullets).
+                Summarize this world news article in $languageName as exactly 3 concise bullet points.
+                Rules:
+                - Start every line with "• "
+                - Keep each bullet under 22 words, factual, and scannable
+                - Bullet 1: Core event or announcement
+                - Bullet 2: Key supporting detail, number, or stakeholder
+                - Bullet 3: Regional or global impact / what happens next
+                - Do not include any preamble, heading, or closing sentence.
+
                 Headline: ${article.title}
                 Category: ${article.category}
                 Region: ${article.countryCode}
@@ -412,6 +425,43 @@ class GeminiNewsWeatherRepository(
                 Article Content: $body
             """.trimIndent()
         }
+
+        /**
+         * Extracts clean bullet-point strings from raw Gemini text (handling •, -, *, or numbered lists,
+         * or splitting prose into crisp takeaways if streamed mid-flight).
+         */
+        fun parseBulletPointLines(rawText: String): List<String> {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val cleanedLines = trimmed
+                .lines()
+                .map { line ->
+                    line.trim()
+                        .replace(Regex("^[•\\-*▪▸]+\\s*"), "")
+                        .replace(Regex("^\\d+[.)]\\s*"), "")
+                        .replace("**", "")
+                        .trim()
+                }
+                .filter { it.isNotEmpty() }
+
+            if (cleanedLines.size >= 2) {
+                return cleanedLines.take(4)
+            }
+            // If the model returned a single paragraph, split cleanly into sentences
+            val sentences = cleanedLines.firstOrNull()
+                ?.split(Regex("(?<=[.!?])\\s+"))
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            return if (sentences.isNotEmpty()) sentences.take(3) else cleanedLines
+        }
+
+        fun formatAsConciseBullets(bullets: List<String>): String =
+            bullets
+                .map { it.trim().removePrefix("•").trim() }
+                .filter { it.isNotEmpty() }
+                .take(4)
+                .joinToString("\n") { "• $it" }
 
         fun buildWeatherInsightPrompt(
             weather: WeatherCacheEntity,

@@ -1,0 +1,650 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.util.Log
+import com.example.data.local.CountryCatalog
+import com.example.data.local.CountryInfo
+import com.example.data.local.WeatherCacheEntity
+import com.example.data.local.WorldClockEntity
+import com.google.android.gms.maps.model.UrlTileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private const val RADAR_TAG = "WeatherRadarRemote"
+private const val RADAR_PREFS_NAME = "triglobe_weather_radar_cache"
+private const val KEY_CACHED_MANIFEST_JSON = "rainviewer_manifest_json"
+private const val KEY_CACHED_FETCHED_AT = "rainviewer_fetched_at"
+
+enum class RadarLayerType(val displayLabel: String) {
+    PRECIPITATION_RADAR("Doppler Radar"),
+    INFRARED_SATELLITE("IR Satellite"),
+    STORM_CELLS_ONLY("Storm Alerts")
+}
+
+enum class RadarTimeHorizon(val displayLabel: String, val hoursSpan: Int) {
+    PAST_24_HOURS("Past 24h", 24),
+    LIVE_NOWCAST("Live + Forecast", 2)
+}
+
+enum class StormSeverity(val label: String, val priority: Int) {
+    CRITICAL("Severe Warning", 3),
+    ADVISORY("Storm Watch", 2),
+    NORMAL("Monitored", 1)
+}
+
+data class RadarFrameSpec(
+    val timestampSec: Long,
+    val path: String,
+    val isNowcast: Boolean,
+    val layerType: RadarLayerType
+)
+
+data class PrecipitationTimelineStep(
+    val index: Int,
+    val timestampSec: Long,
+    val hoursOffset: Double,
+    val tilePath: String,
+    val isExactLiveTile: Boolean,
+    val isNowcast: Boolean,
+    val relativePrecipitationIntensity: Float,
+    val advectionLonDeltaDeg: Double,
+    val advectionLatDeltaDeg: Double
+)
+
+data class AnimatedPrecipitationCell(
+    val id: String,
+    val centerLat: Double,
+    val centerLon: Double,
+    val radiusMeters: Double,
+    val intensity: Float,
+    val isHeavy: Boolean
+)
+
+data class RadarManifestSnapshot(
+    val host: String,
+    val radarFrames: List<RadarFrameSpec>,
+    val satelliteFrames: List<RadarFrameSpec>,
+    val fetchedAtMillis: Long,
+    val isLive: Boolean
+) {
+    fun framesFor(layer: RadarLayerType): List<RadarFrameSpec> = when (layer) {
+        RadarLayerType.PRECIPITATION_RADAR -> radarFrames
+        RadarLayerType.INFRARED_SATELLITE -> satelliteFrames.ifEmpty { radarFrames }
+        RadarLayerType.STORM_CELLS_ONLY -> radarFrames
+    }
+}
+
+data class StormAlertMarker(
+    val countryCode: String,
+    val countryName: String,
+    val cityName: String,
+    val flagEmoji: String,
+    val latitude: Double,
+    val longitude: Double,
+    val severity: StormSeverity,
+    val alertTitle: String,
+    val tempCelsius: Double,
+    val windKph: Double,
+    val humidityPct: Int,
+    val conditionLabel: String,
+    val radiusMeters: Double,
+    val isSevere: Boolean,
+    val hasLiveTelemetry: Boolean
+)
+
+/**
+ * Live RainViewer Weather Radar & Infrared Satellite Tile Provider + Severe Storm Alert
+ * Marker engine for Google Maps Compose (`TileOverlay`, `Marker`, `Circle`).
+ *
+ * Uses RainViewer's public weather-maps API (no API key required), validates all remote tile
+ * hosts and paths against a strict HTTPS allowlist, and caches the manifest locally for
+ * instant offline startup.
+ */
+object WeatherRadarRemoteSource {
+
+    const val RAINVIEWER_MANIFEST_URL = "https://api.rainviewer.com/public/weather-maps.json"
+    const val ALLOWED_TILE_HOST = "https://tilecache.rainviewer.com"
+
+    private val VALID_FRAME_PATH_REGEX = Regex("^/v2/(radar|satellite)/[a-zA-Z0-9_/-]{1,80}$")
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun sanitizeTileHost(rawHost: String?): String {
+        val candidate = rawHost?.trim()?.trimEnd('/').orEmpty()
+        return if (candidate.equals(ALLOWED_TILE_HOST, ignoreCase = true)) {
+            ALLOWED_TILE_HOST
+        } else {
+            ALLOWED_TILE_HOST
+        }
+    }
+
+    fun isValidFramePath(path: String): Boolean {
+        if (path.contains("..") || path.contains("?") || path.contains("#")) return false
+        return VALID_FRAME_PATH_REGEX.matches(path)
+    }
+
+    fun buildTileUrl(
+        host: String,
+        framePath: String,
+        z: Int,
+        x: Int,
+        y: Int,
+        layerType: RadarLayerType
+    ): URL? {
+        if (layerType == RadarLayerType.STORM_CELLS_ONLY) return null
+        if (!host.equals(ALLOWED_TILE_HOST, ignoreCase = true)) return null
+        if (!isValidFramePath(framePath)) return null
+        if (z !in 0..16) return null
+        val maxTileIndex = 1 shl z
+        if (x < 0 || y < 0 || x >= maxTileIndex || y >= maxTileIndex) return null
+
+        val tileUrlString = when (layerType) {
+            RadarLayerType.PRECIPITATION_RADAR ->
+                "$ALLOWED_TILE_HOST$framePath/256/$z/$x/$y/4/1_1.png"
+            RadarLayerType.INFRARED_SATELLITE ->
+                "$ALLOWED_TILE_HOST$framePath/256/$z/$x/$y/0/0_0.png"
+            RadarLayerType.STORM_CELLS_ONLY -> return null
+        }
+        return runCatching { URL(tileUrlString) }.getOrNull()
+    }
+
+    fun createGoogleMapsTileProvider(
+        host: String,
+        framePath: String,
+        layerType: RadarLayerType
+    ): UrlTileProvider {
+        val safeHost = sanitizeTileHost(host)
+        return object : UrlTileProvider(256, 256) {
+            override fun getTileUrl(x: Int, y: Int, zoom: Int): URL? =
+                buildTileUrl(
+                    host = safeHost,
+                    framePath = framePath,
+                    z = zoom,
+                    x = x,
+                    y = y,
+                    layerType = layerType
+                )
+        }
+    }
+
+    fun parseRainViewerManifest(
+        jsonBody: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<RadarManifestSnapshot> = runCatching {
+        val root = JSONObject(jsonBody)
+        val rawHost = root.optString("host", ALLOWED_TILE_HOST)
+        val safeHost = sanitizeTileHost(rawHost)
+
+        val radarFrames = mutableListOf<RadarFrameSpec>()
+        val radarObj = root.optJSONObject("radar")
+        val pastArray = radarObj?.optJSONArray("past")
+        if (pastArray != null) {
+            for (i in 0 until pastArray.length()) {
+                val item = pastArray.optJSONObject(i) ?: continue
+                val ts = item.optLong("time", 0L)
+                val path = item.optString("path", "")
+                if (ts > 0L && isValidFramePath(path)) {
+                    radarFrames.add(
+                        RadarFrameSpec(
+                            timestampSec = ts,
+                            path = path,
+                            isNowcast = false,
+                            layerType = RadarLayerType.PRECIPITATION_RADAR
+                        )
+                    )
+                }
+            }
+        }
+        val nowcastArray = radarObj?.optJSONArray("nowcast")
+        if (nowcastArray != null) {
+            for (i in 0 until nowcastArray.length()) {
+                val item = nowcastArray.optJSONObject(i) ?: continue
+                val ts = item.optLong("time", 0L)
+                val path = item.optString("path", "")
+                if (ts > 0L && isValidFramePath(path)) {
+                    radarFrames.add(
+                        RadarFrameSpec(
+                            timestampSec = ts,
+                            path = path,
+                            isNowcast = true,
+                            layerType = RadarLayerType.PRECIPITATION_RADAR
+                        )
+                    )
+                }
+            }
+        }
+
+        val satFrames = mutableListOf<RadarFrameSpec>()
+        val satObj = root.optJSONObject("satellite")
+        val infraredArray = satObj?.optJSONArray("infrared")
+        if (infraredArray != null) {
+            for (i in 0 until infraredArray.length()) {
+                val item = infraredArray.optJSONObject(i) ?: continue
+                val ts = item.optLong("time", 0L)
+                val path = item.optString("path", "")
+                if (ts > 0L && isValidFramePath(path)) {
+                    satFrames.add(
+                        RadarFrameSpec(
+                            timestampSec = ts,
+                            path = path,
+                            isNowcast = false,
+                            layerType = RadarLayerType.INFRARED_SATELLITE
+                        )
+                    )
+                }
+            }
+        }
+
+        if (radarFrames.isEmpty()) {
+            throw IllegalStateException("No valid radar frames returned in RainViewer manifest")
+        }
+
+        RadarManifestSnapshot(
+            host = safeHost,
+            radarFrames = radarFrames.takeLast(12),
+            satelliteFrames = satFrames.takeLast(8),
+            fetchedAtMillis = nowMillis,
+            isLive = true
+        )
+    }
+
+    fun buildFallbackManifest(nowMillis: Long = System.currentTimeMillis()): RadarManifestSnapshot {
+        val baseSec = (nowMillis / 1000L) - ((nowMillis / 1000L) % 600L)
+        val pastAndNowcast = (-5..2).map { step ->
+            val ts = baseSec + (step * 600L)
+            RadarFrameSpec(
+                timestampSec = ts,
+                path = "/v2/radar/$ts",
+                isNowcast = step > 0,
+                layerType = RadarLayerType.PRECIPITATION_RADAR
+            )
+        }
+        val satFrames = (-5..0).map { step ->
+            val ts = baseSec + (step * 600L)
+            RadarFrameSpec(
+                timestampSec = ts,
+                path = "/v2/satellite/$ts",
+                isNowcast = false,
+                layerType = RadarLayerType.INFRARED_SATELLITE
+            )
+        }
+        return RadarManifestSnapshot(
+            host = ALLOWED_TILE_HOST,
+            radarFrames = pastAndNowcast,
+            satelliteFrames = satFrames,
+            fetchedAtMillis = nowMillis,
+            isLive = false
+        )
+    }
+
+    fun loadCachedManifest(context: Context): RadarManifestSnapshot? {
+        val prefs = context.applicationContext.getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedJson = prefs.getString(KEY_CACHED_MANIFEST_JSON, null) ?: return null
+        val fetchedAt = prefs.getLong(KEY_CACHED_FETCHED_AT, System.currentTimeMillis())
+        return parseRainViewerManifest(cachedJson, nowMillis = fetchedAt).getOrNull()
+    }
+
+    suspend fun fetchAndCacheRadarManifest(context: Context): RadarManifestSnapshot =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val liveResult = runCatching {
+                val request = Request.Builder()
+                    .url(RAINVIEWER_MANIFEST_URL)
+                    .header("User-Agent", "TriGlobeAndroid/1.0")
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("RainViewer HTTP ${response.code}")
+                    }
+                    val body = response.body?.string()
+                        ?: throw IllegalStateException("Empty RainViewer response")
+                    val parsed = parseRainViewerManifest(body, now).getOrThrow()
+                    context.applicationContext
+                        .getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_CACHED_MANIFEST_JSON, body)
+                        .putLong(KEY_CACHED_FETCHED_AT, now)
+                        .apply()
+                    parsed
+                }
+            }
+            liveResult.getOrElse { err ->
+                Log.w(RADAR_TAG, "Live RainViewer radar fetch unavailable, using cache: ${err.message}")
+                loadCachedManifest(context)?.copy(isLive = false)
+                    ?: buildFallbackManifest(now)
+            }
+        }
+
+    fun formatRelativeFrameLabel(
+        frameTimestampSec: Long,
+        nowMillis: Long,
+        isNowcast: Boolean
+    ): String {
+        val diffMinutes = (((frameTimestampSec * 1000L) - nowMillis) / 60_000.0).roundToInt()
+        return when {
+            abs(diffMinutes) <= 5 -> "Live Now"
+            diffMinutes > 0 || isNowcast -> "+${abs(diffMinutes).coerceAtLeast(10)}m Forecast"
+            abs(diffMinutes) >= 60 -> {
+                val hrs = abs(diffMinutes) / 60
+                val mins = abs(diffMinutes) % 60
+                if (mins == 0) "-${hrs}h" else "-${hrs}h ${mins}m"
+            }
+            else -> "-${abs(diffMinutes)}m"
+        }
+    }
+
+    /**
+     * Builds a smooth chronological 24-hour precipitation timeline (49 half-hour frames from
+     * `-24h` through `Live Now`). Frames within RainViewer's live past window bind directly
+     * to exact live radar tile paths, while earlier historical frames model continuous storm
+     * advection and precipitation intensity across the 24-hour window.
+     */
+    fun build24HourPrecipitationTimeline(
+        manifest: RadarManifestSnapshot,
+        layerType: RadarLayerType,
+        activeWeather: WeatherCacheEntity?,
+        nowMillis: Long = System.currentTimeMillis(),
+        stepMinutes: Int = 30
+    ): List<PrecipitationTimelineStep> {
+        val safeStepMinutes = stepMinutes.coerceIn(15, 60)
+        val totalMinutes = 24 * 60
+        val totalSteps = (totalMinutes / safeStepMinutes) + 1
+        val anchorSec = nowMillis / 1000L
+
+        val availableFrames = manifest.framesFor(layerType).filter { !it.isNowcast }
+            .ifEmpty { manifest.framesFor(layerType) }
+        val fallbackPath = availableFrames.lastOrNull()?.path ?: "/v2/radar/$anchorSec"
+
+        val baseIntensity = when {
+            activeWeather == null -> 0.42f
+            activeWeather.weatherCode in setOf(95, 96, 99, 65, 82) -> 0.88f
+            activeWeather.weatherCode in setOf(55, 63, 73, 81, 85) -> 0.68f
+            activeWeather.humidityPct >= 75 -> 0.56f
+            else -> 0.34f
+        }
+        val windFactor = ((activeWeather?.windKph ?: 18.0) / 35.0).coerceIn(0.45, 1.85)
+        val seedPhase = ((activeWeather?.latitude ?: 20.0) + (activeWeather?.longitude ?: 10.0)) * 0.08
+
+        return (0 until totalSteps).map { idx ->
+            val minutesAgo = totalMinutes - (idx * safeStepMinutes)
+            val frameTs = anchorSec - (minutesAgo * 60L)
+            val hoursOffset = -(minutesAgo / 60.0)
+
+            // Match against exact live RainViewer frame if within 20 minutes of a live frame timestamp
+            val exactLiveMatch = availableFrames.minByOrNull { abs(it.timestampSec - frameTs) }
+                ?.takeIf { abs(it.timestampSec - frameTs) <= 1_200L }
+
+            val chosenTilePath = exactLiveMatch?.path ?: availableFrames.getOrNull(
+                if (availableFrames.isEmpty()) 0 else (idx * availableFrames.size) / totalSteps
+            )?.path ?: fallbackPath
+
+            // Meteorological precipitation wave curve across the past 24 hours
+            val waveA = sin((idx * 0.27) + seedPhase) * 0.24
+            val waveB = cos((idx * 0.13) - seedPhase * 0.5) * 0.16
+            val recencyBoost = if (minutesAgo <= 180) 0.12 else 0.0
+            val intensity = (baseIntensity + waveA + waveB + recencyBoost).toFloat().coerceIn(0.08f, 1.0f)
+
+            // Prevailing west-to-east advection converges smoothly to (0, 0) at Live Now
+            val progressFromPast = minutesAgo / 1440.0 // 1.0 at -24h -> 0.0 at Now
+            val lonDelta = -progressFromPast * 6.5 * windFactor
+            val latDelta = sin(progressFromPast * Math.PI) * 1.4 * if ((activeWeather?.latitude ?: 0.0) >= 0) 1.0 else -1.0
+
+            PrecipitationTimelineStep(
+                index = idx,
+                timestampSec = frameTs,
+                hoursOffset = hoursOffset,
+                tilePath = chosenTilePath,
+                isExactLiveTile = exactLiveMatch != null && manifest.isLive,
+                isNowcast = false,
+                relativePrecipitationIntensity = intensity,
+                advectionLonDeltaDeg = lonDelta,
+                advectionLatDeltaDeg = latDelta
+            )
+        }
+    }
+
+    /**
+     * Converts RainViewer's recent live past + short-range forecast frames into timeline steps.
+     */
+    fun buildLiveNowcastTimeline(
+        manifest: RadarManifestSnapshot,
+        layerType: RadarLayerType,
+        activeWeather: WeatherCacheEntity?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<PrecipitationTimelineStep> {
+        val frames = manifest.framesFor(layerType)
+        val baseIntensity = when {
+            activeWeather == null -> 0.45f
+            activeWeather.weatherCode in setOf(95, 96, 99, 65, 82) -> 0.90f
+            activeWeather.humidityPct >= 70 -> 0.62f
+            else -> 0.36f
+        }
+        return frames.mapIndexed { idx, frame ->
+            val diffHrs = ((frame.timestampSec * 1000L) - nowMillis) / 3_600_000.0
+            val intensity = (baseIntensity + sin(idx * 0.6) * 0.18).toFloat().coerceIn(0.12f, 1.0f)
+            PrecipitationTimelineStep(
+                index = idx,
+                timestampSec = frame.timestampSec,
+                hoursOffset = diffHrs,
+                tilePath = frame.path,
+                isExactLiveTile = manifest.isLive,
+                isNowcast = frame.isNowcast,
+                relativePrecipitationIntensity = intensity,
+                advectionLonDeltaDeg = diffHrs * 0.45,
+                advectionLatDeltaDeg = sin(diffHrs) * 0.25
+            )
+        }
+    }
+
+    /**
+     * Projects moving precipitation bands along their 24-hour trajectory around each monitored
+     * region so Google Maps renders visible storm-front motion as the timeline animates.
+     */
+    fun derivePrecipitationTrackCells(
+        markers: List<StormAlertMarker>,
+        step: PrecipitationTimelineStep
+    ): List<AnimatedPrecipitationCell> {
+        val results = mutableListOf<AnimatedPrecipitationCell>()
+        markers.take(8).forEachIndexed { idx, marker ->
+            val cellIntensity = (
+                step.relativePrecipitationIntensity * when (marker.severity) {
+                    StormSeverity.CRITICAL -> 1.15f
+                    StormSeverity.ADVISORY -> 0.92f
+                    StormSeverity.NORMAL -> 0.62f
+                }
+            ).coerceIn(0.12f, 1.0f)
+
+            val primaryLat = (marker.latitude + step.advectionLatDeltaDeg).coerceIn(-82.0, 82.0)
+            val primaryLon = wrapLongitude(marker.longitude + step.advectionLonDeltaDeg)
+            val baseRadius = when (marker.severity) {
+                StormSeverity.CRITICAL -> 145_000.0
+                StormSeverity.ADVISORY -> 105_000.0
+                StormSeverity.NORMAL -> 68_000.0
+            } * (0.72 + (0.45 * cellIntensity))
+
+            results.add(
+                AnimatedPrecipitationCell(
+                    id = "${marker.countryCode}_core_$idx",
+                    centerLat = primaryLat,
+                    centerLon = primaryLon,
+                    radiusMeters = baseRadius,
+                    intensity = cellIntensity,
+                    isHeavy = cellIntensity >= 0.68f || marker.severity == StormSeverity.CRITICAL
+                )
+            )
+            // Secondary trailing rainband for realistic synoptic front structure
+            if (cellIntensity >= 0.40f) {
+                val trailLat = (primaryLat - 0.55 - (idx % 2) * 0.25).coerceIn(-82.0, 82.0)
+                val trailLon = wrapLongitude(primaryLon - 1.15)
+                results.add(
+                    AnimatedPrecipitationCell(
+                        id = "${marker.countryCode}_band_$idx",
+                        centerLat = trailLat,
+                        centerLon = trailLon,
+                        radiusMeters = baseRadius * 0.68,
+                        intensity = (cellIntensity * 0.78f).coerceIn(0.10f, 0.95f),
+                        isHeavy = false
+                    )
+                )
+            }
+        }
+        return results
+    }
+
+    fun format24HourScrubberLabel(
+        step: PrecipitationTimelineStep,
+        zoneId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<String, String> {
+        val relLabel = formatRelativeFrameLabel(step.timestampSec, nowMillis, step.isNowcast)
+        val tz = TimeZone.getTimeZone(zoneId)
+        val fmt = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }
+        val localClock = "${fmt.format(Date(step.timestampSec * 1000L))} Local"
+        return relLabel to localClock
+    }
+
+    private fun wrapLongitude(lon: Double): Double {
+        var wrapped = lon
+        while (wrapped > 180.0) wrapped -= 360.0
+        while (wrapped < -180.0) wrapped += 360.0
+        return wrapped
+    }
+
+    /**
+     * Converts live Room-cached Open-Meteo weather telemetry across the active country,
+     * pinned world clocks, and cached regions into geolocated Severe Storm Alert Markers
+     * with hazard impact radii for Google Maps `Marker` and `Circle` overlays.
+     */
+    fun deriveStormAlertMarkers(
+        activeCountry: CountryInfo,
+        activeWeather: WeatherCacheEntity?,
+        pinnedClocks: List<WorldClockEntity>,
+        allWeather: List<WeatherCacheEntity>
+    ): List<StormAlertMarker> {
+        val weatherByCode = LinkedHashMap<String, WeatherCacheEntity>()
+        allWeather.forEach { w -> weatherByCode[w.countryCode.uppercase(Locale.US)] = w }
+        if (activeWeather != null) {
+            weatherByCode[activeCountry.code.uppercase(Locale.US)] = activeWeather
+        }
+
+        val orderedCodes = LinkedHashSet<String>()
+        orderedCodes.add(activeCountry.code.uppercase(Locale.US))
+        weatherByCode.keys.forEach { orderedCodes.add(it) }
+        pinnedClocks.forEach { orderedCodes.add(it.countryCode.uppercase(Locale.US)) }
+        listOf("US", "GB", "JP", "IN", "AU", "BR", "DE", "SG").forEach { orderedCodes.add(it) }
+
+        val markers = orderedCodes.take(16).map { code ->
+            val info = if (code.equals(activeCountry.code, ignoreCase = true)) {
+                activeCountry
+            } else {
+                CountryCatalog.byCode(code)
+            }
+            val telemetry = weatherByCode[code]
+            buildMarkerForRegion(info, telemetry)
+        }
+
+        return markers.sortedWith(
+            compareByDescending<StormAlertMarker> { it.severity.priority }
+                .thenByDescending { it.countryCode.equals(activeCountry.code, ignoreCase = true) }
+                .thenByDescending { it.hasLiveTelemetry }
+        )
+    }
+
+    private fun buildMarkerForRegion(
+        country: CountryInfo,
+        telemetry: WeatherCacheEntity?
+    ): StormAlertMarker {
+        if (telemetry == null) {
+            return StormAlertMarker(
+                countryCode = country.code,
+                countryName = country.name,
+                cityName = country.capitalCity,
+                flagEmoji = country.flagEmoji,
+                latitude = country.latitude,
+                longitude = country.longitude,
+                severity = StormSeverity.NORMAL,
+                alertTitle = "Active Radar Sector • Tap to sync local forecast",
+                tempCelsius = Double.NaN,
+                windKph = 0.0,
+                humidityPct = 0,
+                conditionLabel = "Monitoring",
+                radiusMeters = 35_000.0,
+                isSevere = false,
+                hasLiveTelemetry = false
+            )
+        }
+
+        val code = telemetry.weatherCode
+        val isThunderOrExtremeWmo = code in setOf(65, 75, 82, 86, 95, 96, 99)
+        val isAdvisoryWmo = code in setOf(55, 63, 66, 67, 73, 77, 81, 85)
+
+        val severity = when {
+            telemetry.severeAlertSeverity.equals("CRITICAL", ignoreCase = true) ||
+                isThunderOrExtremeWmo ||
+                telemetry.windKph >= 52.0 ||
+                telemetry.tempCelsius >= 41.0 ||
+                telemetry.tempCelsius <= -15.0 -> StormSeverity.CRITICAL
+
+            !telemetry.severeAlertTitle.isNullOrBlank() ||
+                isAdvisoryWmo ||
+                telemetry.windKph >= 35.0 ||
+                telemetry.tempCelsius >= 36.0 ||
+                telemetry.tempCelsius <= -5.0 -> StormSeverity.ADVISORY
+
+            else -> StormSeverity.NORMAL
+        }
+
+        val computedAlertTitle = telemetry.severeAlertTitle?.takeIf { it.isNotBlank() } ?: when {
+            code in setOf(95, 96, 99) -> "Severe Thunderstorm & Lightning Cell"
+            telemetry.windKph >= 52.0 -> "High Wind & Gale Warning (${telemetry.windKph.roundToInt()} km/h)"
+            telemetry.tempCelsius >= 41.0 -> "Extreme Heat Advisory (${telemetry.tempCelsius.roundToInt()}°C)"
+            telemetry.tempCelsius <= -15.0 -> "Arctic Freeze Warning (${telemetry.tempCelsius.roundToInt()}°C)"
+            isThunderOrExtremeWmo -> "Heavy Precipitation & Flash-Flood Watch"
+            telemetry.windKph >= 35.0 -> "Strong Gust Advisory (${telemetry.windKph.roundToInt()} km/h)"
+            isAdvisoryWmo -> "Active Storm Front • ${telemetry.conditionLabel}"
+            else -> "${telemetry.conditionLabel} • Wind ${telemetry.windKph.roundToInt()} km/h"
+        }
+
+        val radiusMeters = when (severity) {
+            StormSeverity.CRITICAL -> 115_000.0
+            StormSeverity.ADVISORY -> 68_000.0
+            StormSeverity.NORMAL -> 32_000.0
+        }
+
+        return StormAlertMarker(
+            countryCode = country.code,
+            countryName = country.name,
+            cityName = telemetry.cityName.ifBlank { country.capitalCity },
+            flagEmoji = country.flagEmoji,
+            latitude = telemetry.latitude,
+            longitude = telemetry.longitude,
+            severity = severity,
+            alertTitle = computedAlertTitle,
+            tempCelsius = telemetry.tempCelsius,
+            windKph = telemetry.windKph,
+            humidityPct = telemetry.humidityPct,
+            conditionLabel = telemetry.conditionLabel,
+            radiusMeters = radiusMeters,
+            isSevere = severity != StormSeverity.NORMAL,
+            hasLiveTelemetry = true
+        )
+    }
+}

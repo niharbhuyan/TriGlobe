@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.cloud.ArticlePollUiState
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.DailyNewsDigestEntity
@@ -111,6 +112,7 @@ import com.example.data.local.DecisionEvaluationEntity
 import com.example.data.local.UserSettingsState
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.ui.components.ArticlePollCard
 import com.example.ui.components.AudioBriefingRadioBar
 import com.example.ui.components.GroundedSourcesStrip
 import com.example.ui.components.KeywordWatchlistCard
@@ -142,6 +144,7 @@ fun PulseDashboardScreen(
     isOnline: Boolean,
     nowMillis: Long,
     weather: WeatherCacheEntity?,
+    allWeather: List<WeatherCacheEntity> = emptyList(),
     pinnedClocks: List<WorldClockEntity>,
     articles: List<CachedArticleEntity>,
     decisionEvaluations: List<DecisionEvaluationEntity> = emptyList(),
@@ -149,6 +152,7 @@ fun PulseDashboardScreen(
     dailyBriefingState: AiTextUiState,
     articleAiState: AiTextUiState,
     inlineArticleSummaries: Map<String, AiTextUiState> = emptyMap(),
+    articlePollStates: Map<String, ArticlePollUiState> = emptyMap(),
     syncSnapshot: com.example.sync.RealtimeSyncSnapshot = com.example.sync.RealtimeSyncSnapshot(),
     isExpandedScreen: Boolean,
     currentUser: FirebaseUser?,
@@ -176,6 +180,7 @@ fun PulseDashboardScreen(
     onArticlePerspectiveMatrix: (CachedArticleEntity) -> Unit = {},
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit = { _, _ -> },
     onDismissConciseSummary: (String) -> Unit = {},
+    onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit = { _, _ -> },
     onUpdateWatchlistKeywords: (List<String>) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)? = null,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
@@ -202,12 +207,14 @@ fun PulseDashboardScreen(
                     isOnline = isOnline,
                     nowMillis = nowMillis,
                     weather = weather,
+                    allWeather = allWeather,
                     pinnedClocks = pinnedClocks,
                     articles = articles,
                     decisionEvaluations = decisionEvaluations,
                     latestDailyDigest = latestDailyDigest,
                     dailyBriefingState = dailyBriefingState,
                     inlineArticleSummaries = inlineArticleSummaries,
+                    articlePollStates = articlePollStates,
                     syncSnapshot = syncSnapshot,
                     currentUser = currentUser,
                     isSigningIn = isSigningIn,
@@ -230,6 +237,7 @@ fun PulseDashboardScreen(
                     onRunSortScoreAndDecide = onRunSortScoreAndDecide,
                     onGenerateConciseSummary = onGenerateConciseSummary,
                     onDismissConciseSummary = onDismissConciseSummary,
+                    onVoteArticlePoll = onVoteArticlePoll,
                     onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
                     onBuildMorningAnchorScript = onBuildMorningAnchorScript,
                     weatherInsightState = weatherInsightState,
@@ -255,7 +263,12 @@ fun PulseDashboardScreen(
                         onToggleBookmark = { onToggleBookmark(detail) },
                         onSummarize = { onArticleSummarize(detail) },
                         onTranslate = { onArticleTranslate(detail) },
-                        onPerspectiveMatrix = { onArticlePerspectiveMatrix(detail) }
+                        onPerspectiveMatrix = { onArticlePerspectiveMatrix(detail) },
+                        pollState = articlePollStates[detail.id],
+                        isSignedIn = currentUser != null,
+                        isOnline = isOnline,
+                        onVotePoll = { optionIdx -> onVoteArticlePoll(detail, optionIdx) },
+                        onRequestSignIn = onGoogleSignIn
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -276,12 +289,14 @@ fun PulseDashboardScreen(
             isOnline = isOnline,
             nowMillis = nowMillis,
             weather = weather,
+            allWeather = allWeather,
             pinnedClocks = pinnedClocks,
             articles = articles,
             decisionEvaluations = decisionEvaluations,
             latestDailyDigest = latestDailyDigest,
             dailyBriefingState = dailyBriefingState,
             inlineArticleSummaries = inlineArticleSummaries,
+            articlePollStates = articlePollStates,
             syncSnapshot = syncSnapshot,
             currentUser = currentUser,
             isSigningIn = isSigningIn,
@@ -304,6 +319,7 @@ fun PulseDashboardScreen(
             onRunSortScoreAndDecide = onRunSortScoreAndDecide,
             onGenerateConciseSummary = onGenerateConciseSummary,
             onDismissConciseSummary = onDismissConciseSummary,
+            onVoteArticlePoll = onVoteArticlePoll,
             onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
             onBuildMorningAnchorScript = onBuildMorningAnchorScript,
             weatherInsightState = weatherInsightState,
@@ -322,7 +338,12 @@ fun PulseDashboardScreen(
                 onToggleBookmark = { onToggleBookmark(activeArticle) },
                 onSummarize = { onArticleSummarize(activeArticle) },
                 onTranslate = { onArticleTranslate(activeArticle) },
-                onPerspectiveMatrix = { onArticlePerspectiveMatrix(activeArticle) }
+                onPerspectiveMatrix = { onArticlePerspectiveMatrix(activeArticle) },
+                pollState = articlePollStates[activeArticle.id],
+                isSignedIn = currentUser != null,
+                isOnline = isOnline,
+                onVotePoll = { optionIdx -> onVoteArticlePoll(activeArticle, optionIdx) },
+                onRequestSignIn = onGoogleSignIn
             )
         }
     }
@@ -337,12 +358,14 @@ private fun DashboardFeedColumn(
     isOnline: Boolean,
     nowMillis: Long,
     weather: WeatherCacheEntity?,
+    allWeather: List<WeatherCacheEntity>,
     pinnedClocks: List<WorldClockEntity>,
     articles: List<CachedArticleEntity>,
     decisionEvaluations: List<DecisionEvaluationEntity>,
     latestDailyDigest: DailyNewsDigestEntity?,
     dailyBriefingState: AiTextUiState,
     inlineArticleSummaries: Map<String, AiTextUiState>,
+    articlePollStates: Map<String, ArticlePollUiState>,
     syncSnapshot: com.example.sync.RealtimeSyncSnapshot,
     currentUser: FirebaseUser?,
     isSigningIn: Boolean,
@@ -365,6 +388,7 @@ private fun DashboardFeedColumn(
     onRunSortScoreAndDecide: () -> Unit,
     onGenerateConciseSummary: (CachedArticleEntity, Boolean) -> Unit,
     onDismissConciseSummary: (String) -> Unit,
+    onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit,
     onUpdateWatchlistKeywords: (List<String>) -> Unit,
     onBuildMorningAnchorScript: (suspend () -> String)?,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
@@ -729,7 +753,22 @@ private fun DashboardFeedColumn(
             )
         }
 
-        // 4d. 4K Severe Weather Radar Timeline & Barometric Migraine/Comfort Index (Sky Pillar)
+        // 4d. Live Google Maps Weather Radar & Severe Storm Alert Markers
+        item {
+            com.example.ui.components.GoogleMapsWeatherRadarCard(
+                activeCountry = activeCountry,
+                activeWeather = weather,
+                pinnedClocks = pinnedClocks,
+                allWeather = allWeather,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = nowMillis,
+                isOnline = isOnline,
+                onSelectCountry = onSelectCountry,
+                onRefreshWeather = onRefresh
+            )
+        }
+
+        // 4e. 4K Severe Weather Radar Timeline & Barometric Migraine/Comfort Index (Sky Pillar)
         item {
             com.example.ui.components.SevereWeatherRadarAndBioComfortCard(
                 country = activeCountry,
@@ -995,11 +1034,16 @@ private fun DashboardFeedColumn(
                     isLeadStory = true,
                     dataSaverMode = settings.dataSaverMode,
                     inlineSummaryState = inlineArticleSummaries[leadArticle.id],
+                    pollState = articlePollStates[leadArticle.id],
+                    isSignedIn = currentUser != null,
+                    isOnline = isOnline,
                     onOpen = { onOpenArticle(leadArticle) },
                     onToggleBookmark = { onToggleBookmark(leadArticle) },
                     onShare = { sharingArticle = leadArticle },
                     onRequestConciseSummary = { force -> onGenerateConciseSummary(leadArticle, force) },
                     onDismissConciseSummary = { onDismissConciseSummary(leadArticle.id) },
+                    onVotePoll = { optionIdx -> onVoteArticlePoll(leadArticle, optionIdx) },
+                    onRequestSignIn = onGoogleSignIn,
                     onTagClick = onToggleTag
                 )
             }
@@ -1013,11 +1057,16 @@ private fun DashboardFeedColumn(
                         isLeadStory = false,
                         dataSaverMode = settings.dataSaverMode,
                         inlineSummaryState = inlineArticleSummaries[article.id],
+                        pollState = articlePollStates[article.id],
+                        isSignedIn = currentUser != null,
+                        isOnline = isOnline,
                         onOpen = { onOpenArticle(article) },
                         onToggleBookmark = { onToggleBookmark(article) },
                         onShare = { sharingArticle = article },
                         onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
                         onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                        onVotePoll = { optionIdx -> onVoteArticlePoll(article, optionIdx) },
+                        onRequestSignIn = onGoogleSignIn,
                         onTagClick = onToggleTag
                     )
                 }
@@ -1036,11 +1085,16 @@ private fun DashboardFeedColumn(
                                 isLeadStory = false,
                                 dataSaverMode = settings.dataSaverMode,
                                 inlineSummaryState = inlineArticleSummaries[article.id],
+                                pollState = articlePollStates[article.id],
+                                isSignedIn = currentUser != null,
+                                isOnline = isOnline,
                                 onOpen = { onOpenArticle(article) },
                                 onToggleBookmark = { onToggleBookmark(article) },
                                 onShare = { sharingArticle = article },
                                 onRequestConciseSummary = { force -> onGenerateConciseSummary(article, force) },
                                 onDismissConciseSummary = { onDismissConciseSummary(article.id) },
+                                onVotePoll = { optionIdx -> onVoteArticlePoll(article, optionIdx) },
+                                onRequestSignIn = onGoogleSignIn,
                                 onTagClick = onToggleTag,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1718,11 +1772,16 @@ private fun EditorialArticleCard(
     isLeadStory: Boolean,
     dataSaverMode: Boolean,
     inlineSummaryState: AiTextUiState?,
+    pollState: ArticlePollUiState?,
+    isSignedIn: Boolean,
+    isOnline: Boolean,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
     onShare: () -> Unit,
     onRequestConciseSummary: (Boolean) -> Unit,
     onDismissConciseSummary: () -> Unit,
+    onVotePoll: (Int) -> Unit,
+    onRequestSignIn: () -> Unit,
     onTagClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1972,6 +2031,17 @@ private fun EditorialArticleCard(
                 liveState = inlineSummaryState,
                 onRequestSummary = onRequestConciseSummary,
                 onDismissSummary = onDismissConciseSummary
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            ArticlePollCard(
+                article = article,
+                pollState = pollState,
+                isSignedIn = isSignedIn,
+                isOnline = isOnline,
+                onVoteOption = onVotePoll,
+                onRequestSignIn = onRequestSignIn
             )
 
             Spacer(modifier = Modifier.height(10.dp))

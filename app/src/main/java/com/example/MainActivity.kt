@@ -284,6 +284,18 @@ private fun MeridianMainShell(
             currentUserId = currentUserId
         )
     )
+    val secureAuthVm: com.example.ui.viewmodel.SecureAuthViewModel = viewModel(
+        key = "secure_auth_${currentUserId.ifBlank { "guest" }}",
+        factory = com.example.ui.viewmodel.SecureAuthViewModel.provideFactory(context.applicationContext)
+    )
+    val secureAuthState by secureAuthVm.uiState.collectAsStateWithLifecycle()
+
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        secureAuthVm.refreshOnResume()
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        secureAuthVm.onAppBackgrounded()
+    }
 
     val triggerGoogleSignIn: () -> Unit = {
         if (!isSigningIn) {
@@ -373,6 +385,7 @@ private fun MeridianMainShell(
     val weatherInsightState by dashboardVm.weatherInsightState.collectAsStateWithLifecycle()
     val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
     val inlineArticleSummaries by dashboardVm.inlineArticleSummaries.collectAsStateWithLifecycle()
+    val articlePollStates by dashboardVm.articlePollStates.collectAsStateWithLifecycle()
     val syncSnapshot by dashboardVm.syncSnapshot.collectAsStateWithLifecycle()
     val mapsInsightState by dashboardVm.mapsInsightState.collectAsStateWithLifecycle()
 
@@ -593,6 +606,7 @@ private fun MeridianMainShell(
                             isOnline = isOnline,
                             nowMillis = nowMillis,
                             weather = weather,
+                            allWeather = allWeather,
                             pinnedClocks = pinnedClocks,
                             articles = articles,
                             decisionEvaluations = decisionEvaluations,
@@ -601,6 +615,7 @@ private fun MeridianMainShell(
                             weatherInsightState = weatherInsightState,
                             articleAiState = articleAiState,
                             inlineArticleSummaries = inlineArticleSummaries,
+                            articlePollStates = articlePollStates,
                             syncSnapshot = syncSnapshot,
                             isExpandedScreen = isExpandedScreen,
                             currentUser = currentUser,
@@ -667,6 +682,7 @@ private fun MeridianMainShell(
                                 dashboardVm.generateConciseArticleSummary(art, settings.languageCode, forceRefresh = force)
                             },
                             onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary,
+                            onVoteArticlePoll = dashboardVm::castArticlePollVote,
                             onUpdateWatchlistKeywords = { updatedKeywords ->
                                 controlVm.updateSetting {
                                     it.copy(watchlistKeywordsCsv = updatedKeywords.joinToString(","))
@@ -879,8 +895,8 @@ private fun MeridianMainShell(
                             backgroundSyncState = backgroundSyncState,
                             isAdmin = isAdmin,
                             adminMonitoredUsers = adminMonitoredUsers,
-                            biometricUnlocked = biometricUnlocked,
-                            totpStepUpVerified = totpStepUpVerified,
+                            biometricUnlocked = biometricUnlocked || secureAuthState.biometricSessionVerified,
+                            totpStepUpVerified = totpStepUpVerified || secureAuthState.mfaStepUpVerified,
                             statusBanner = statusBanner,
                             analyticsSummary = analyticsSummary,
                             bookmarks = bookmarks,
@@ -892,7 +908,10 @@ private fun MeridianMainShell(
                                 controlVm.showStatus("Running Sort, Score & Decide rubric engine into SQLite…")
                             },
                             onGoogleSignIn = triggerGoogleSignIn,
-                            onBiometricUnlocked = controlVm::markBiometricUnlocked,
+                            onBiometricUnlocked = { unlocked ->
+                                controlVm.markBiometricUnlocked(unlocked)
+                                secureAuthVm.markBiometricSessionVerified(unlocked)
+                            },
                             onTotpStepUpVerified = controlVm::markTotpStepUpVerified,
                             onUpdateSetting = controlVm::updateSetting,
                             onSyncNow = controlVm::triggerBackgroundSyncNow,
@@ -902,15 +921,64 @@ private fun MeridianMainShell(
                             onSignOut = {
                                 controlVm.markBiometricUnlocked(false)
                                 controlVm.markTotpStepUpVerified(false)
-                                signOutUser(credentialManager, scope)
+                                secureAuthVm.signOut(credentialManager)
                             },
                             onSyncCloudVaultNow = {
-                                controlVm.syncPreferencesToCloudNow()
-                                dashboardVm.reconcileOfflineCacheToCloud { summary ->
-                                    controlVm.showStatus(summary)
+                                secureAuthVm.runProtectedProfileOrSyncAction(
+                                    actionLabel = "Sync Personal Profile & Offline Vault",
+                                    biometricLockEnabled = settings.biometricLockEnabled
+                                ) {
+                                    controlVm.syncPreferencesToCloudNow()
+                                    dashboardVm.reconcileOfflineCacheToCloud { summary ->
+                                        controlVm.showStatus(summary)
+                                    }
                                 }
                             },
-                            onOpenSettings = openSettingsScreen
+                            onOpenSettings = openSettingsScreen,
+                            secureAuthState = secureAuthState,
+                            onSignInEmail = secureAuthVm::signInWithEmail,
+                            onSignUpEmail = secureAuthVm::signUpWithEmail,
+                            onSendPasswordReset = secureAuthVm::sendPasswordReset,
+                            onResendEmailVerification = secureAuthVm::resendEmailVerification,
+                            onRefreshAccountStatus = secureAuthVm::refreshAccountStatus,
+                            onEnableBiometricLogin = { act ->
+                                secureAuthVm.enableBiometricLogin(act) {
+                                    controlVm.markBiometricUnlocked(true)
+                                    controlVm.updateSetting { it.copy(biometricLockEnabled = true) }
+                                }
+                            },
+                            onDisableBiometricLogin = {
+                                secureAuthVm.disableBiometricLogin()
+                                controlVm.markBiometricUnlocked(false)
+                                controlVm.updateSetting { it.copy(biometricLockEnabled = false) }
+                            },
+                            onVerifyBiometricsSession = { act ->
+                                secureAuthVm.authenticateWithBiometrics(act) {
+                                    controlVm.markBiometricUnlocked(true)
+                                }
+                            },
+                            onBeginTotpEnrollment = secureAuthVm::beginTotpEnrollment,
+                            onCompleteTotpEnrollment = { code, label ->
+                                secureAuthVm.completeTotpEnrollment(code, label)
+                                controlVm.markTotpStepUpVerified(true)
+                            },
+                            onCancelTotpEnrollment = secureAuthVm::cancelTotpEnrollment,
+                            onStartSmsEnrollment = secureAuthVm::startSmsMfaEnrollment,
+                            onCompleteSmsEnrollment = { code, label ->
+                                secureAuthVm.completeSmsMfaEnrollment(code, label)
+                                controlVm.markTotpStepUpVerified(true)
+                            },
+                            onSelectMfaChallengeHint = secureAuthVm::selectSignInMfaHint,
+                            onRequestMfaChallengeSms = secureAuthVm::requestSignInMfaSmsCode,
+                            onResolveMfaChallenge = secureAuthVm::resolvePendingMfaChallenge,
+                            onCancelMfaChallenge = secureAuthVm::cancelPendingMfaChallenge,
+                            onVerifyStepUpTotp = { code ->
+                                secureAuthVm.verifyStepUpTotpCode(code) {
+                                    controlVm.markTotpStepUpVerified(true)
+                                }
+                            },
+                            onUnenrollMfaFactor = secureAuthVm::unenrollMfaFactor,
+                            onToggleMfaProtectSync = secureAuthVm::setMfaProtectProfileAndSync
                         )
                     }
 
@@ -940,5 +1008,24 @@ private fun MeridianMainShell(
             }
             }
         }
+        com.example.ui.components.SecureAuthStepUpDialog(
+            authState = secureAuthState,
+            onVerifyBiometrics = { act ->
+                secureAuthVm.authenticateWithBiometrics(act) {
+                    controlVm.markBiometricUnlocked(true)
+                }
+            },
+            onVerifyTotpCode = { code ->
+                secureAuthVm.verifyStepUpTotpCode(code) {
+                    controlVm.markTotpStepUpVerified(true)
+                }
+            },
+            onDismiss = secureAuthVm::dismissStepUpPrompt
+        )
+        com.example.ui.components.SecureAuthReauthDialog(
+            authState = secureAuthState,
+            onSubmitPassword = secureAuthVm::submitPasswordReauthentication,
+            onDismiss = secureAuthVm::dismissReauthDialog
+        )
     }
 }

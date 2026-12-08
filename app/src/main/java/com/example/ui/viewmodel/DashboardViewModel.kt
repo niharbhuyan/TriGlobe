@@ -10,7 +10,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.GeminiIntelligenceRepository
 import com.example.data.ai.GeminiNewsWeatherRepository
 import com.example.data.ai.GroundedSource
+import com.example.data.cloud.ArticlePollRepository
+import com.example.data.cloud.ArticlePollUiState
 import com.example.data.cloud.CloudSyncRepository
+import com.example.firebase.OperationType
+import com.example.firebase.handleFirestoreError
 import com.example.data.local.ApiIngestionDao
 import com.example.data.local.ApiIngestionLogEntity
 import com.example.data.local.CachedArticleEntity
@@ -118,7 +122,8 @@ class DashboardViewModel(
     private val worldClockRepo: WorldClockRepository = WorldClockRepository(
         MeridianDatabase.getInstance(appContext).worldClockDao()
     ),
-    private val apiIngestionDao: ApiIngestionDao = MeridianDatabase.getInstance(appContext).apiIngestionDao()
+    private val apiIngestionDao: ApiIngestionDao = MeridianDatabase.getInstance(appContext).apiIngestionDao(),
+    private val pollRepo: ArticlePollRepository = ArticlePollRepository(appContext)
 ) : ViewModel() {
 
     private val _filterState = MutableStateFlow(DashboardFilterState())
@@ -218,10 +223,56 @@ class DashboardViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val _optimisticPollStates = MutableStateFlow<Map<String, ArticlePollUiState>>(emptyMap())
+    private val _pollActionStatus = MutableStateFlow<Map<String, Pair<Boolean, String?>>>(emptyMap())
+
+    private val cloudArticlePolls: StateFlow<Map<String, ArticlePollUiState>> = filteredArticles
+        .flatMapLatest { articles ->
+            pollRepo.observePollsForArticles(articles, currentUserId)
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            if (firestoreError != null && currentUserId.isNotBlank()) {
+                handleFirestoreError(firestoreError, OperationType.LIST, ArticlePollRepository.COLLECTION_POLLS)
+            }
+            emit(emptyMap())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val articlePollStates: StateFlow<Map<String, ArticlePollUiState>> = combine(
+        cloudArticlePolls,
+        _optimisticPollStates,
+        _pollActionStatus
+    ) { cloudMap, optimisticMap, statusMap ->
+        val merged = linkedMapOf<String, ArticlePollUiState>()
+        (cloudMap.keys + optimisticMap.keys).forEach { articleId ->
+            val cloud = cloudMap[articleId]
+            val opt = optimisticMap[articleId]
+            val base = when {
+                cloud != null && opt != null -> if (cloud.isSyncedFromCloud && cloud.totalVotes >= opt.totalVotes) cloud else opt
+                cloud != null -> cloud
+                else -> opt
+            } ?: return@forEach
+            val (submitting, errMsg) = statusMap[articleId] ?: (false to null)
+            merged[articleId] = base.copy(
+                isSubmitting = submitting,
+                errorMessage = errMsg ?: base.errorMessage
+            )
+        }
+        merged.toMap()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    private val autoSummaryAttemptedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var autoSummaryBatchJob: kotlinx.coroutines.Job? = null
+
     init {
         seedDefaultClocksIfNeeded()
         observeConnectivityAndReconcile()
         startAdaptiveForegroundSyncLoop()
+        startAutoArticleBulletSummarizer()
         if (currentUserId.isNotBlank()) {
             observeCloudBookmarksAndMerge()
             observeCloudLocationsAndMerge()
@@ -796,6 +847,12 @@ class DashboardViewModel(
 
             // Automatically ensure today's personalized Morning 'Daily News Digest' is generated & displayed
             ensureMorningDailyNewsDigest(settings = settings)
+
+            // Automatically generate concise Firebase AI Logic bullet-point summaries for fresh world news
+            triggerAutoBulletSummaries(
+                articles = filteredArticles.value,
+                targetLanguageCode = settings.languageCode
+            )
         }
     }
 
@@ -1142,7 +1199,87 @@ class DashboardViewModel(
     }
 
     /**
-     * Generates (or restores from Room SQLite cache) a concise Gemini article summary directly
+     * Observes the live world news feed and automatically triggers Firebase AI Logic
+     * concise bullet-point summarization for the top unsummarized articles whenever online.
+     */
+    private fun startAutoArticleBulletSummarizer() {
+        viewModelScope.launch {
+            combine(filteredArticles, connectivityState) { articles, net ->
+                articles to net.isOnline
+            }.collect { (articles, online) ->
+                if (online && articles.isNotEmpty() &&
+                    !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+                ) {
+                    triggerAutoBulletSummaries(
+                        articles = articles,
+                        targetLanguageCode = lastActiveSettings.languageCode
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Automatically generates concise 3-bullet-point summaries via Firebase AI Logic for up to 3
+     * unsummarized world news articles, streaming results live onto cards and persisting them in Room.
+     */
+    fun triggerAutoBulletSummaries(
+        articles: List<CachedArticleEntity>,
+        targetLanguageCode: String,
+        maxBatchSize: Int = 3
+    ) {
+        if (!connectivityState.value.isOnline) return
+        val candidates = articles
+            .filter { art ->
+                art.aiConciseSummary.isBlank() &&
+                    art.id !in autoSummaryAttemptedIds &&
+                    _inlineArticleSummaries.value[art.id] !is AiTextUiState.Loading &&
+                    _inlineArticleSummaries.value[art.id] !is AiTextUiState.Streaming
+            }
+            .take(maxBatchSize)
+        if (candidates.isEmpty()) return
+
+        candidates.forEach { autoSummaryAttemptedIds.add(it.id) }
+        val langName = LocalizedStrings.languageEnglishName(targetLanguageCode)
+
+        val previousJob = autoSummaryBatchJob
+        autoSummaryBatchJob = viewModelScope.launch {
+            previousJob?.join()
+            for (article in candidates) {
+                if (!connectivityState.value.isOnline) break
+                _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Loading) }
+                try {
+                    var latest = ""
+                    geminiNewsWeatherRepo.streamArticleSummary(article, langName).collect { partial ->
+                        latest = partial
+                        _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Streaming(partial)) }
+                    }
+                    if (latest.isNotBlank()) {
+                        _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Success(latest)) }
+                    } else {
+                        _inlineArticleSummaries.update {
+                            it + (article.id to AiTextUiState.Error("Gemini returned an empty bullet summary."))
+                        }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Log.e(DASH_TAG, "Auto bullet summary timed out for ${article.id}", e)
+                    _inlineArticleSummaries.update {
+                        it + (article.id to AiTextUiState.Error("Auto-summary timed out. Tap Retry to try again."))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(DASH_TAG, "Auto bullet summary failed for ${article.id}", e)
+                    _inlineArticleSummaries.update {
+                        it + (article.id to AiTextUiState.Error(e.localizedMessage ?: "Failed to auto-summarize article."))
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates (or restores from Room SQLite cache) a concise Gemini bullet-point summary directly
      * on the news card so users can grasp the core message before opening the full story.
      */
     fun generateConciseArticleSummary(
@@ -1167,6 +1304,7 @@ class DashboardViewModel(
             return
         }
 
+        autoSummaryAttemptedIds.add(article.id)
         val langName = LocalizedStrings.languageEnglishName(targetLanguageCode)
         viewModelScope.launch {
             _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Loading) }
@@ -1184,7 +1322,7 @@ class DashboardViewModel(
                             category = article.category,
                             countryCode = article.countryCode,
                             durationSeconds = 6,
-                            detailLabel = "Concise Card Summary ($langName)"
+                            detailLabel = "Concise Bullet Summary ($langName)"
                         )
                     }
                 } else {
@@ -1279,6 +1417,44 @@ class DashboardViewModel(
 
     fun dismissInlineArticleSummary(articleId: String) {
         _inlineArticleSummaries.update { it - articleId }
+    }
+
+    fun castArticlePollVote(article: CachedArticleEntity, optionIndex: Int) {
+        val currentBase = articlePollStates.value[article.id] ?: ArticlePollRepository.initialPollState(article)
+        if (!isSignedIn) {
+            _pollActionStatus.update {
+                it + (article.id to (false to "Sign in with Google to vote in live community polls."))
+            }
+            return
+        }
+        if (!connectivityState.value.isOnline) {
+            _pollActionStatus.update {
+                it + (article.id to (false to "Offline — reconnect to submit your vote to Firestore."))
+            }
+            return
+        }
+        if (currentBase.isSubmitting) return
+
+        viewModelScope.launch {
+            _pollActionStatus.update { it + (article.id to (true to null)) }
+            pollRepo.submitVote(article, optionIndex)
+                .onSuccess { updatedState ->
+                    _optimisticPollStates.update { it + (article.id to updatedState) }
+                    _pollActionStatus.update { it + (article.id to (false to null)) }
+                    cloudSync.logAnalyticsEvent(
+                        eventType = "ARTICLE_READ",
+                        category = article.category,
+                        countryCode = article.countryCode,
+                        durationSeconds = 3,
+                        detailLabel = "Community Poll Vote"
+                    )
+                }
+                .onFailure { err ->
+                    _pollActionStatus.update {
+                        it + (article.id to (false to (err.localizedMessage ?: "Unable to submit vote right now.")))
+                    }
+                }
+        }
     }
 
     fun summarizeOrTranslateArticle(article: CachedArticleEntity, targetLanguageCode: String, translateOnly: Boolean) {

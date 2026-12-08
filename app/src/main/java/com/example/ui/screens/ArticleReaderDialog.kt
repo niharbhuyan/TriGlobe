@@ -72,7 +72,9 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.cloud.ArticlePollUiState
 import com.example.data.local.CachedArticleEntity
+import com.example.ui.components.ArticlePollCard
 import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.viewmodel.AiTextUiState
@@ -105,7 +107,12 @@ fun ArticleReaderDialog(
     onSummarize: () -> Unit,
     onTranslate: () -> Unit,
     onPerspectiveMatrix: () -> Unit = {},
-    onToggleReadStatus: ((Boolean) -> Unit)? = null
+    onToggleReadStatus: ((Boolean) -> Unit)? = null,
+    pollState: ArticlePollUiState? = null,
+    isSignedIn: Boolean = false,
+    isOnline: Boolean = true,
+    onVotePoll: (Int) -> Unit = {},
+    onRequestSignIn: () -> Unit = {}
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -129,7 +136,12 @@ fun ArticleReaderDialog(
                 onSummarize = onSummarize,
                 onTranslate = onTranslate,
                 onPerspectiveMatrix = onPerspectiveMatrix,
-                onToggleReadStatus = onToggleReadStatus
+                onToggleReadStatus = onToggleReadStatus,
+                pollState = pollState,
+                isSignedIn = isSignedIn,
+                isOnline = isOnline,
+                onVotePoll = onVotePoll,
+                onRequestSignIn = onRequestSignIn
             )
         }
     }
@@ -147,7 +159,12 @@ fun ArticleReaderContent(
     onSummarize: () -> Unit,
     onTranslate: () -> Unit,
     onPerspectiveMatrix: () -> Unit = {},
-    onToggleReadStatus: ((Boolean) -> Unit)? = null
+    onToggleReadStatus: ((Boolean) -> Unit)? = null,
+    pollState: ArticlePollUiState? = null,
+    isSignedIn: Boolean = false,
+    isOnline: Boolean = true,
+    onVotePoll: (Int) -> Unit = {},
+    onRequestSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -600,6 +617,18 @@ fun ArticleReaderContent(
                     }
                 }
             }
+        }
+
+        if (pollState != null) {
+            Spacer(modifier = Modifier.height(16.dp))
+            ArticlePollCard(
+                article = article,
+                pollState = pollState,
+                isSignedIn = isSignedIn,
+                isOnline = isOnline,
+                onVoteOption = onVotePoll,
+                onRequestSignIn = onRequestSignIn
+            )
         }
 
         if (!article.sourceUrl.isNullOrBlank()) {

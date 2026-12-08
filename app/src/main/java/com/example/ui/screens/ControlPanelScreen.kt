@@ -127,7 +127,38 @@ fun ControlPanelScreen(
     onExportPdf: () -> Unit,
     onSignOut: () -> Unit,
     onSyncCloudVaultNow: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    secureAuthState: com.example.security.SecureAuthUiState = com.example.security.SecureAuthUiState(
+        userId = currentUser?.uid.orEmpty(),
+        displayName = currentUser?.displayName.orEmpty(),
+        email = currentUser?.email.orEmpty(),
+        emailVerified = currentUser?.isEmailVerified == true,
+        isSignedIn = currentUser != null,
+        isLoading = isSigningIn,
+        errorMessage = authErrorMessage,
+        biometricSessionVerified = biometricUnlocked,
+        mfaStepUpVerified = totpStepUpVerified
+    ),
+    onSignInEmail: (email: String, password: String) -> Unit = { _, _ -> },
+    onSignUpEmail: (displayName: String, email: String, password: String) -> Unit = { _, _, _ -> },
+    onSendPasswordReset: (email: String) -> Unit = {},
+    onResendEmailVerification: () -> Unit = {},
+    onRefreshAccountStatus: () -> Unit = {},
+    onEnableBiometricLogin: (FragmentActivity?) -> Unit = {},
+    onDisableBiometricLogin: () -> Unit = {},
+    onVerifyBiometricsSession: (FragmentActivity?) -> Unit = {},
+    onBeginTotpEnrollment: () -> Unit = {},
+    onCompleteTotpEnrollment: (code: String, label: String) -> Unit = { _, _ -> },
+    onCancelTotpEnrollment: () -> Unit = {},
+    onStartSmsEnrollment: (android.app.Activity?, String) -> Unit = { _, _ -> },
+    onCompleteSmsEnrollment: (code: String, label: String) -> Unit = { _, _ -> },
+    onSelectMfaChallengeHint: (Int) -> Unit = {},
+    onRequestMfaChallengeSms: (android.app.Activity?) -> Unit = {},
+    onResolveMfaChallenge: (String) -> Unit = {},
+    onCancelMfaChallenge: () -> Unit = {},
+    onVerifyStepUpTotp: (String) -> Unit = {},
+    onUnenrollMfaFactor: (com.example.security.EnrolledMfaFactorSummary) -> Unit = {},
+    onToggleMfaProtectSync: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -328,172 +359,41 @@ fun ControlPanelScreen(
             }
         }
 
-        // 0. Dedicated In-App Google Account & Cloud Sync Card
+        // 0. Firebase Secure Authentication Module (Email/Password • Google Sign-In • Biometrics • MFA)
         item {
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_google_card")
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AccountCircle,
-                            contentDescription = "Google account",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (currentUser != null) {
-                                    currentUser.displayName ?: "Google Account Connected"
-                                } else {
-                                    "Sign in with Google"
-                                },
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Text(
-                                text = currentUser?.email
-                                    ?: "Sync bookmarks, world clocks, settings & analytics securely across all devices",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    if (currentUser != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                color = if (isAdmin) MeridianGoldAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (isAdmin) Icons.Filled.AdminPanelSettings else Icons.Filled.Security,
-                                        contentDescription = "Account role",
-                                        tint = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = if (isAdmin) "RBAC: ADMIN" else "RBAC: READER",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = MeridianEmeraldAccent.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = "Cloud Sync Active",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MeridianEmeraldAccent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Synced Personal Vault • ${bookmarks.size} offline stories • ${sqlDatabaseStats.worldClocksCount} world clocks • Preferences & Watchlist",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Button(
-                                    onClick = onSyncCloudVaultNow,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("sync_cloud_vault_button")
-                                ) {
-                                    Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Sync Preferences & Offline Vault Now")
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onGoogleSignIn,
-                                enabled = !isSigningIn,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("switch_google_account_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Login, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Switch Account")
-                            }
-                            OutlinedButton(
-                                onClick = onSignOut,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sign Out")
-                            }
-                        }
-                    } else {
-                        Button(
-                            onClick = onGoogleSignIn,
-                            enabled = !isSigningIn,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .minimumInteractiveComponentSize()
-                                .testTag("control_google_sign_in_button")
-                        ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text("Connecting Google Account…")
-                            } else {
-                                Icon(Icons.AutoMirrored.Filled.Login, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.sign_in_google))
-                            }
-                        }
-                    }
-                }
-            }
+            com.example.ui.components.SecureAuthModuleCard(
+                authState = secureAuthState.copy(
+                    isLoading = secureAuthState.isLoading || isSigningIn,
+                    errorMessage = secureAuthState.errorMessage ?: authErrorMessage
+                ),
+                isAdmin = isAdmin,
+                biometricLockEnabled = settings.biometricLockEnabled,
+                bookmarksCount = bookmarks.size,
+                worldClocksCount = sqlDatabaseStats.worldClocksCount,
+                onSignInEmail = onSignInEmail,
+                onSignUpEmail = onSignUpEmail,
+                onSendPasswordReset = onSendPasswordReset,
+                onGoogleSignIn = onGoogleSignIn,
+                onResendEmailVerification = onResendEmailVerification,
+                onRefreshAccountStatus = onRefreshAccountStatus,
+                onEnableBiometricLogin = onEnableBiometricLogin,
+                onDisableBiometricLogin = onDisableBiometricLogin,
+                onVerifyBiometrics = onVerifyBiometricsSession,
+                onBeginTotpEnrollment = onBeginTotpEnrollment,
+                onCompleteTotpEnrollment = onCompleteTotpEnrollment,
+                onCancelTotpEnrollment = onCancelTotpEnrollment,
+                onStartSmsEnrollment = onStartSmsEnrollment,
+                onCompleteSmsEnrollment = onCompleteSmsEnrollment,
+                onSelectMfaChallengeHint = onSelectMfaChallengeHint,
+                onRequestMfaChallengeSms = onRequestMfaChallengeSms,
+                onResolveMfaChallenge = onResolveMfaChallenge,
+                onCancelMfaChallenge = onCancelMfaChallenge,
+                onVerifyStepUpTotp = onVerifyStepUpTotp,
+                onUnenrollFactor = onUnenrollMfaFactor,
+                onToggleMfaProtectSync = onToggleMfaProtectSync,
+                onSyncCloudVaultNow = onSyncCloudVaultNow,
+                onSignOut = onSignOut
+            )
         }
 
         // 0b. SQL & Cloud Database Engine Card (Room SQLite Relational Tables + Firestore Mirror)

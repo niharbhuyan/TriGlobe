@@ -97,3 +97,35 @@ data class TripWorkspace(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class ArticlePoll(
+    @DocumentId val id: String = "",
+    val articleId: String = "",
+    val countryCode: String = "US",
+    val category: String = "World",
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val option0Votes: Long = 0L,
+    val option1Votes: Long = 0L,
+    val option2Votes: Long = 0L,
+    val option3Votes: Long = 0L,
+    val totalVotes: Long = 0L,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ArticlePollVote(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val pollId: String = "",
+    val articleId: String = "",
+    val optionIndex: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+

@@ -22,16 +22,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +47,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.firebase.attemptAutoSignIn
 import com.example.firebase.onGoogleSignInClicked
@@ -191,28 +187,34 @@ fun AuthScreen(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .padding(top = 28.dp, bottom = 12.dp),
+                    .padding(top = 20.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (errorMessage != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp)
-                    ) {
-                        Text(
-                            text = errorMessage!!,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                val authVm: com.example.ui.viewmodel.SecureAuthViewModel =
+                    androidx.lifecycle.viewmodel.compose.viewModel(
+                        factory = com.example.ui.viewmodel.SecureAuthViewModel.provideFactory(context.applicationContext)
+                    )
+                val authState by authVm.uiState.collectAsStateWithLifecycle()
+
+                LaunchedEffect(authState.isSignedIn) {
+                    if (authState.isSignedIn) {
+                        onAuthSuccess()
                     }
                 }
 
-                Button(
-                    onClick = {
+                com.example.ui.components.SecureAuthModuleCard(
+                    authState = authState.copy(
+                        isLoading = authState.isLoading || isLoading,
+                        errorMessage = authState.errorMessage ?: errorMessage
+                    ),
+                    isAdmin = false,
+                    biometricLockEnabled = false,
+                    bookmarksCount = 0,
+                    worldClocksCount = 0,
+                    onSignInEmail = authVm::signInWithEmail,
+                    onSignUpEmail = authVm::signUpWithEmail,
+                    onSendPasswordReset = authVm::sendPasswordReset,
+                    onGoogleSignIn = {
                         errorMessage = null
                         isLoading = true
                         onGoogleSignInClicked(
@@ -232,43 +234,26 @@ fun AuthScreen(
                             }
                         )
                     },
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color(0xFF0F172A)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("google_sign_in_button")
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.5.dp,
-                            color = Color(0xFF1D4ED8)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Authenticating…",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Public,
-                            contentDescription = "Google Sign-In",
-                            tint = Color(0xFF1D4ED8),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(id = R.string.sign_in_google),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
+                    onResendEmailVerification = authVm::resendEmailVerification,
+                    onRefreshAccountStatus = authVm::refreshAccountStatus,
+                    onEnableBiometricLogin = { act -> authVm.enableBiometricLogin(act) },
+                    onDisableBiometricLogin = authVm::disableBiometricLogin,
+                    onVerifyBiometrics = { act -> authVm.authenticateWithBiometrics(act) },
+                    onBeginTotpEnrollment = authVm::beginTotpEnrollment,
+                    onCompleteTotpEnrollment = authVm::completeTotpEnrollment,
+                    onCancelTotpEnrollment = authVm::cancelTotpEnrollment,
+                    onStartSmsEnrollment = authVm::startSmsMfaEnrollment,
+                    onCompleteSmsEnrollment = authVm::completeSmsMfaEnrollment,
+                    onSelectMfaChallengeHint = authVm::selectSignInMfaHint,
+                    onRequestMfaChallengeSms = authVm::requestSignInMfaSmsCode,
+                    onResolveMfaChallenge = authVm::resolvePendingMfaChallenge,
+                    onCancelMfaChallenge = authVm::cancelPendingMfaChallenge,
+                    onVerifyStepUpTotp = { code -> authVm.verifyStepUpTotpCode(code) },
+                    onUnenrollFactor = authVm::unenrollMfaFactor,
+                    onToggleMfaProtectSync = authVm::setMfaProtectProfileAndSync,
+                    onSyncCloudVaultNow = {},
+                    onSignOut = { authVm.signOut(credentialManager) }
+                )
             }
         }
     }

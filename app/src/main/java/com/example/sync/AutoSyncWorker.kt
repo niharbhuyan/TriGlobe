@@ -315,6 +315,34 @@ class AutoSyncWorker(
                 }
             }
 
+            // 3e. Auto-refresh Live RainViewer Doppler Radar & IR Satellite frame manifest for offline map viewing
+            runCatching {
+                val radarStartMs = System.currentTimeMillis()
+                val radarSnapshot = com.example.data.remote.WeatherRadarRemoteSource
+                    .fetchAndCacheRadarManifest(applicationContext)
+                if (radarSnapshot.isLive) {
+                    anySuccess = true
+                }
+                val radarEndMs = System.currentTimeMillis()
+                apiIngestionDao.insertLog(
+                    com.example.data.local.ApiIngestionLogEntity(
+                        id = "wm_radar_${primaryCountry.code}_$radarEndMs",
+                        providerName = "RainViewer Weather Radar API",
+                        apiCategory = "WEATHER",
+                        regionCode = primaryCountry.code,
+                        status = if (radarSnapshot.isLive) "SUCCESS" else "CACHE_HIT",
+                        recordsIngested = radarSnapshot.radarFrames.size + radarSnapshot.satelliteFrames.size,
+                        latencyMs = (radarEndMs - radarStartMs).coerceAtLeast(1L),
+                        cacheTtlSeconds = 600,
+                        triggerSource = "AUTO_WORKMANAGER",
+                        checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                            "radar:${radarSnapshot.radarFrames.size}:${radarSnapshot.satelliteFrames.size}:$radarEndMs"
+                        ),
+                        ingestedAtMillis = radarEndMs
+                    )
+                )
+            }
+
             // 4. Refresh Home Screen World Pulse Widget
             TriGlobeWidgetProvider.refreshAllWidgets(applicationContext)
 

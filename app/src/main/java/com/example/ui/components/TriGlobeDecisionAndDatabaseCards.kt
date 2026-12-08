@@ -75,22 +75,30 @@ import com.example.BuildConfig
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.DecisionEvaluationEntity
+import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.data.remote.RadarLayerType
+import com.example.data.remote.StormSeverity
+import com.example.data.remote.WeatherRadarRemoteSource
 import com.example.ui.theme.MeridianDeepNavy
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.SqlDatabaseStats
 import com.example.util.WorldClockFormatter
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng as GmsLatLng
+import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberTileOverlayState
 import kotlin.math.hypot
 
 /**
@@ -452,17 +460,41 @@ fun InteractiveGoogleMapsPlatformCard(
     pinnedClocks: List<WorldClockEntity>,
     onSelectCountry: (String) -> Unit,
     onRequestMapsGroundedBrief: (CountryInfo) -> Unit,
+    allWeather: List<WeatherCacheEntity> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val hasConfiguredMapsKey = remember {
+    val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
+    val hasConfiguredMapsKey = remember(isRobolectric) {
         val key = BuildConfig.MAPS_API_KEY.trim()
         key.isNotEmpty() &&
             !key.startsWith("YOUR_", ignoreCase = true) &&
-            !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+            !isRobolectric
     }
     var useNativeGoogleMap by remember(hasConfiguredMapsKey) { mutableStateOf(hasConfiguredMapsKey) }
     var selectedMapType by remember { mutableStateOf(MapType.NORMAL) }
+    var showWeatherRadarLayer by remember { mutableStateOf(true) }
+    var radarManifest by remember {
+        mutableStateOf(
+            WeatherRadarRemoteSource.loadCachedManifest(context)
+                ?: WeatherRadarRemoteSource.buildFallbackManifest()
+        )
+    }
+    LaunchedEffect(hasConfiguredMapsKey, isRobolectric) {
+        if (!isRobolectric) {
+            radarManifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+        }
+    }
+
+    val stormMarkers = remember(activeCountry, pinnedClocks, allWeather) {
+        WeatherRadarRemoteSource.deriveStormAlertMarkers(
+            activeCountry = activeCountry,
+            activeWeather = allWeather.firstOrNull { it.countryCode.equals(activeCountry.code, ignoreCase = true) },
+            pinnedClocks = pinnedClocks,
+            allWeather = allWeather
+        )
+    }
+    val stormByCode = remember(stormMarkers) { stormMarkers.associateBy { it.countryCode } }
 
     val mapPins = remember(activeCountry.code, pinnedClocks) {
         val codes = LinkedHashSet<String>()
@@ -559,6 +591,15 @@ fun InteractiveGoogleMapsPlatformCard(
                     }
                     item {
                         FilterChip(
+                            selected = showWeatherRadarLayer,
+                            onClick = { showWeatherRadarLayer = !showWeatherRadarLayer },
+                            leadingIcon = { Icon(Icons.Filled.Warning, null, Modifier.size(15.dp)) },
+                            label = { Text("Weather Radar") },
+                            modifier = Modifier.testTag("maps_toggle_radar_overlay_chip")
+                        )
+                    }
+                    item {
+                        FilterChip(
                             selected = selectedMapType == MapType.TERRAIN,
                             onClick = { selectedMapType = MapType.TERRAIN },
                             label = { Text("Terrain") }
@@ -570,15 +611,31 @@ fun InteractiveGoogleMapsPlatformCard(
             if (useNativeGoogleMap && hasConfiguredMapsKey) {
                 val activeTarget = GmsLatLng(activeCountry.latitude, activeCountry.longitude)
                 val cameraPositionState = rememberCameraPositionState {
-                    position = CameraPosition.fromLatLngZoom(activeTarget, 6.5f)
+                    position = CameraPosition.fromLatLngZoom(activeTarget, 6.0f)
                 }
                 LaunchedEffect(activeCountry.code, activeCountry.latitude, activeCountry.longitude) {
                     cameraPositionState.animate(
                         CameraUpdateFactory.newLatLngZoom(
                             GmsLatLng(activeCountry.latitude, activeCountry.longitude),
-                            6.5f
+                            6.0f
                         )
                     )
+                }
+
+                val latestRadarFrame = remember(radarManifest) {
+                    radarManifest.radarFrames.lastOrNull { !it.isNowcast } ?: radarManifest.radarFrames.lastOrNull()
+                }
+                val tileOverlayState = rememberTileOverlayState()
+                val radarTileProvider = remember(radarManifest.host, latestRadarFrame?.path, showWeatherRadarLayer) {
+                    if (showWeatherRadarLayer && latestRadarFrame != null) {
+                        WeatherRadarRemoteSource.createGoogleMapsTileProvider(
+                            host = radarManifest.host,
+                            framePath = latestRadarFrame.path,
+                            layerType = RadarLayerType.PRECIPITATION_RADAR
+                        )
+                    } else {
+                        null
+                    }
                 }
 
                 Box(
@@ -603,19 +660,55 @@ fun InteractiveGoogleMapsPlatformCard(
                             mapToolbarEnabled = true
                         )
                     ) {
+                        if (radarTileProvider != null) {
+                            TileOverlay(
+                                tileProvider = radarTileProvider,
+                                state = tileOverlayState,
+                                transparency = 0.28f,
+                                zIndex = 1f
+                            )
+                        }
+
                         mapPins.forEach { pin ->
                             val markerState = remember(pin.code, pin.latitude, pin.longitude) {
                                 MarkerState(position = GmsLatLng(pin.latitude, pin.longitude))
                             }
+                            val storm = stormByCode[pin.code]
+                            val pinHue = when (storm?.severity) {
+                                StormSeverity.CRITICAL -> BitmapDescriptorFactory.HUE_RED
+                                StormSeverity.ADVISORY -> BitmapDescriptorFactory.HUE_ORANGE
+                                else -> BitmapDescriptorFactory.HUE_AZURE
+                            }
+                            val snippetText = if (storm != null && storm.isSevere) {
+                                "${storm.severity.label}: ${storm.alertTitle}"
+                            } else {
+                                "${pin.name} • ${pin.zoneId}"
+                            }
                             Marker(
                                 state = markerState,
                                 title = "${pin.flagEmoji} ${pin.capitalCity}",
-                                snippet = "${pin.name} • ${pin.zoneId}",
+                                snippet = snippetText,
+                                icon = BitmapDescriptorFactory.defaultMarker(pinHue),
                                 onClick = {
                                     onSelectCountry(pin.code)
                                     false
                                 }
                             )
+                            if (storm != null && storm.isSevere) {
+                                val hazardColor = if (storm.severity == StormSeverity.CRITICAL) {
+                                    Color(0xFFEF4444)
+                                } else {
+                                    Color(0xFFF59E0B)
+                                }
+                                Circle(
+                                    center = GmsLatLng(pin.latitude, pin.longitude),
+                                    radius = storm.radiusMeters,
+                                    fillColor = hazardColor.copy(alpha = 0.22f),
+                                    strokeColor = hazardColor.copy(alpha = 0.85f),
+                                    strokeWidth = 3f,
+                                    zIndex = 2f
+                                )
+                            }
                         }
                     }
                 }
