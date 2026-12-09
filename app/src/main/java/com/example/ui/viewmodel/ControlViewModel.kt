@@ -16,6 +16,8 @@ import com.example.data.local.OfflineNewsWeatherRepository
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.RoomCacheClearSummary
 import com.example.data.local.UserSettingsState
+import com.example.security.EnterpriseSecurityAndArchitectureEngine
+import com.example.security.RbacRole
 import com.example.sync.AlertNotificationManager
 import com.example.sync.AutoSyncWorker
 import com.example.util.ReportExporter
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -79,11 +82,35 @@ class ControlViewModel(
     private val _adminMonitoredUsers = MutableStateFlow(1)
     val adminMonitoredUsers: StateFlow<Int> = _adminMonitoredUsers.asStateFlow()
 
+    private val _adminRecords = MutableStateFlow<List<CloudSyncRepository.AdminRoleRecord>>(emptyList())
+    val adminRecords: StateFlow<List<CloudSyncRepository.AdminRoleRecord>> = _adminRecords.asStateFlow()
+
     private val _biometricUnlocked = MutableStateFlow(false)
     val biometricUnlocked: StateFlow<Boolean> = _biometricUnlocked.asStateFlow()
 
     private val _totpStepUpVerified = MutableStateFlow(false)
     val totpStepUpVerified: StateFlow<Boolean> = _totpStepUpVerified.asStateFlow()
+
+    val rbacRole: StateFlow<RbacRole> = combine(
+        _isAdmin,
+        _biometricUnlocked,
+        _totpStepUpVerified
+    ) { admin, bio, totp ->
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (!isSignedIn && user == null) {
+            RbacRole.GUEST_OFFLINE
+        } else if (admin) {
+            RbacRole.GLOBAL_ADMIN
+        } else if (bio || totp) {
+            RbacRole.REGIONAL_ANALYST
+        } else {
+            RbacRole.AUTHENTICATED_READER
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        if (isSignedIn) RbacRole.AUTHENTICATED_READER else RbacRole.GUEST_OFFLINE
+    )
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
@@ -208,7 +235,52 @@ class ControlViewModel(
             _isAdmin.value = admin
             if (admin) {
                 _adminMonitoredUsers.value = cloudSync.fetchAdminUserCount()
+                observeAdminRegistry()
             }
+        }
+    }
+
+    private fun observeAdminRegistry() {
+        viewModelScope.launch {
+            cloudSync.observeAdminRecords()
+                .catch { /* Handled inside repository */ }
+                .collect { records ->
+                    _adminRecords.value = records
+                }
+        }
+    }
+
+    fun grantAdminRole(targetUid: String) {
+        if (!_isAdmin.value) {
+            _statusBanner.value = "RBAC Denied: Only verified Global Admins can grant administrator roles."
+            return
+        }
+        viewModelScope.launch {
+            cloudSync.grantAdminRole(targetUid).fold(
+                onSuccess = {
+                    _statusBanner.value = "RBAC updated: Granted Global Admin role to ${targetUid.trim()}."
+                },
+                onFailure = { err ->
+                    _statusBanner.value = "Failed to grant admin role: ${err.localizedMessage ?: "Permission denied"}"
+                }
+            )
+        }
+    }
+
+    fun revokeAdminRole(targetUid: String) {
+        if (!_isAdmin.value) {
+            _statusBanner.value = "RBAC Denied: Only verified Global Admins can revoke administrator roles."
+            return
+        }
+        viewModelScope.launch {
+            cloudSync.revokeAdminRole(targetUid).fold(
+                onSuccess = {
+                    _statusBanner.value = "RBAC updated: Revoked Global Admin role from ${targetUid.trim()}."
+                },
+                onFailure = { err ->
+                    _statusBanner.value = "Failed to revoke admin role: ${err.localizedMessage ?: "Permission denied"}"
+                }
+            )
         }
     }
 

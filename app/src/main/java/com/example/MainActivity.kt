@@ -136,8 +136,9 @@ class MainActivity : FragmentActivity() {
         // STEP 1: Mandatory Firebase App Check configuration with launch intent BEFORE UI or Firebase calls
         configureAppCheck(this, intent)
 
-        // STEP 2: Initialize offline-first 4K image cache, notification channels, AdMob SDK & WorkManager periodic sync
+        // STEP 2: Initialize offline-first 4K image cache, low-bandwidth HTTP disk cache, notification channels, AdMob SDK & WorkManager sync
         CoilCacheProvider.initialize(this)
+        com.example.data.remote.LowBandwidthHttpClient.initialize(this)
         AlertNotificationManager.ensureChannels(this)
         AdMobManager.initializeAsync(this)
         lifecycleScope.launch {
@@ -361,6 +362,8 @@ private fun MeridianMainShell(
         }
     }
     val isAdmin by controlVm.isAdmin.collectAsStateWithLifecycle()
+    val rbacRole by controlVm.rbacRole.collectAsStateWithLifecycle()
+    val adminRecords by controlVm.adminRecords.collectAsStateWithLifecycle()
     val adminMonitoredUsers by controlVm.adminMonitoredUsers.collectAsStateWithLifecycle()
     val biometricUnlocked by controlVm.biometricUnlocked.collectAsStateWithLifecycle()
     val totpStepUpVerified by controlVm.totpStepUpVerified.collectAsStateWithLifecycle()
@@ -688,6 +691,7 @@ private fun MeridianMainShell(
                                     it.copy(watchlistKeywordsCsv = updatedKeywords.joinToString(","))
                                 }
                             },
+                            onUpdateSetting = controlVm::updateSetting,
                             onBuildMorningAnchorScript = {
                                 dashboardVm.buildMorningAnchorScript(settings.languageCode)
                             }
@@ -894,6 +898,8 @@ private fun MeridianMainShell(
                             authErrorMessage = authErrorMessage,
                             backgroundSyncState = backgroundSyncState,
                             isAdmin = isAdmin,
+                            rbacRole = rbacRole,
+                            adminRecords = adminRecords,
                             adminMonitoredUsers = adminMonitoredUsers,
                             biometricUnlocked = biometricUnlocked || secureAuthState.biometricSessionVerified,
                             totpStepUpVerified = totpStepUpVerified || secureAuthState.mfaStepUpVerified,
@@ -914,7 +920,10 @@ private fun MeridianMainShell(
                             },
                             onTotpStepUpVerified = controlVm::markTotpStepUpVerified,
                             onUpdateSetting = controlVm::updateSetting,
-                            onSyncNow = controlVm::triggerBackgroundSyncNow,
+                            onSyncNow = {
+                                dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                                controlVm.triggerBackgroundSyncNow()
+                            },
                             onTestNotification = controlVm::sendTestSevereWeatherNotification,
                             onExportCsv = { controlVm.exportCsv(context, bookmarks) },
                             onExportPdf = { controlVm.exportPdf(context, bookmarks) },
@@ -925,7 +934,7 @@ private fun MeridianMainShell(
                             },
                             onSyncCloudVaultNow = {
                                 secureAuthVm.runProtectedProfileOrSyncAction(
-                                    actionLabel = "Sync Personal Profile & Offline Vault",
+                                    actionLabel = "Sync Personal Profile, Settings & Bookmarks",
                                     biometricLockEnabled = settings.biometricLockEnabled
                                 ) {
                                     controlVm.syncPreferencesToCloudNow()
@@ -936,10 +945,6 @@ private fun MeridianMainShell(
                             },
                             onOpenSettings = openSettingsScreen,
                             secureAuthState = secureAuthState,
-                            onSignInEmail = secureAuthVm::signInWithEmail,
-                            onSignUpEmail = secureAuthVm::signUpWithEmail,
-                            onSendPasswordReset = secureAuthVm::sendPasswordReset,
-                            onResendEmailVerification = secureAuthVm::resendEmailVerification,
                             onRefreshAccountStatus = secureAuthVm::refreshAccountStatus,
                             onEnableBiometricLogin = { act ->
                                 secureAuthVm.enableBiometricLogin(act) {
@@ -978,7 +983,23 @@ private fun MeridianMainShell(
                                 }
                             },
                             onUnenrollMfaFactor = secureAuthVm::unenrollMfaFactor,
-                            onToggleMfaProtectSync = secureAuthVm::setMfaProtectProfileAndSync
+                            onToggleMfaProtectSync = secureAuthVm::setMfaProtectProfileAndSync,
+                            onGrantAdminRole = { targetUid ->
+                                secureAuthVm.runProtectedProfileOrSyncAction(
+                                    actionLabel = "Grant Global Admin RBAC Role",
+                                    biometricLockEnabled = settings.biometricLockEnabled
+                                ) {
+                                    controlVm.grantAdminRole(targetUid)
+                                }
+                            },
+                            onRevokeAdminRole = { targetUid ->
+                                secureAuthVm.runProtectedProfileOrSyncAction(
+                                    actionLabel = "Revoke Global Admin RBAC Role",
+                                    biometricLockEnabled = settings.biometricLockEnabled
+                                ) {
+                                    controlVm.revokeAdminRole(targetUid)
+                                }
+                            }
                         )
                     }
 
@@ -1024,7 +1045,9 @@ private fun MeridianMainShell(
         )
         com.example.ui.components.SecureAuthReauthDialog(
             authState = secureAuthState,
-            onSubmitPassword = secureAuthVm::submitPasswordReauthentication,
+            onReauthenticateGoogle = {
+                secureAuthVm.reauthenticateWithGoogle(context, credentialManager)
+            },
             onDismiss = secureAuthVm::dismissReauthDialog
         )
     }

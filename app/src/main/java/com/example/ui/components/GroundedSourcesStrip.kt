@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
@@ -117,7 +117,7 @@ fun GroundedSourcesStrip(
                     },
                     leadingIcon = {
                         Icon(
-                            imageVector = if (source.isMaps) Icons.Filled.LocationOn else Icons.Filled.OpenInNew,
+                            imageVector = if (source.isMaps) Icons.Filled.LocationOn else Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(14.dp)
                         )

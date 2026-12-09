@@ -11,14 +11,10 @@ import com.example.security.SecureTotpEngine
 import com.example.security.TotpEnrollmentDraft
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
-import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
-import com.google.firebase.auth.FirebaseAuthMultiFactorException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
-import com.google.firebase.auth.FirebaseAuthUserCollisionException
-import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.MultiFactorInfo
 import com.google.firebase.auth.MultiFactorResolver
@@ -30,7 +26,6 @@ import com.google.firebase.auth.PhoneMultiFactorInfo
 import com.google.firebase.auth.TotpMultiFactorGenerator
 import com.google.firebase.auth.TotpMultiFactorInfo
 import com.google.firebase.auth.auth
-import com.google.firebase.auth.userProfileChangeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
@@ -39,10 +34,10 @@ private const val SECURE_AUTH_TAG = "FirebaseSecureAuth"
 
 /**
  * Firebase Authentication & Multi-Factor Authentication (MFA) manager supporting:
- * - Standard Email/Password registration, sign-in, password reset, email verification & re-authentication
+ * - Compliant Google Sign-In via Jetpack Credential Manager (see GoogleAuthHelper)
  * - Firebase Multi-Factor Authentication (TOTP Authenticator & SMS second factors)
- * - Automatic interception of FirebaseAuthMultiFactorException for MFA sign-in challenges
- * - Clean error mapping without leaking raw internals or enabling user enumeration
+ * - Hardware AndroidKeyStore RFC 6238 TOTP fallback vault
+ * - Clean error mapping without leaking raw internals
  */
 class FirebaseSecureAuthManager(
     private val authProvider: () -> FirebaseAuth? = { runCatching { Firebase.auth }.getOrNull() }
@@ -53,132 +48,7 @@ class FirebaseSecureAuthManager(
     fun currentUser(): FirebaseUser? = runCatching { auth?.currentUser }.getOrNull()
 
     /**
-     * Registers a new Firebase Email/Password account with strict password policy enforcement,
-     * sets the display name, and dispatches a verification email (required by Firebase for MFA).
-     */
-    suspend fun signUpWithEmail(
-        displayName: String,
-        email: String,
-        password: String
-    ): SecureAuthResult<FirebaseUser> {
-        val cleanName = displayName.trim().take(80)
-        val cleanEmail = email.trim()
-        if (cleanName.length < 2) {
-            return SecureAuthResult.Failure("Enter your display name (at least 2 characters).")
-        }
-        if (!AuthInputValidator.isValidEmail(cleanEmail)) {
-            return SecureAuthResult.Failure("Enter a valid email address.")
-        }
-        val strength = AuthInputValidator.evaluatePasswordStrength(password)
-        if (!strength.isStrongEnough) {
-            return SecureAuthResult.Failure(
-                "Password must be at least ${AuthInputValidator.MIN_PASSWORD_LENGTH} characters with uppercase, lowercase, number, and symbol."
-            )
-        }
-        val firebaseAuth = auth ?: return SecureAuthResult.Failure("Firebase Authentication is unavailable.")
-
-        return try {
-            val result = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
-            val user = result.user ?: return SecureAuthResult.Failure("Account created, but session could not be loaded.")
-            runCatching {
-                user.updateProfile(userProfileChangeRequest { this.displayName = cleanName }).await()
-            }
-            val verificationSent = runCatching {
-                user.sendEmailVerification().await()
-                true
-            }.getOrDefault(false)
-            SecureAuthResult.Success(
-                data = user,
-                message = if (verificationSent) {
-                    "Account created! Check $cleanEmail to verify your email and unlock Firebase MFA."
-                } else {
-                    "Account created and signed in."
-                }
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Unable to create account. Please check your details and try again.")
-        }
-    }
-
-    /**
-     * Authenticates using Email & Password.
-     * Intercepts FirebaseAuthMultiFactorException and returns MfaChallengeRequired so the user
-     * completes their second factor (TOTP or SMS) before accessing synced data.
-     */
-    suspend fun signInWithEmail(
-        email: String,
-        password: String
-    ): SecureAuthResult<FirebaseUser> {
-        val cleanEmail = email.trim()
-        if (!AuthInputValidator.isValidEmail(cleanEmail)) {
-            return SecureAuthResult.Failure("Enter a valid email address.")
-        }
-        if (password.isEmpty()) {
-            return SecureAuthResult.Failure("Enter your password.")
-        }
-        val firebaseAuth = auth ?: return SecureAuthResult.Failure("Firebase Authentication is unavailable.")
-
-        return try {
-            val result = firebaseAuth.signInWithEmailAndPassword(cleanEmail, password).await()
-            val user = result.user ?: return SecureAuthResult.Failure("Sign-in succeeded, but user session was empty.")
-            SecureAuthResult.Success(user, "Signed in securely as ${user.email ?: cleanEmail}.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (mfaEx: FirebaseAuthMultiFactorException) {
-            val resolver = mfaEx.resolver
-            SecureAuthResult.MfaChallengeRequired(
-                PendingMfaChallenge(
-                    resolver = resolver,
-                    hints = resolver.hints,
-                    primaryEmail = cleanEmail
-                )
-            )
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Invalid email or password. Please try again.")
-        }
-    }
-
-    /**
-     * Dispatches a Firebase password reset email with non-enumerating feedback.
-     */
-    suspend fun sendPasswordReset(email: String): SecureAuthResult<Unit> {
-        val cleanEmail = email.trim()
-        if (!AuthInputValidator.isValidEmail(cleanEmail)) {
-            return SecureAuthResult.Failure("Enter a valid email address to reset your password.")
-        }
-        val firebaseAuth = auth ?: return SecureAuthResult.Failure("Firebase Authentication is unavailable.")
-        return try {
-            firebaseAuth.sendPasswordResetEmail(cleanEmail).await()
-            SecureAuthResult.Success(
-                Unit,
-                "If an account exists for $cleanEmail, a password reset link has been sent."
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Unable to send password reset right now.")
-        }
-    }
-
-    /**
-     * Re-sends email verification link (required by Firebase before enrolling MFA factors).
-     */
-    suspend fun resendEmailVerification(): SecureAuthResult<Unit> {
-        val user = currentUser() ?: return SecureAuthResult.Failure("Sign in first to verify your email.")
-        return try {
-            user.sendEmailVerification().await()
-            SecureAuthResult.Success(Unit, "Verification email sent to ${user.email}.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Could not send verification email.")
-        }
-    }
-
-    /**
-     * Reloads the current FirebaseUser to sync email verification and enrolled MFA factors.
+     * Reloads the current FirebaseUser to sync verification status and enrolled MFA factors.
      */
     suspend fun reloadCurrentUser(): SecureAuthResult<FirebaseUser> {
         val user = currentUser() ?: return SecureAuthResult.Failure("No signed-in user.")
@@ -190,48 +60,6 @@ class FirebaseSecureAuthManager(
             throw e
         } catch (e: Exception) {
             mapAuthException(e, fallback = "Unable to refresh account state.")
-        }
-    }
-
-    /**
-     * Re-authenticates an Email/Password user before privileged MFA or credential changes.
-     */
-    suspend fun reauthenticateWithPassword(password: String): SecureAuthResult<Unit> {
-        val user = currentUser() ?: return SecureAuthResult.Failure("No active user session.")
-        val email = user.email?.takeIf { it.isNotBlank() }
-            ?: return SecureAuthResult.Failure("Password re-authentication is only available for email accounts.")
-        if (password.isBlank()) {
-            return SecureAuthResult.Failure("Enter your current password to confirm.")
-        }
-        return try {
-            val credential = EmailAuthProvider.getCredential(email, password)
-            user.reauthenticate(credential).await()
-            SecureAuthResult.Success(Unit, "Identity re-verified.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Password verification failed.")
-        }
-    }
-
-    /**
-     * Updates the current Email/Password user's password after enforcing strength rules.
-     */
-    suspend fun updatePassword(newPassword: String): SecureAuthResult<Unit> {
-        val user = currentUser() ?: return SecureAuthResult.Failure("Sign in first to update your password.")
-        val strength = AuthInputValidator.evaluatePasswordStrength(newPassword)
-        if (!strength.isStrongEnough) {
-            return SecureAuthResult.Failure(
-                "New password must be at least ${AuthInputValidator.MIN_PASSWORD_LENGTH} characters with uppercase, lowercase, number, and symbol."
-            )
-        }
-        return try {
-            user.updatePassword(newPassword).await()
-            SecureAuthResult.Success(Unit, "Password updated securely.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapAuthException(e, fallback = "Unable to update password right now.")
         }
     }
 
@@ -524,33 +352,23 @@ class FirebaseSecureAuthManager(
 
     private fun mapAuthException(e: Exception, fallback: String): SecureAuthResult.Failure {
         Log.w(SECURE_AUTH_TAG, "Auth error: ${e.javaClass.simpleName}: ${e.message}")
-        if (e is FirebaseAuthWeakPasswordException) {
-            return SecureAuthResult.Failure("Password is too weak. Use 12+ characters with mixed case, numbers, and symbols.")
-        }
-        if (e is FirebaseAuthUserCollisionException) {
-            return SecureAuthResult.Failure("An account already exists with this email. Sign in or reset your password.")
-        }
         if (e is FirebaseAuthRecentLoginRequiredException) {
             return SecureAuthResult.Failure(
-                message = "For your security, please sign in again before changing MFA settings.",
+                message = "For your security, please re-authenticate with Google before changing MFA settings.",
                 requiresRecentLogin = true
             )
         }
         if (e is FirebaseAuthException) {
             return when (e.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" -> SecureAuthResult.Failure(
-                    message = "Email/Password or MFA is not enabled yet in Firebase Console (Authentication -> Sign-in method). Enable it there or use Google Sign-In.",
+                    message = "Multi-factor authentication is not enabled yet in Firebase Console. Hardware Keystore TOTP remains active.",
                     requiresConsoleSetup = true
                 )
-                "ERROR_INVALID_EMAIL" -> SecureAuthResult.Failure("The email address format is invalid.")
-                "ERROR_INVALID_CREDENTIAL",
-                "ERROR_WRONG_PASSWORD",
-                "ERROR_USER_NOT_FOUND" -> SecureAuthResult.Failure("Invalid email or password.")
                 "ERROR_USER_DISABLED" -> SecureAuthResult.Failure("This account has been disabled.")
                 "ERROR_TOO_MANY_REQUESTS" -> SecureAuthResult.Failure("Too many attempts. Please wait a moment and try again.")
-                "ERROR_UNVERIFIED_EMAIL" -> SecureAuthResult.Failure("Verify your email address first before enrolling Firebase MFA.")
+                "ERROR_UNVERIFIED_EMAIL" -> SecureAuthResult.Failure("Verify your account email first before enrolling Firebase MFA.")
                 "ERROR_UNSUPPORTED_FIRST_FACTOR" -> SecureAuthResult.Failure(
-                    message = "Firebase MFA requires a verified Email/Password or supported identity provider.",
+                    message = "Firebase server MFA requires Identity Platform configuration. Hardware Keystore TOTP is available now.",
                     requiresConsoleSetup = true
                 )
                 "ERROR_INVALID_VERIFICATION_CODE" -> SecureAuthResult.Failure("The 6-digit verification code is incorrect or expired.")

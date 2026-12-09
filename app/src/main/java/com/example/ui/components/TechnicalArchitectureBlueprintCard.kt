@@ -606,6 +606,62 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                             layerSubtitle = "${proto.cipherSuite} • Keys: ${proto.keyManagement} • ${proto.protectionGuarantee}"
                         )
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                    val mapsAttestation = remember {
+                        EnterpriseSecurityAndArchitectureEngine.inspectMapsApiKeyAndSigningAttestation(context)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("maps_api_key_security_attestation_panel")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Google Maps API Key & APK SHA-1 Restriction Guardrail",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                AssistChip(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(
+                                                "TriGlobe Maps Key Restriction",
+                                                mapsAttestation.cloudConsoleRestrictionSpec
+                                            )
+                                        )
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Copied package name & SHA-1 restriction spec",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    leadingIcon = { Icon(Icons.Filled.Key, null, Modifier.size(14.dp)) },
+                                    label = { Text("Copy SHA-1 Spec") },
+                                    modifier = Modifier.testTag("copy_maps_sha1_restriction_button")
+                                )
+                            }
+                            Text(
+                                text = "• Bound Package Name: ${mapsAttestation.applicationId} (${if (mapsAttestation.isExpectedPackageBound) "Verified" else "Unverified"})\n" +
+                                    "• MAPS_API_KEY Status: ${mapsAttestation.maskedMapsKeyPreview}\n" +
+                                    "• APK SHA-1 Fingerprint: ${mapsAttestation.signingSha1Fingerprint}\n" +
+                                    "• Cloud Console Restriction: Restrict key to Android apps with package ${mapsAttestation.applicationId} and SHA-1 above + Maps SDK for Android API only.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             } else {
                 // Tab 2: Real-Time Sync, Connectivity State Machine, Room SSOT & Push Architecture

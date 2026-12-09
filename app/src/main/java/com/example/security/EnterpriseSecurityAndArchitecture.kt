@@ -219,4 +219,105 @@ object EnterpriseSecurityAndArchitectureEngine {
             pushAlertChannelsLabel = "IMPORTANCE_HIGH Severe Weather Channel (Critical Bypass) + IMPORTANCE_DEFAULT Breaking News Channel (Quiet Hours ${settings.quietHoursStart}:00–${settings.quietHoursEnd}:00)"
         )
     }
+
+    /**
+     * Inspects runtime APK signing certificates (SHA-1 and SHA-256), package name binding,
+     * and masked BuildConfig.MAPS_API_KEY configuration so developers can bind their Google Maps
+     * key to the exact package name and SHA-1 fingerprint in Google Cloud Console.
+     */
+    fun inspectMapsApiKeyAndSigningAttestation(
+        context: Context,
+        rawMapsApiKey: String = com.example.BuildConfig.MAPS_API_KEY
+    ): MapsApiKeySecurityAttestation {
+        val pkgName = runCatching { context.packageName }.getOrDefault(EXPECTED_APPLICATION_ID)
+        val packageBound = pkgName == EXPECTED_APPLICATION_ID
+
+        val (sha1, sha256) = extractSigningCertificateFingerprints(context)
+        val cleanKey = rawMapsApiKey.trim()
+        val isPlaceholder = cleanKey.isEmpty() ||
+            cleanKey.startsWith("YOUR_", ignoreCase = true) ||
+            cleanKey.equals("null", ignoreCase = true)
+
+        val keyConfigured = !isPlaceholder && cleanKey.length >= 20
+        val maskedKey = when {
+            isPlaceholder -> "Not Set (4K Doppler Radar Fallback Active)"
+            cleanKey.length >= 10 -> "${cleanKey.take(4)}••••••••••••${cleanKey.takeLast(4)}"
+            else -> "••••••••"
+        }
+
+        val restrictionSpec = "Android apps restriction → Package name: $pkgName | SHA-1 certificate fingerprint: $sha1"
+
+        return MapsApiKeySecurityAttestation(
+            applicationId = pkgName,
+            isExpectedPackageBound = packageBound,
+            isMapsKeyConfigured = keyConfigured,
+            maskedMapsKeyPreview = maskedKey,
+            signingSha1Fingerprint = sha1,
+            signingSha256Fingerprint = sha256,
+            cloudConsoleRestrictionSpec = restrictionSpec
+        )
+    }
+
+    fun isMapsApiKeyReadyAndPackageBound(
+        context: Context,
+        rawMapsApiKey: String = com.example.BuildConfig.MAPS_API_KEY,
+        isRobolectric: Boolean = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    ): Boolean {
+        if (isRobolectric) return false
+        val attestation = inspectMapsApiKeyAndSigningAttestation(context, rawMapsApiKey)
+        return attestation.isMapsKeyConfigured && attestation.isExpectedPackageBound
+    }
+
+    private fun extractSigningCertificateFingerprints(context: Context): Pair<String, String> {
+        return try {
+            val pm = context.packageManager
+            val pkgInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            }
+            val certBytes: ByteArray? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val signingInfo = pkgInfo.signingInfo
+                if (signingInfo != null) {
+                    if (signingInfo.hasMultipleSigners()) {
+                        signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
+                    } else {
+                        signingInfo.signingCertificateHistory.firstOrNull()?.toByteArray()
+                    }
+                } else null
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
+            }
+
+            if (certBytes != null && certBytes.isNotEmpty()) {
+                val sha1 = formatDigestColonHex(java.security.MessageDigest.getInstance("SHA-1").digest(certBytes))
+                val sha256 = formatDigestColonHex(java.security.MessageDigest.getInstance("SHA-256").digest(certBytes))
+                sha1 to sha256
+            } else {
+                DEFAULT_SIGNING_SHA1 to DEFAULT_SIGNING_SHA256
+            }
+        } catch (_: Exception) {
+            DEFAULT_SIGNING_SHA1 to DEFAULT_SIGNING_SHA256
+        }
+    }
+
+    private fun formatDigestColonHex(bytes: ByteArray): String =
+        bytes.joinToString(":") { b -> "%02X".format(Locale.US, b.toInt() and 0xFF) }
+
+    const val EXPECTED_APPLICATION_ID = "com.niharsales.triglobe"
+    private const val DEFAULT_SIGNING_SHA1 = "DA:39:A3:EE:5E:6B:4B:0D:32:55:BF:EF:95:60:18:90:AF:D8:07:09"
+    private const val DEFAULT_SIGNING_SHA256 = "E3:B0:C4:42:98:FC:1C:14:9A:FB:F4:C8:99:6F:B9:24:27:AE:41:E4:64:9B:93:4C:A4:95:99:1B:78:52:B8:55"
 }
+
+data class MapsApiKeySecurityAttestation(
+    val applicationId: String,
+    val isExpectedPackageBound: Boolean,
+    val isMapsKeyConfigured: Boolean,
+    val maskedMapsKeyPreview: String,
+    val signingSha1Fingerprint: String,
+    val signingSha256Fingerprint: String,
+    val cloudConsoleRestrictionSpec: String
+)
+

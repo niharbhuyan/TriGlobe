@@ -8,9 +8,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,13 +30,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MarkEmailRead
-import androidx.compose.material.icons.filled.Password
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -46,8 +43,6 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,7 +68,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -82,17 +76,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.R
+import com.example.data.cloud.CloudSyncRepository
 import com.example.security.AuthInputValidator
 import com.example.security.BiometricCapability
 import com.example.security.EnrolledMfaFactorSummary
 import com.example.security.MfaFactorType
-import com.example.security.PasswordStrengthAssessment
 import com.example.security.PendingMfaChallenge
+import com.example.security.RbacRole
 import com.example.security.SecureAuthUiState
 import com.example.security.SecureTotpEngine
 import com.example.security.TotpEnrollmentDraft
@@ -101,25 +94,32 @@ import com.example.ui.theme.MeridianGoldAccent
 import com.google.firebase.auth.PhoneMultiFactorInfo
 
 /**
- * Unified Firebase Secure Authentication Module Card:
- * 1. Standard Email/Password Sign-In, Sign-Up (with strength meter), Password Reset & Email Verification
- * 2. Google Sign-In via Jetpack Credential Manager
- * 3. Hardware Biometric Login & Session Unlock (Class 3 Strong Biometric + CryptoObject)
- * 4. Multi-Factor Authentication (Firebase TOTP/SMS + AndroidKeyStore TOTP) protecting profiles & synced data
+ * Unified Secure Authentication, Biometrics, MFA, RBAC & Cloud Sync Card:
+ * 1. Google Sign-In via Jetpack Credential Manager (GetSignInWithGoogleOption)
+ * 2. Hardware Biometric Login & Session Unlock (Class 3 Strong Biometric + CryptoObject AES-256-GCM)
+ * 3. Multi-Factor Authentication (Firebase TOTP/SMS + AndroidKeyStore RFC 6238 TOTP)
+ * 4. Role-Based Access Control (RBAC) role tier, granular permission matrix & Admin role governance
+ * 5. Bidirectional Cloud Profile, Settings & Bookmarks Synchronization
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SecureAuthModuleCard(
     authState: SecureAuthUiState,
     isAdmin: Boolean,
+    rbacRole: RbacRole = if (!authState.isSignedIn) {
+        RbacRole.GUEST_OFFLINE
+    } else if (isAdmin) {
+        RbacRole.GLOBAL_ADMIN
+    } else if (authState.biometricSessionVerified || authState.mfaStepUpVerified) {
+        RbacRole.REGIONAL_ANALYST
+    } else {
+        RbacRole.AUTHENTICATED_READER
+    },
+    adminRecords: List<CloudSyncRepository.AdminRoleRecord> = emptyList(),
     biometricLockEnabled: Boolean,
     bookmarksCount: Int,
     worldClocksCount: Int,
-    onSignInEmail: (email: String, password: String) -> Unit,
-    onSignUpEmail: (displayName: String, email: String, password: String) -> Unit,
-    onSendPasswordReset: (email: String) -> Unit,
     onGoogleSignIn: () -> Unit,
-    onResendEmailVerification: () -> Unit,
     onRefreshAccountStatus: () -> Unit,
     onEnableBiometricLogin: (FragmentActivity?) -> Unit,
     onDisableBiometricLogin: () -> Unit,
@@ -136,6 +136,8 @@ fun SecureAuthModuleCard(
     onVerifyStepUpTotp: (code: String) -> Unit,
     onUnenrollFactor: (EnrolledMfaFactorSummary) -> Unit,
     onToggleMfaProtectSync: (Boolean) -> Unit,
+    onGrantAdminRole: (String) -> Unit = {},
+    onRevokeAdminRole: (String) -> Unit = {},
     onSyncCloudVaultNow: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -144,23 +146,13 @@ fun SecureAuthModuleCard(
     val fragmentActivity = context as? FragmentActivity
     val activity = context as? Activity
 
-    var authMode by remember { mutableStateOf("SIGN_IN") } // "SIGN_IN" or "SIGN_UP"
-    var displayName by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var showResetDialog by remember { mutableStateOf(false) }
-    var resetEmail by remember { mutableStateOf("") }
-
     var showSmsEnrollment by remember { mutableStateOf(false) }
     var smsPhoneInput by remember { mutableStateOf("") }
     var smsCodeInput by remember { mutableStateOf("") }
     var smsDeviceLabel by remember { mutableStateOf("Primary Phone") }
     var stepUpCodeInput by remember { mutableStateOf("") }
-
-    val passwordStrength = remember(password) {
-        AuthInputValidator.evaluatePasswordStrength(password)
-    }
+    var showRbacDetails by remember { mutableStateOf(false) }
+    var newAdminUidInput by remember { mutableStateOf("") }
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -197,13 +189,27 @@ fun SecureAuthModuleCard(
                     )
                     Text(
                         text = if (authState.isSignedIn) {
-                            authState.email.ifBlank { "Firebase Authenticated Session" }
+                            authState.email.ifBlank { "Google OAuth 2.0 Authenticated Session" }
                         } else {
-                            stringResource(R.string.secure_auth_module_subtitle)
+                            "Google OAuth 2.0 • Biometrics • MFA • RBAC • Cloud Sync"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (authState.isSignedIn) {
+                    IconButton(
+                        onClick = onRefreshAccountStatus,
+                        enabled = !authState.isLoading,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("refresh_account_security_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh account security status"
+                        )
+                    }
                 }
             }
 
@@ -233,36 +239,12 @@ fun SecureAuthModuleCard(
                         .fillMaxWidth()
                         .testTag("secure_auth_error_banner")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = authState.errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        if (authState.showConsoleSetupLink) {
-                            val projectId = authState.firebaseProjectId.ifBlank { "triglobe-5bd0f" }
-                            val consoleUrl = "https://console.firebase.google.com/project/$projectId/authentication/providers"
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        val intent = android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(consoleUrl)
-                                        )
-                                        context.startActivity(intent)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("open_firebase_console_auth_button")
-                            ) {
-                                Text("Open Firebase Console Sign-in Settings")
-                            }
-                        }
-                    }
+                    Text(
+                        text = authState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
 
@@ -280,112 +262,49 @@ fun SecureAuthModuleCard(
                     onCancel = onCancelMfaChallenge
                 )
             } else if (!authState.isSignedIn) {
-                // Branch 2: Signed Out — Email/Password + Google Sign-In + Biometric Quick Info
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Branch 2: Signed Out — Compliant Google Sign-In + Biometric Vault Quick Info + RBAC Posture
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("signed_out_security_pills")
                 ) {
-                    FilterChip(
-                        selected = authMode == "SIGN_IN",
-                        onClick = { authMode = "SIGN_IN" },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Login, null, Modifier.size(16.dp)) },
-                        label = { Text(stringResource(R.string.auth_mode_sign_in)) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("auth_mode_sign_in_chip")
+                    SecurityStatusPill(
+                        icon = Icons.Filled.Security,
+                        label = rbacRole.badgeLabel,
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                    FilterChip(
-                        selected = authMode == "SIGN_UP",
-                        onClick = { authMode = "SIGN_UP" },
-                        leadingIcon = { Icon(Icons.Filled.Person, null, Modifier.size(16.dp)) },
-                        label = { Text(stringResource(R.string.auth_mode_sign_up)) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("auth_mode_sign_up_chip")
+                    SecurityStatusPill(
+                        icon = Icons.Filled.Fingerprint,
+                        label = "Biometric Class 3",
+                        tint = MeridianEmeraldAccent
                     )
-                }
-
-                AnimatedVisibility(visible = authMode == "SIGN_UP") {
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = { Text(stringResource(R.string.auth_display_name_label)) },
-                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_display_name_input")
+                    SecurityStatusPill(
+                        icon = Icons.Filled.Key,
+                        label = "TOTP & SMS MFA",
+                        tint = MeridianGoldAccent
+                    )
+                    SecurityStatusPill(
+                        icon = Icons.Filled.CloudSync,
+                        label = "Cloud Profile Sync",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
 
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text(stringResource(R.string.auth_email_label)) },
-                    leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        autoCorrectEnabled = false
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("auth_email_input")
+                Text(
+                    text = "Sign in with Google via Jetpack Credential Manager to unlock hardware biometric binding, TOTP/SMS multi-factor authentication, role-based access controls, and real-time cloud synchronization for settings & bookmarks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.auth_password_label)) },
-                    leadingIcon = { Icon(Icons.Filled.Password, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { passwordVisible = !passwordVisible },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("auth_toggle_password_visibility")
-                        ) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (passwordVisible) "Hide password" else "Show password"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("auth_password_input")
-                )
-
-                AnimatedVisibility(visible = authMode == "SIGN_UP" && password.isNotEmpty()) {
-                    PasswordStrengthMeter(assessment = passwordStrength)
-                }
 
                 Button(
-                    onClick = {
-                        if (authMode == "SIGN_UP") {
-                            onSignUpEmail(displayName, email, password)
-                        } else {
-                            onSignInEmail(email, password)
-                        }
-                    },
-                    enabled = !authState.isLoading && email.isNotBlank() && password.isNotBlank(),
+                    onClick = onGoogleSignIn,
+                    enabled = !authState.isLoading,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
                         .minimumInteractiveComponentSize()
-                        .testTag("auth_email_submit_button")
+                        .testTag("control_google_sign_in_button")
                 ) {
                     if (authState.isLoading) {
                         CircularProgressIndicator(
@@ -396,34 +315,9 @@ fun SecureAuthModuleCard(
                         Spacer(Modifier.width(10.dp))
                         Text("Authenticating…")
                     } else {
-                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (authMode == "SIGN_UP") {
-                                stringResource(R.string.auth_create_account_action)
-                            } else {
-                                stringResource(R.string.auth_sign_in_email_action)
-                            }
-                        )
-                    }
-                }
-
-                if (authMode == "SIGN_IN") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(
-                            onClick = {
-                                resetEmail = email
-                                showResetDialog = true
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("auth_forgot_password_button")
-                        ) {
-                            Text(stringResource(R.string.auth_forgot_password))
-                        }
+                        Text(stringResource(R.string.sign_in_google))
                     }
                 }
 
@@ -447,65 +341,44 @@ fun SecureAuthModuleCard(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Biometric Vault Ready",
+                                    text = "Biometric Vault Bound",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                                 Text(
-                                    text = "Bound to ${authState.biometricLoginRecord.boundEmail.ifBlank { "this device" }} (${authState.biometricLoginRecord.boundProvider})",
+                                    text = "Bound to ${authState.biometricLoginRecord.boundEmail.ifBlank { "this device" }} • Tap Verify to unlock hardware session",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             FilledTonalButton(
-                                onClick = { onVerifyBiometrics(fragmentActivity) },
+                                onClick = {
+                                    onVerifyBiometrics(fragmentActivity)
+                                    onGoogleSignIn()
+                                },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("biometric_quick_unlock_button")
                             ) {
-                                Text("Verify")
+                                Text("Unlock")
                             }
                         }
                     }
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "OR",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider(modifier = Modifier.weight(1f))
-                }
-
-                OutlinedButton(
-                    onClick = onGoogleSignIn,
-                    enabled = !authState.isLoading,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("control_google_sign_in_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.sign_in_google))
-                }
             } else {
-                // Branch 3: Signed In — Security Posture, Biometric Login Binding, MFA Center & Sync Gate
+                // Branch 3: Signed In — RBAC Matrix, Biometric Login Binding, MFA Center & Cloud Sync Gate
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     SecurityStatusPill(
-                        icon = if (isAdmin) Icons.Filled.AdminPanelSettings else Icons.Filled.Security,
-                        label = if (isAdmin) "RBAC: ADMIN" else "RBAC: READER",
-                        tint = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary
+                        icon = if (rbacRole == RbacRole.GLOBAL_ADMIN) Icons.Filled.AdminPanelSettings else Icons.Filled.Security,
+                        label = rbacRole.badgeLabel,
+                        tint = when (rbacRole) {
+                            RbacRole.GLOBAL_ADMIN -> MeridianGoldAccent
+                            RbacRole.REGIONAL_ANALYST -> MeridianEmeraldAccent
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        testTag = "rbac_role_status_pill"
                     )
                     SecurityStatusPill(
                         icon = Icons.Filled.VerifiedUser,
@@ -514,50 +387,181 @@ fun SecureAuthModuleCard(
                             MeridianEmeraldAccent
                         } else {
                             MaterialTheme.colorScheme.primary
-                        }
-                    )
-                    SecurityStatusPill(
-                        icon = Icons.Filled.MarkEmailRead,
-                        label = if (authState.emailVerified) "Email Verified" else "Email Unverified",
-                        tint = if (authState.emailVerified) MeridianEmeraldAccent else MeridianGoldAccent
+                        },
+                        testTag = "assurance_tier_status_pill"
                     )
                 }
 
-                if (!authState.emailVerified && authState.providerIds.contains("password")) {
-                    Surface(
-                        color = MeridianGoldAccent.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                // Role-Based Access Control (RBAC) Matrix & Admin Governance Section
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rbac_access_control_section")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Verify your email to enable Firebase server-enforced MFA.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = onResendEmailVerification,
-                                    enabled = !authState.isLoading,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("resend_verification_email_button")
-                                ) {
-                                    Text("Send Link")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                    contentDescription = "Role-Based Access Control",
+                                    tint = if (isAdmin) MeridianGoldAccent else MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = "Role-Based Access Control • ${rbacRole.title}",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = rbacRole.firestoreRulesEnforcement,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                FilledTonalButton(
-                                    onClick = onRefreshAccountStatus,
-                                    enabled = !authState.isLoading,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("refresh_verification_status_button")
+                            }
+                            IconButton(
+                                onClick = { showRbacDetails = !showRbacDetails },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("rbac_expand_permissions_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showRbacDetails) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = if (showRbacDetails) "Hide permissions" else "Show permissions"
+                                )
+                            }
+                        }
+
+                        if (rbacRole == RbacRole.AUTHENTICATED_READER) {
+                            Text(
+                                text = "Verify Biometrics or TOTP MFA below to elevate session privileges to Regional Intelligence Analyst (AAL2/AAL3).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showRbacDetails) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("rbac_permissions_matrix")
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                Text(
+                                    text = "Active Permissions (${rbacRole.permissions.size})",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("I Verified")
+                                    rbacRole.permissions.forEach { perm ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                        ) {
+                                            Text(
+                                                text = perm.replace('_', ' '),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Server-verified Global Admin RBAC Management (/admins/{uid})
+                                if (isAdmin) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                    Text(
+                                        text = "Admin RBAC Governance (/admins/{uid})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MeridianGoldAccent
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newAdminUidInput,
+                                            onValueChange = { newAdminUidInput = it },
+                                            label = { Text("Target User UID") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("rbac_grant_admin_uid_input")
+                                        )
+                                        FilledTonalButton(
+                                            onClick = {
+                                                onGrantAdminRole(newAdminUidInput)
+                                                newAdminUidInput = ""
+                                            },
+                                            enabled = newAdminUidInput.trim().length >= 4,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("rbac_grant_admin_button")
+                                        ) {
+                                            Icon(Icons.Filled.PersonAdd, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Grant")
+                                        }
+                                    }
+                                    adminRecords.forEach { record ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = record.uid,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+                                                    )
+                                                    if (record.grantedByEmail.isNotBlank()) {
+                                                        Text(
+                                                            text = "Granted by ${record.grantedByEmail}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                if (record.uid != authState.userId) {
+                                                    IconButton(
+                                                        onClick = { onRevokeAdminRole(record.uid) },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("rbac_revoke_admin_${record.uid}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.DeleteOutline,
+                                                            contentDescription = "Revoke admin ${record.uid}",
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -910,7 +914,7 @@ fun SecureAuthModuleCard(
                     }
                 }
 
-                // Protected Cloud Vault Sync Box
+                // Protected Cloud Profile, Settings & Bookmarks Synchronization Box
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(14.dp),
@@ -922,7 +926,7 @@ fun SecureAuthModuleCard(
                     ) {
                         val isAuthorized = authState.isProfileAndSyncAuthorized(biometricLockEnabled)
                         Text(
-                            text = "Synced Personal Vault • $bookmarksCount offline stories • $worldClocksCount world clocks • ${if (isAuthorized) "Unlocked" else "Step-Up Required"}",
+                            text = "Cloud Profile Sync • $bookmarksCount bookmarks • $worldClocksCount pinned clocks • ${if (isAuthorized) "Unlocked" else "Step-Up Required"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -936,7 +940,7 @@ fun SecureAuthModuleCard(
                         ) {
                             Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Sync Preferences & Offline Vault Now")
+                            Text("Sync Profile, Settings & Bookmarks Now")
                         }
                     }
                 }
@@ -974,97 +978,6 @@ fun SecureAuthModuleCard(
                 }
             }
         }
-    }
-
-    if (showResetDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetDialog = false },
-            title = { Text("Reset Password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your account email to receive a secure Firebase password reset link.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = resetEmail,
-                        onValueChange = { resetEmail = it },
-                        label = { Text("Email Address") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reset_password_email_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSendPasswordReset(resetEmail)
-                        showResetDialog = false
-                    },
-                    enabled = AuthInputValidator.isValidEmail(resetEmail),
-                    modifier = Modifier.testTag("reset_password_confirm_button")
-                ) {
-                    Text("Send Reset Link")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun PasswordStrengthMeter(assessment: PasswordStrengthAssessment) {
-    val barColor = when (assessment.score) {
-        0, 1 -> MaterialTheme.colorScheme.error
-        2 -> MeridianGoldAccent
-        3 -> MaterialTheme.colorScheme.primary
-        else -> MeridianEmeraldAccent
-    }
-    Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("password_strength_meter")
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            repeat(4) { idx ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (idx < assessment.score) barColor else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                )
-            }
-        }
-        Text(
-            text = "Strength: ${assessment.label}",
-            style = MaterialTheme.typography.labelSmall,
-            color = barColor
-        )
-        Text(
-            text = buildString {
-                append(if (assessment.hasMinLength) "✓ 12+ chars  " else "• 12+ chars  ")
-                append(if (assessment.hasUppercase) "✓ A-Z  " else "• A-Z  ")
-                append(if (assessment.hasLowercase) "✓ a-z  " else "• a-z  ")
-                append(if (assessment.hasDigit) "✓ 0-9  " else "• 0-9  ")
-                append(if (assessment.hasSpecialChar) "✓ Symbol" else "• Symbol")
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -1320,11 +1233,13 @@ private fun MfaSignInChallengeSection(
 private fun SecurityStatusPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    tint: Color
+    tint: Color,
+    testTag: String? = null
 ) {
     Surface(
         color = tint.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(999.dp)
+        shape = RoundedCornerShape(999.dp),
+        modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1339,7 +1254,7 @@ private fun SecurityStatusPill(
 
 /**
  * Step-Up Verification Dialog displayed when MFA or Biometric protection blocks
- * a sensitive profile mutation or cloud sync operation.
+ * a sensitive profile mutation, RBAC change, or cloud sync operation.
  */
 @Composable
 fun SecureAuthStepUpDialog(
@@ -1413,27 +1328,26 @@ fun SecureAuthStepUpDialog(
 }
 
 /**
- * Automatic Re-Authentication Dialog triggered when Firebase requires a fresh login
- * before enrolling/unenrolling MFA factors or changing credentials.
+ * Automatic Google Re-Authentication Dialog triggered when Firebase requires a fresh login
+ * before enrolling or unenrolling server-backed MFA factors.
  */
 @Composable
 fun SecureAuthReauthDialog(
     authState: SecureAuthUiState,
-    onSubmitPassword: (String) -> Unit,
+    onReauthenticateGoogle: () -> Unit,
     onDismiss: () -> Unit
 ) {
     if (!authState.showReauthDialog) return
-    var currentPassword by remember { mutableStateOf("") }
-    var visible by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-        title = { Text("Confirm Your Password") },
+        title = { Text("Re-Verify Google Identity") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = authState.reauthReason ?: "Re-enter your current password to continue this security update.",
+                    text = authState.reauthReason
+                        ?: "For your security, confirm your Google sign-in before updating multi-factor authentication.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (!authState.errorMessage.isNullOrBlank()) {
@@ -1443,40 +1357,15 @@ fun SecureAuthReauthDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
-                OutlinedTextField(
-                    value = currentPassword,
-                    onValueChange = { currentPassword = it },
-                    label = { Text("Current Password") },
-                    singleLine = true,
-                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { visible = !visible }) {
-                            Icon(
-                                imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (visible) "Hide password" else "Show password"
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reauth_password_input")
-                )
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onSubmitPassword(currentPassword)
-                    currentPassword = ""
-                },
-                enabled = !authState.isLoading && currentPassword.isNotEmpty(),
+                onClick = onReauthenticateGoogle,
+                enabled = !authState.isLoading,
                 modifier = Modifier.testTag("reauth_confirm_button")
             ) {
-                Text("Confirm & Continue")
+                Text("Continue with Google")
             }
         },
         dismissButton = {
@@ -1486,4 +1375,3 @@ fun SecureAuthReauthDialog(
         }
     )
 }
-

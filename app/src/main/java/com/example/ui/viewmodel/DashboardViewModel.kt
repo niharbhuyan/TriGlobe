@@ -32,9 +32,13 @@ import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
 import com.example.data.local.WorldClockRepository
 import com.example.data.remote.CoilCacheProvider
+import com.example.data.remote.LowBandwidthHttpClient
 import com.example.data.remote.WeatherApiService
+import com.example.data.remote.WorldClockRemoteSource
 import com.example.data.remote.WorldNewsRemoteSource
 import com.example.sync.AlertNotificationManager
+import com.example.sync.AutomatedDataIngestionEngine
+import com.example.sync.DomainSyncResult
 import com.example.sync.NetworkConnectivityState
 import com.example.sync.RealtimeSyncSnapshot
 import com.example.sync.SyncConsistencyStatus
@@ -68,6 +72,7 @@ import java.util.TimeZone
 private const val DASH_TAG = "DashboardVM"
 private const val WEATHER_CACHE_TTL_MS = 15L * 60L * 1000L // 15 min SWR weather TTL
 private const val NEWS_CACHE_TTL_MS = 10L * 60L * 1000L    // 10 min SWR news TTL
+private const val CLOCK_CACHE_TTL_MS = 30L * 60L * 1000L   // 30 min authoritative clock drift TTL
 private const val EPHEMERAL_ARTICLE_RETENTION_MS = 48L * 60L * 60L * 1000L
 private const val DIGEST_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
 
@@ -123,8 +128,21 @@ class DashboardViewModel(
         MeridianDatabase.getInstance(appContext).worldClockDao()
     ),
     private val apiIngestionDao: ApiIngestionDao = MeridianDatabase.getInstance(appContext).apiIngestionDao(),
-    private val pollRepo: ArticlePollRepository = ArticlePollRepository(appContext)
+    private val pollRepo: ArticlePollRepository = ArticlePollRepository(appContext),
+    private val clockApi: WorldClockRemoteSource = WorldClockRemoteSource(appContext.applicationContext)
 ) : ViewModel() {
+
+    private val ingestionEngine = AutomatedDataIngestionEngine(
+        appContext = appContext.applicationContext,
+        offlineRepo = offlineNewsWeatherRepo,
+        apiIngestionDao = apiIngestionDao,
+        weatherApi = weatherApi,
+        newsApi = newsApi,
+        clockApi = clockApi
+    )
+
+    private val initialClockCache = clockApi.loadCachedSnapshot()
+    private val _clockDriftMillis = MutableStateFlow(initialClockCache.clockDriftMillis)
 
     private val _filterState = MutableStateFlow(DashboardFilterState())
     val filterState: StateFlow<DashboardFilterState> = _filterState.asStateFlow()
@@ -144,7 +162,13 @@ class DashboardViewModel(
     private val _inlineArticleSummaries = MutableStateFlow<Map<String, AiTextUiState>>(emptyMap())
     val inlineArticleSummaries: StateFlow<Map<String, AiTextUiState>> = _inlineArticleSummaries.asStateFlow()
 
-    private val _syncSnapshot = MutableStateFlow(RealtimeSyncSnapshot())
+    private val _syncSnapshot = MutableStateFlow(
+        RealtimeSyncSnapshot(
+            clockDriftMillis = initialClockCache.clockDriftMillis,
+            clockProviderName = initialClockCache.providerName,
+            clockLastSyncedMillis = initialClockCache.syncedAtMillis
+        )
+    )
     val syncSnapshot: StateFlow<RealtimeSyncSnapshot> = _syncSnapshot.asStateFlow()
 
     private var lastActiveSettings: UserSettingsState = UserSettingsState()
@@ -156,13 +180,13 @@ class DashboardViewModel(
         .map { it.isOnline }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
-    // Deterministic 1-second offline clock ticker
+    // Deterministic 1-second offline clock ticker calibrated with authoritative external Clock API drift offset
     val currentTimeMillis: StateFlow<Long> = flow {
         while (true) {
-            emit(System.currentTimeMillis())
+            emit(System.currentTimeMillis() + _clockDriftMillis.value)
             delay(1000L)
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), System.currentTimeMillis())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), System.currentTimeMillis() + initialClockCache.clockDriftMillis)
 
     val currentWeather: StateFlow<WeatherCacheEntity?> = _filterState
         .flatMapLatest { state -> offlineNewsWeatherRepo.observeWeather(state.selectedCountryCode) }
@@ -660,14 +684,30 @@ class DashboardViewModel(
                 matchingCategoryArticles.isNotEmpty() &&
                 (nowCheck - latestCategoryFetch) < NEWS_CACHE_TTL_MS
 
-            if (isWeatherFresh && isNewsFresh) {
+            val isClockFresh = !forceRefresh &&
+                !isReconnectReconciliation &&
+                _syncSnapshot.value.clockLastSyncedMillis > 0L &&
+                (nowCheck - _syncSnapshot.value.clockLastSyncedMillis) < CLOCK_CACHE_TTL_MS
+
+            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
+                context = appContext,
+                dataSaverMode = settings.dataSaverMode,
+                isUnmeteredOverride = net.isUnmetered,
+                downstreamKbpsOverride = net.downstreamKbps.takeIf { it > 0 }
+            )
+
+            if (isWeatherFresh && isNewsFresh && isClockFresh) {
+                val stats = LowBandwidthHttpClient.cacheStore().stats()
                 _syncSnapshot.update { current ->
                     current.copy(
                         status = SyncConsistencyStatus.LIVE_CONSISTENT,
                         connectivity = net,
+                        bandwidthTierLabel = bandwidthTier.displayLabel,
+                        conditional304Hits = stats.notModified304Hits,
+                        estimatedBytesSaved = stats.estimatedBytesSaved,
                         lastSuccessfulSyncMillis = maxOf(
                             current.lastSuccessfulSyncMillis,
-                            maxOf(cachedWeather!!.fetchedAtMillis, latestCategoryFetch)
+                            maxOf(cachedWeather.fetchedAtMillis, latestCategoryFetch)
                         ),
                         pendingOfflineRefresh = false
                     )
@@ -690,7 +730,8 @@ class DashboardViewModel(
                     } else {
                         SyncConsistencyStatus.SYNCING
                     },
-                    connectivity = net
+                    connectivity = net,
+                    bandwidthTierLabel = bandwidthTier.displayLabel
                 )
             }
 
@@ -700,32 +741,30 @@ class DashboardViewModel(
                 else -> "AUTO_FOREGROUND_SWR"
             }
 
-            val weatherStartMs = System.currentTimeMillis()
-            val weatherResult: Result<WeatherCacheEntity>? = if (isWeatherFresh) {
-                null
-            } else {
-                weatherApi.fetchLiveWeather(country).onSuccess { weather ->
-                    offlineNewsWeatherRepo.cacheWeather(weather)
-                    val wEnd = System.currentTimeMillis()
-                    runCatching {
-                        apiIngestionDao.insertLog(
-                            ApiIngestionLogEntity(
-                                id = "fg_weather_${country.code}_$wEnd",
-                                providerName = "Open-Meteo Weather API",
-                                apiCategory = "WEATHER",
-                                regionCode = country.code,
-                                status = "SUCCESS",
-                                recordsIngested = 1,
-                                latencyMs = (wEnd - weatherStartMs).coerceAtLeast(1L),
-                                cacheTtlSeconds = (WEATHER_CACHE_TTL_MS / 1000L).toInt(),
-                                triggerSource = triggerTag,
-                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
-                                    "${country.code}:${weather.tempCelsius}:${weather.weatherCode}:$wEnd"
-                                ),
-                                ingestedAtMillis = wEnd
-                            )
+            // Immediate-upon-receipt parallel ingestion across Weather, World News & External World Clock APIs
+            val report = ingestionEngine.ingestImmediately(
+                country = country,
+                category = state.selectedCategory,
+                stateName = activeStateName,
+                settings = settings,
+                bandwidthTier = bandwidthTier,
+                triggerTag = triggerTag,
+                skipWeatherIfFresh = isWeatherFresh,
+                skipNewsIfFresh = isNewsFresh,
+                skipClockIfFresh = isClockFresh,
+                weatherTtlSeconds = (WEATHER_CACHE_TTL_MS / 1000L).toInt(),
+                newsTtlSeconds = (NEWS_CACHE_TTL_MS / 1000L).toInt(),
+                onClockReceived = { clockSnap ->
+                    _clockDriftMillis.value = clockSnap.clockDriftMillis
+                    _syncSnapshot.update { cur ->
+                        cur.copy(
+                            clockDriftMillis = clockSnap.clockDriftMillis,
+                            clockProviderName = clockSnap.providerName,
+                            clockLastSyncedMillis = clockSnap.syncedAtMillis
                         )
                     }
+                },
+                onWeatherReceived = { weather ->
                     if (isSignedIn) {
                         cloudSync.logAnalyticsEvent(
                             eventType = "WEATHER_CHECK",
@@ -743,47 +782,8 @@ class DashboardViewModel(
                             body = weather.severeAlertTitle
                         )
                     }
-                }
-            }
-
-            val newsStartMs = System.currentTimeMillis()
-            val newsResult: Result<List<CachedArticleEntity>>? = if (isNewsFresh) {
-                null
-            } else {
-                newsApi.fetchCountryNews(
-                    country = country,
-                    category = state.selectedCategory,
-                    dataSaverMode = settings.dataSaverMode || !net.isUnmetered,
-                    stateName = activeStateName,
-                    languageCode = settings.languageCode
-                ).onSuccess { fetched ->
-                    // Atomic Room @Transaction merge guarantees zero data loss for bookmarks, notes, and cached AI summaries
-                    val merged = offlineNewsWeatherRepo.cacheWorldNews(fetched)
-                    val nEnd = System.currentTimeMillis()
-                    runCatching {
-                        apiIngestionDao.insertLog(
-                            ApiIngestionLogEntity(
-                                id = "fg_news_${country.code}_$nEnd",
-                                providerName = "Google News Localized RSS",
-                                apiCategory = "NEWS",
-                                regionCode = country.code,
-                                status = "SUCCESS",
-                                recordsIngested = merged.size,
-                                latencyMs = (nEnd - newsStartMs).coerceAtLeast(1L),
-                                cacheTtlSeconds = (NEWS_CACHE_TTL_MS / 1000L).toInt(),
-                                triggerSource = triggerTag,
-                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
-                                    "${country.code}:${merged.size}:${merged.firstOrNull()?.id.orEmpty()}"
-                                ),
-                                ingestedAtMillis = nEnd
-                            )
-                        )
-                        apiIngestionDao.pruneOldLogs(80)
-                    }
-                    if (!settings.dataSaverMode) {
-                        val prefetchLimit = if (net.isUnmetered) 5 else 2
-                        merged.take(prefetchLimit).forEach { CoilCacheProvider.prefetchForOffline(appContext, it.imageUrl) }
-                    }
+                },
+                onNewsReceived = { merged ->
                     merged.firstOrNull { it.breaking }?.let { breaking ->
                         AlertNotificationManager.postBreakingNewsAlert(
                             context = appContext,
@@ -793,21 +793,19 @@ class DashboardViewModel(
                         )
                     }
                 }
-            }
+            )
 
-            val now = System.currentTimeMillis()
-            if (newsResult?.isSuccess == true) {
+            val now = report.completedAtMillis
+            if (report.newsOutcome == DomainSyncResult.UPDATED_LIVE) {
                 dao.purgeStaleEphemeralArticles(now - EPHEMERAL_ARTICLE_RETENTION_MS)
                 dao.purgeOldDailyDigests(now - DIGEST_RETENTION_MS)
             }
 
-            val weatherFailed = weatherResult?.isFailure == true
-            val newsFailed = newsResult?.isFailure == true
-            val bothAttemptedAndFailed = (weatherResult == null || weatherFailed) &&
-                (newsResult == null || newsFailed) &&
-                (weatherFailed || newsFailed)
+            val weatherFailed = report.weatherFailed
+            val newsFailed = report.newsFailed
+            val bothAttemptedAndFailed = report.allAttemptedFailed
             val partialSuccess = (weatherFailed != newsFailed) && !bothAttemptedAndFailed
-            val anySuccess = weatherResult?.isSuccess == true || newsResult?.isSuccess == true
+            val anySuccess = report.anySuccess
 
             if (anySuccess) {
                 prefsRepo?.recordLastSync(now)
@@ -822,6 +820,13 @@ class DashboardViewModel(
                         else -> SyncConsistencyStatus.LIVE_CONSISTENT
                     },
                     connectivity = connectivityState.value,
+                    bandwidthTierLabel = report.bandwidthTier.displayLabel,
+                    clockDriftMillis = report.clockSnapshot?.clockDriftMillis ?: current.clockDriftMillis,
+                    clockProviderName = report.clockSnapshot?.providerName ?: current.clockProviderName,
+                    clockLastSyncedMillis = report.clockSnapshot?.syncedAtMillis?.takeIf { it > 0L }
+                        ?: current.clockLastSyncedMillis,
+                    conditional304Hits = report.conditional304Hits,
+                    estimatedBytesSaved = report.estimatedBytesSaved,
                     lastSuccessfulSyncMillis = if (anySuccess) now else current.lastSuccessfulSyncMillis,
                     reconciliationCount = if (isReconnectReconciliation && anySuccess) {
                         current.reconciliationCount + 1
@@ -836,11 +841,14 @@ class DashboardViewModel(
                 bothAttemptedAndFailed ->
                     "Showing offline cached data (network unavailable)."
                 newsFailed ->
-                    "Weather updated • Showing cached news."
+                    "Weather & clock updated • Showing cached news."
                 weatherFailed ->
-                    "News updated • Showing cached weather."
+                    "News & clock updated • Showing cached weather."
                 isReconnectReconciliation ->
                     "Reconnected via ${net.transportLabel} • Room cache reconciled."
+                report.weatherOutcome == DomainSyncResult.NOT_MODIFIED_304 ||
+                    report.newsOutcome == DomainSyncResult.NOT_MODIFIED_304 ->
+                    "Synced via ${report.bandwidthTier.displayLabel} (304 Not Modified cache hit)."
                 else -> null
             }
             _filterState.update { it.copy(isRefreshing = false, syncStatusMessage = statusMsg) }

@@ -22,10 +22,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -216,7 +216,7 @@ fun WorldAZAtlasDialog(
                     FilterChip(
                         selected = activeMode == 1,
                         onClick = { activeMode = 1 },
-                        leadingIcon = { Icon(Icons.Filled.MenuBook, null, Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, Modifier.size(16.dp)) },
                         label = { Text("World Topics A–Z") },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -589,7 +589,7 @@ fun WorldAZAtlasDialog(
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
-                                            Icon(Icons.Filled.MenuBook, null, Modifier.size(15.dp))
+                                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, Modifier.size(15.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Read Full Entry", style = MaterialTheme.typography.labelMedium)
                                         }

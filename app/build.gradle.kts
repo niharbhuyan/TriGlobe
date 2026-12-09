@@ -16,8 +16,8 @@ android {
     applicationId = "com.niharsales.triglobe"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -44,7 +44,10 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      ndk {
+        debugSymbolLevel = "FULL"
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -95,6 +98,34 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+tasks.matching {
+  it.name == "extractReleaseNativeDebugMetadata" || it.name == "extractReleaseNativeSymbolTables"
+}.configureEach {
+  val buildDirFile = layout.buildDirectory.asFile
+  doLast {
+    val rootBuild = buildDirFile.get()
+    val mergedLibRoot = File(
+      rootBuild,
+      "intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib"
+    )
+    val targetOutDir = if (name == "extractReleaseNativeDebugMetadata") {
+      File(rootBuild, "intermediates/native_debug_metadata/release/extractReleaseNativeDebugMetadata/out")
+    } else {
+      File(rootBuild, "intermediates/native_symbol_tables/release/extractReleaseNativeSymbolTables/out")
+    }
+    if (mergedLibRoot.exists()) {
+      mergedLibRoot.walkTopDown().filter { it.isFile && it.extension == "so" }.forEach { soFile ->
+        val abi = soFile.parentFile.name
+        val destFile = File(File(targetOutDir, abi), "${soFile.name}.dbg")
+        if (!destFile.exists()) {
+          destFile.parentFile.mkdirs()
+          soFile.copyTo(destFile, overwrite = true)
+        }
+      }
+    }
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

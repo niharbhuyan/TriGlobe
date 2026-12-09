@@ -17,11 +17,22 @@ import java.util.concurrent.TimeUnit
 
 private const val NEWS_TAG = "WorldNewsRemote"
 
+sealed class NewsFetchOutcome {
+    data class Updated(
+        val articles: List<CachedArticleEntity>,
+        val bytesReceived: Int
+    ) : NewsFetchOutcome()
+
+    data class NotModified304(
+        val estimatedBytesSaved: Long
+    ) : NewsFetchOutcome()
+
+    data class Failure(val error: Throwable) : NewsFetchOutcome()
+}
+
 class WorldNewsRemoteSource(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = LowBandwidthHttpClient.client(),
+    private val cacheStore: ConditionalCacheStore = LowBandwidthHttpClient.cacheStore()
 ) {
 
     suspend fun fetchCountryNews(
@@ -30,32 +41,90 @@ class WorldNewsRemoteSource(
         dataSaverMode: Boolean = false,
         stateName: String = "",
         languageCode: String = "en"
-    ): Result<List<CachedArticleEntity>> = withContext(Dispatchers.IO) {
-        val limit = if (dataSaverMode) 10 else 20
+    ): Result<List<CachedArticleEntity>> {
+        val tier = if (dataSaverMode) BandwidthTier.LOW_BANDWIDTH_SAVER else BandwidthTier.UNMETERED_HIGH
+        return when (
+            val outcome = fetchCountryNewsAdaptive(
+                country = country,
+                category = category,
+                bandwidthTier = tier,
+                stateName = stateName,
+                languageCode = languageCode,
+                useConditionalCache = false
+            )
+        ) {
+            is NewsFetchOutcome.Updated -> Result.success(outcome.articles)
+            is NewsFetchOutcome.NotModified304 -> Result.success(emptyList())
+            is NewsFetchOutcome.Failure -> Result.failure(outcome.error)
+        }
+    }
+
+    suspend fun fetchCountryNewsAdaptive(
+        country: CountryInfo,
+        category: String = "All",
+        bandwidthTier: BandwidthTier = BandwidthTier.UNMETERED_HIGH,
+        stateName: String = "",
+        languageCode: String = "en",
+        useConditionalCache: Boolean = true
+    ): NewsFetchOutcome = withContext(Dispatchers.IO) {
+        val limit = bandwidthTier.maxNewsItems
         val primaryUrl = buildFeedUrl(country, category, stateName, languageCode)
         val secondaryUrls = buildSecondaryFeedUrls(category)
 
         val collected = mutableListOf<CachedArticleEntity>()
+        var totalBytesReceived = 0
         var lastError: Throwable? = null
 
-        // 1. Primary API: Localized Google News RSS
-        fetchAndParseSingleFeed(primaryUrl, country.code, category, limit)
-            .onSuccess { collected.addAll(it) }
-            .onFailure { lastError = it }
+        // 1. Primary API: Localized Google News RSS (conditional ETag/304 aware)
+        when (
+            val primary = fetchAndParseSingleFeed(
+                url = primaryUrl,
+                countryCode = country.code,
+                category = category,
+                maxItems = limit,
+                useConditionalCache = useConditionalCache
+            )
+        ) {
+            is SingleFeedOutcome.Parsed -> {
+                collected.addAll(primary.articles)
+                totalBytesReceived += primary.bytesReceived
+            }
+            is SingleFeedOutcome.NotModified304 -> {
+                // Primary localized feed has zero changes since last sync -> preserve Room cache & save bandwidth
+                return@withContext NewsFetchOutcome.NotModified304(primary.estimatedBytesSaved)
+            }
+            is SingleFeedOutcome.Failed -> {
+                lastError = primary.error
+            }
+        }
 
         // 2. Secondary Multi-API Enrichment / Failover (BBC World / NPR RSS)
-        val shouldPullSecondary = collected.isEmpty() || (!dataSaverMode && collected.size < limit)
+        val shouldPullSecondary = collected.isEmpty() ||
+            (!bandwidthTier.skipSecondaryNewsEnrichment && collected.size < limit)
         if (shouldPullSecondary) {
             for (fallbackUrl in secondaryUrls) {
                 if (collected.size >= limit) break
                 val remaining = (limit - collected.size).coerceAtLeast(4)
-                fetchAndParseSingleFeed(fallbackUrl, country.code, category, remaining)
-                    .onSuccess { secondaryItems ->
-                        collected.addAll(secondaryItems)
+                when (
+                    val secondary = fetchAndParseSingleFeed(
+                        url = fallbackUrl,
+                        countryCode = country.code,
+                        category = category,
+                        maxItems = remaining,
+                        useConditionalCache = useConditionalCache && collected.isNotEmpty()
+                    )
+                ) {
+                    is SingleFeedOutcome.Parsed -> {
+                        collected.addAll(secondary.articles)
+                        totalBytesReceived += secondary.bytesReceived
                     }
-                    .onFailure { err ->
-                        if (lastError == null) lastError = err
+                    is SingleFeedOutcome.NotModified304 -> {
+                        // Secondary unchanged; skip redundant work
                     }
+                    is SingleFeedOutcome.Failed -> {
+                        if (lastError == null) lastError = secondary.error
+                    }
+                }
             }
         }
 
@@ -66,42 +135,54 @@ class WorldNewsRemoteSource(
             .take(limit)
 
         if (deduplicated.isNotEmpty()) {
-            Result.success(deduplicated)
+            NewsFetchOutcome.Updated(
+                articles = deduplicated,
+                bytesReceived = totalBytesReceived
+            )
         } else {
             Log.w(NEWS_TAG, "All news API providers failed for ${country.code}: ${lastError?.message}")
-            Result.failure(lastError ?: IllegalStateException("No news entries parsed across providers"))
+            NewsFetchOutcome.Failure(lastError ?: IllegalStateException("No news entries parsed across providers"))
         }
+    }
+
+    private sealed class SingleFeedOutcome {
+        data class Parsed(val articles: List<CachedArticleEntity>, val bytesReceived: Int) : SingleFeedOutcome()
+        data class NotModified304(val estimatedBytesSaved: Long) : SingleFeedOutcome()
+        data class Failed(val error: Throwable) : SingleFeedOutcome()
     }
 
     private fun fetchAndParseSingleFeed(
         url: String,
         countryCode: String,
         category: String,
-        maxItems: Int
-    ): Result<List<CachedArticleEntity>> {
-        return try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "TriGlobeAndroid/1.0")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return Result.failure(IllegalStateException("News feed HTTP ${response.code}"))
+        maxItems: Int,
+        useConditionalCache: Boolean
+    ): SingleFeedOutcome {
+        return when (
+            val http = LowBandwidthHttpClient.executeConditionalGet(
+                url = url,
+                userAgent = "TriGlobeAndroid/1.0",
+                bypassConditionalValidators = !useConditionalCache,
+                httpClient = client,
+                store = cacheStore
+            )
+        ) {
+            is ConditionalHttpResult.NotModified304 -> {
+                SingleFeedOutcome.NotModified304(http.estimatedBytesSaved)
+            }
+            is ConditionalHttpResult.FreshContent -> {
+                if (http.body.isBlank()) {
+                    return SingleFeedOutcome.Failed(IllegalStateException("Empty news RSS feed"))
                 }
-                val xml = response.body?.string().orEmpty()
-                if (xml.isBlank()) {
-                    return Result.failure(IllegalStateException("Empty news RSS feed"))
-                }
-                val parsed = parseRssXml(xml, countryCode, category, maxItems)
+                val parsed = runCatching { parseRssXml(http.body, countryCode, category, maxItems) }
+                    .getOrElse { return SingleFeedOutcome.Failed(it) }
                 if (parsed.isEmpty()) {
-                    Result.failure(IllegalStateException("No news entries parsed"))
+                    SingleFeedOutcome.Failed(IllegalStateException("No news entries parsed"))
                 } else {
-                    Result.success(parsed)
+                    SingleFeedOutcome.Parsed(parsed, http.bytesReceived)
                 }
             }
-        } catch (e: Exception) {
-            Result.failure(e)
+            is ConditionalHttpResult.Failure -> SingleFeedOutcome.Failed(http.error)
         }
     }
 

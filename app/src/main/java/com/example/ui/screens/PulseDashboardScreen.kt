@@ -43,7 +43,7 @@ import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
@@ -182,6 +182,7 @@ fun PulseDashboardScreen(
     onDismissConciseSummary: (String) -> Unit = {},
     onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit = { _, _ -> },
     onUpdateWatchlistKeywords: (List<String>) -> Unit = {},
+    onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)? = null,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
     onGenerateWeatherInsight: (Boolean) -> Unit = {}
@@ -239,6 +240,7 @@ fun PulseDashboardScreen(
                     onDismissConciseSummary = onDismissConciseSummary,
                     onVoteArticlePoll = onVoteArticlePoll,
                     onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
+                    onUpdateSetting = onUpdateSetting,
                     onBuildMorningAnchorScript = onBuildMorningAnchorScript,
                     weatherInsightState = weatherInsightState,
                     onGenerateWeatherInsight = onGenerateWeatherInsight
@@ -321,6 +323,7 @@ fun PulseDashboardScreen(
             onDismissConciseSummary = onDismissConciseSummary,
             onVoteArticlePoll = onVoteArticlePoll,
             onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
+            onUpdateSetting = onUpdateSetting,
             onBuildMorningAnchorScript = onBuildMorningAnchorScript,
             weatherInsightState = weatherInsightState,
             onGenerateWeatherInsight = onGenerateWeatherInsight
@@ -390,6 +393,7 @@ private fun DashboardFeedColumn(
     onDismissConciseSummary: (String) -> Unit,
     onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit,
     onUpdateWatchlistKeywords: (List<String>) -> Unit,
+    onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)?,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
     onGenerateWeatherInsight: (Boolean) -> Unit = {}
@@ -585,7 +589,7 @@ private fun DashboardFeedColumn(
                             AssistChip(
                                 onClick = { showWorldAzAtlas = true },
                                 leadingIcon = {
-                                    Icon(Icons.Filled.MenuBook, contentDescription = "World A to Z Atlas", modifier = Modifier.size(15.dp))
+                                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "World A to Z Atlas", modifier = Modifier.size(15.dp))
                                 },
                                 label = {
                                     Text("World A–Z Atlas")
@@ -836,6 +840,50 @@ private fun DashboardFeedColumn(
                         onSearchQueryChange("")
                     }
                 }
+            )
+        }
+
+        // 5b-ii. Interactive Severe Weather & Breaking News Watchlist Alerts + Home-Zone Quiet Hours
+        item {
+            com.example.ui.components.WatchlistAlertsAndQuietHoursCard(
+                activeCountry = activeCountry,
+                settings = settings,
+                weather = weather,
+                allWeather = allWeather,
+                articles = articles,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis,
+                onUpdateSetting = onUpdateSetting
+            )
+        }
+
+        // 5b-iii. Live Poll Insights & Regional Sentiment Trends
+        item {
+            com.example.ui.components.PollInsightsAndSentimentTrendsCard(
+                activeCountry = activeCountry,
+                articles = articles,
+                articlePollStates = articlePollStates
+            )
+        }
+
+        // 5b-iv. Smart Meeting & Overlap Planner (Multi-City Time-Zone Optimizer)
+        item {
+            com.example.ui.components.SmartMeetingOverlapPlannerCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis
+            )
+        }
+
+        // 5b-v. Home Screen Widget Auto-Update & Live Preview Card
+        item {
+            com.example.ui.components.HomeScreenWidgetAutoUpdateCard(
+                activeCountry = activeCountry,
+                weather = weather,
+                pinnedClocks = pinnedClocks,
+                articles = articles,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = nowMillis
             )
         }
 

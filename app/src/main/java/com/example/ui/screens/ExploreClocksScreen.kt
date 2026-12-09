@@ -487,6 +487,15 @@ fun ExploreClocksScreen(
             )
         }
 
+        // Smart Multi-City Meeting & Overlap Planner with Auto-Updates
+        item {
+            com.example.ui.components.SmartMeetingOverlapPlannerCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis
+            )
+        }
+
         // Interactive Google Maps Platform & Geospatial Pin Canvas
         item {
             com.example.ui.components.InteractiveGoogleMapsPlatformCard(

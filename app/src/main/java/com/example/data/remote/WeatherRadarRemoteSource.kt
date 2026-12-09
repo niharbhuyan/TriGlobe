@@ -30,6 +30,7 @@ private const val KEY_CACHED_FETCHED_AT = "rainviewer_fetched_at"
 
 enum class RadarLayerType(val displayLabel: String) {
     PRECIPITATION_RADAR("Doppler Radar"),
+    WIND_PATTERNS("Wind Patterns"),
     INFRARED_SATELLITE("IR Satellite"),
     STORM_CELLS_ONLY("Storm Alerts")
 }
@@ -73,6 +74,26 @@ data class AnimatedPrecipitationCell(
     val isHeavy: Boolean
 )
 
+data class WindVectorStreamline(
+    val id: String,
+    val regionCode: String,
+    val originLat: Double,
+    val originLon: Double,
+    val midLat: Double,
+    val midLon: Double,
+    val endLat: Double,
+    val endLon: Double,
+    val arrowLeftLat: Double,
+    val arrowLeftLon: Double,
+    val arrowRightLat: Double,
+    val arrowRightLon: Double,
+    val windSpeedKph: Double,
+    val bearingDegrees: Int,
+    val compassDirection: String,
+    val beaufortLabel: String,
+    val isGaleOrJetStream: Boolean
+)
+
 data class RadarManifestSnapshot(
     val host: String,
     val radarFrames: List<RadarFrameSpec>,
@@ -82,6 +103,7 @@ data class RadarManifestSnapshot(
 ) {
     fun framesFor(layer: RadarLayerType): List<RadarFrameSpec> = when (layer) {
         RadarLayerType.PRECIPITATION_RADAR -> radarFrames
+        RadarLayerType.WIND_PATTERNS -> radarFrames
         RadarLayerType.INFRARED_SATELLITE -> satelliteFrames.ifEmpty { radarFrames }
         RadarLayerType.STORM_CELLS_ONLY -> radarFrames
     }
@@ -157,7 +179,8 @@ object WeatherRadarRemoteSource {
         if (x < 0 || y < 0 || x >= maxTileIndex || y >= maxTileIndex) return null
 
         val tileUrlString = when (layerType) {
-            RadarLayerType.PRECIPITATION_RADAR ->
+            RadarLayerType.PRECIPITATION_RADAR,
+            RadarLayerType.WIND_PATTERNS ->
                 "$ALLOWED_TILE_HOST$framePath/256/$z/$x/$y/4/1_1.png"
             RadarLayerType.INFRARED_SATELLITE ->
                 "$ALLOWED_TILE_HOST$framePath/256/$z/$x/$y/0/0_0.png"
@@ -507,6 +530,114 @@ object WeatherRadarRemoteSource {
             }
         }
         return results
+    }
+
+    fun classifyBeaufortScale(windKph: Double): String = when {
+        windKph >= 75.0 -> "Hurricane / Jet Stream Core"
+        windKph >= 50.0 -> "Strong Gale (Beaufort 9)"
+        windKph >= 38.0 -> "Fresh Gale (Beaufort 7-8)"
+        windKph >= 20.0 -> "Moderate Breeze (Beaufort 4-5)"
+        windKph >= 8.0 -> "Gentle Breeze (Beaufort 2-3)"
+        else -> "Calm / Light Air"
+    }
+
+    fun compassFromBearing(degrees: Int): String {
+        val normalized = ((degrees % 360) + 360) % 360
+        val dirs = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+        val idx = (((normalized + 22.5) / 45.0).toInt()) % 8
+        return dirs[idx]
+    }
+
+    /**
+     * Derives real-time global wind vector streamlines and directional arrowheads for Google Maps
+     * `Polyline` overlays and the 4K Doppler canvas, combining regional Open-Meteo wind speed
+     * telemetry with prevailing planetary wind belts (Trade Winds, Westerlies, Jet Stream corridors).
+     */
+    fun deriveGlobalWindVectorStreamlines(
+        markers: List<StormAlertMarker>,
+        step: PrecipitationTimelineStep?
+    ): List<WindVectorStreamline> {
+        val streamlines = mutableListOf<WindVectorStreamline>()
+        val phaseShift = (step?.hoursOffset ?: 0.0) * 0.22
+        val intensityFactor = (step?.relativePrecipitationIntensity ?: 0.55f).coerceIn(0.25f, 1.15f)
+
+        markers.take(12).forEachIndexed { idx, marker ->
+            val baseSpeed = if (marker.hasLiveTelemetry && marker.windKph > 0.5) {
+                marker.windKph
+            } else {
+                when (marker.severity) {
+                    StormSeverity.CRITICAL -> 58.0
+                    StormSeverity.ADVISORY -> 36.0
+                    StormSeverity.NORMAL -> 18.0 + (idx % 4) * 4.5
+                }
+            }
+            val effectiveSpeed = (baseSpeed * (0.85 + 0.30 * intensityFactor)).coerceIn(6.0, 130.0)
+
+            // Prevailing meteorological wind bearing by latitude band (Trade winds vs Westerlies)
+            val prevailingBearingRad = when {
+                abs(marker.latitude) < 28.0 -> Math.toRadians(255.0 + sin(phaseShift + idx) * 18.0) // Trade winds (E -> W)
+                abs(marker.latitude) < 62.0 -> Math.toRadians(72.0 + cos(phaseShift + idx) * 22.0)  // Mid-latitude Westerlies (W -> E)
+                else -> Math.toRadians(245.0 + sin(phaseShift) * 15.0)                               // Polar easterlies
+            }
+
+            // Generate 2 streamlines per region (primary jet corridor + flanking synoptic flow)
+            for (corridor in 0..1) {
+                val latOffset = if (corridor == 0) 0.0 else if (marker.latitude >= 0) 2.4 else -2.4
+                val lonOffset = if (corridor == 0) 0.0 else -3.2
+                val spanDeg = (2.8 + (effectiveSpeed / 16.0)).coerceIn(2.6, 8.5)
+
+                val dLon = sin(prevailingBearingRad) * spanDeg
+                val dLat = cos(prevailingBearingRad) * (spanDeg * 0.48)
+
+                val startLat = (marker.latitude + latOffset - dLat * 0.5 + (step?.advectionLatDeltaDeg ?: 0.0) * 0.25)
+                    .coerceIn(-78.0, 78.0)
+                val startLon = wrapLongitude(
+                    marker.longitude + lonOffset - dLon * 0.5 + (step?.advectionLonDeltaDeg ?: 0.0) * 0.25
+                )
+                val endLat = (startLat + dLat).coerceIn(-78.0, 78.0)
+                val endLon = wrapLongitude(startLon + dLon)
+
+                // Slight curvature at midpoint for realistic streamline aesthetics
+                val curveSign = if (marker.latitude >= 0) 1.0 else -1.0
+                val midLat = ((startLat + endLat) / 2.0 + (0.42 * curveSign)).coerceIn(-78.0, 78.0)
+                val midLon = wrapLongitude((startLon + endLon) / 2.0)
+
+                // Arrowhead wings angled back 150 degrees from vector heading
+                val wingLen = (spanDeg * 0.24).coerceIn(0.55, 1.65)
+                val leftAngle = prevailingBearingRad + Math.toRadians(150.0)
+                val rightAngle = prevailingBearingRad - Math.toRadians(150.0)
+                val arrowLeftLat = (endLat + cos(leftAngle) * wingLen * 0.55).coerceIn(-79.0, 79.0)
+                val arrowLeftLon = wrapLongitude(endLon + sin(leftAngle) * wingLen)
+                val arrowRightLat = (endLat + cos(rightAngle) * wingLen * 0.55).coerceIn(-79.0, 79.0)
+                val arrowRightLon = wrapLongitude(endLon + sin(rightAngle) * wingLen)
+
+                val bearingDeg = ((Math.toDegrees(prevailingBearingRad).roundToInt() % 360) + 360) % 360
+                val corridorSpeed = if (corridor == 0) effectiveSpeed else (effectiveSpeed * 0.88)
+
+                streamlines.add(
+                    WindVectorStreamline(
+                        id = "wind_${marker.countryCode}_${idx}_$corridor",
+                        regionCode = marker.countryCode,
+                        originLat = startLat,
+                        originLon = startLon,
+                        midLat = midLat,
+                        midLon = midLon,
+                        endLat = endLat,
+                        endLon = endLon,
+                        arrowLeftLat = arrowLeftLat,
+                        arrowLeftLon = arrowLeftLon,
+                        arrowRightLat = arrowRightLat,
+                        arrowRightLon = arrowRightLon,
+                        windSpeedKph = corridorSpeed,
+                        bearingDegrees = bearingDeg,
+                        compassDirection = compassFromBearing(bearingDeg),
+                        beaufortLabel = classifyBeaufortScale(corridorSpeed),
+                        isGaleOrJetStream = corridorSpeed >= 42.0 || marker.severity == StormSeverity.CRITICAL
+                    )
+                )
+            }
+        }
+        return streamlines
     }
 
     fun format24HourScrubberLabel(

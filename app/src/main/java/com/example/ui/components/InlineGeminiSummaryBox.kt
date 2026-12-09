@@ -131,7 +131,7 @@ fun InlineGeminiSummarySection(
             }
         }
 
-        AnimatedVisibility(visible = isExpanded && effectiveState != null) {
+        AnimatedVisibility(visible = isExpanded) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),

@@ -466,10 +466,11 @@ fun InteractiveGoogleMapsPlatformCard(
     val context = LocalContext.current
     val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
     val hasConfiguredMapsKey = remember(isRobolectric) {
-        val key = BuildConfig.MAPS_API_KEY.trim()
-        key.isNotEmpty() &&
-            !key.startsWith("YOUR_", ignoreCase = true) &&
-            !isRobolectric
+        com.example.security.EnterpriseSecurityAndArchitectureEngine.isMapsApiKeyReadyAndPackageBound(
+            context = context,
+            rawMapsApiKey = BuildConfig.MAPS_API_KEY,
+            isRobolectric = isRobolectric
+        )
     }
     var useNativeGoogleMap by remember(hasConfiguredMapsKey) { mutableStateOf(hasConfiguredMapsKey) }
     var selectedMapType by remember { mutableStateOf(MapType.NORMAL) }

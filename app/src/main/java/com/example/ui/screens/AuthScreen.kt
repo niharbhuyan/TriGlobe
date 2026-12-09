@@ -211,9 +211,6 @@ fun AuthScreen(
                     biometricLockEnabled = false,
                     bookmarksCount = 0,
                     worldClocksCount = 0,
-                    onSignInEmail = authVm::signInWithEmail,
-                    onSignUpEmail = authVm::signUpWithEmail,
-                    onSendPasswordReset = authVm::sendPasswordReset,
                     onGoogleSignIn = {
                         errorMessage = null
                         isLoading = true
@@ -234,7 +231,6 @@ fun AuthScreen(
                             }
                         )
                     },
-                    onResendEmailVerification = authVm::resendEmailVerification,
                     onRefreshAccountStatus = authVm::refreshAccountStatus,
                     onEnableBiometricLogin = { act -> authVm.enableBiometricLogin(act) },
                     onDisableBiometricLogin = authVm::disableBiometricLogin,

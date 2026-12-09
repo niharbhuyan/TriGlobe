@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
@@ -87,6 +88,7 @@ import com.example.data.remote.RadarTimeHorizon
 import com.example.data.remote.StormAlertMarker
 import com.example.data.remote.StormSeverity
 import com.example.data.remote.WeatherRadarRemoteSource
+import com.example.data.remote.WindVectorStreamline
 import com.example.ui.theme.MeridianDeepNavy
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
@@ -102,6 +104,7 @@ import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.maps.android.compose.rememberTileOverlayState
@@ -141,8 +144,11 @@ fun GoogleMapsWeatherRadarCard(
     val scope = rememberCoroutineScope()
     val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
     val hasConfiguredMapsKey = remember(isRobolectric) {
-        val key = BuildConfig.MAPS_API_KEY.trim()
-        key.isNotEmpty() && !key.startsWith("YOUR_", ignoreCase = true) && !isRobolectric
+        com.example.security.EnterpriseSecurityAndArchitectureEngine.isMapsApiKeyReadyAndPackageBound(
+            context = context,
+            rawMapsApiKey = BuildConfig.MAPS_API_KEY,
+            isRobolectric = isRobolectric
+        )
     }
 
     var manifest by remember {
@@ -152,12 +158,21 @@ fun GoogleMapsWeatherRadarCard(
         )
     }
     var isRefreshingRadar by remember { mutableStateOf(false) }
+    var autoUpdateRadarEnabled by remember { mutableStateOf(true) }
+    var showWindOverlay by remember { mutableStateOf(true) }
 
-    LaunchedEffect(isOnline, isRobolectric) {
+    LaunchedEffect(isOnline, isRobolectric, autoUpdateRadarEnabled) {
         if (isOnline && !isRobolectric) {
             isRefreshingRadar = true
             manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
             isRefreshingRadar = false
+            while (autoUpdateRadarEnabled && isOnline) {
+                delay(60_000L)
+                isRefreshingRadar = true
+                manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                onRefreshWeather()
+                isRefreshingRadar = false
+            }
         }
     }
 
@@ -226,9 +241,17 @@ fun GoogleMapsWeatherRadarCard(
         )
     }
 
-    val animatedPrecipitationCells = remember(stormMarkers, activeStep) {
+    val animatedPrecipitationCells = remember(stormMarkers, activeStep, selectedLayer) {
         if (activeStep != null && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
             WeatherRadarRemoteSource.derivePrecipitationTrackCells(stormMarkers, activeStep)
+        } else {
+            emptyList()
+        }
+    }
+
+    val windStreamlines = remember(stormMarkers, activeStep, showWindOverlay, selectedLayer) {
+        if (showWindOverlay || selectedLayer == RadarLayerType.WIND_PATTERNS) {
+            WeatherRadarRemoteSource.deriveGlobalWindVectorStreamlines(stormMarkers, activeStep)
         } else {
             emptyList()
         }
@@ -387,6 +410,7 @@ fun GoogleMapsWeatherRadarCard(
                 items(RadarLayerType.entries, key = { it.name }) { layer ->
                     val icon = when (layer) {
                         RadarLayerType.PRECIPITATION_RADAR -> Icons.Filled.Radar
+                        RadarLayerType.WIND_PATTERNS -> Icons.Filled.Air
                         RadarLayerType.INFRARED_SATELLITE -> Icons.Filled.Cloud
                         RadarLayerType.STORM_CELLS_ONLY -> Icons.Filled.Warning
                     }
@@ -396,6 +420,26 @@ fun GoogleMapsWeatherRadarCard(
                         leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp)) },
                         label = { Text(layer.displayLabel) },
                         modifier = Modifier.testTag("radar_layer_chip_${layer.name.lowercase(Locale.US)}")
+                    )
+                }
+
+                item {
+                    FilterChip(
+                        selected = showWindOverlay || selectedLayer == RadarLayerType.WIND_PATTERNS,
+                        onClick = { showWindOverlay = !showWindOverlay },
+                        leadingIcon = { Icon(Icons.Filled.Air, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text("Wind Vectors") },
+                        modifier = Modifier.testTag("radar_wind_overlay_toggle")
+                    )
+                }
+
+                item {
+                    FilterChip(
+                        selected = autoUpdateRadarEnabled,
+                        onClick = { autoUpdateRadarEnabled = !autoUpdateRadarEnabled },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(if (autoUpdateRadarEnabled) "Auto-Update ON" else "Auto-Update OFF") },
+                        modifier = Modifier.testTag("radar_auto_update_chip")
                     )
                 }
 
@@ -532,6 +576,35 @@ fun GoogleMapsWeatherRadarCard(
                             )
                         }
 
+                        // Animated Wind Streamline & Directional Arrowhead Overlays on Google Maps
+                        windStreamlines.forEach { stream ->
+                            val windColor = when {
+                                stream.isGaleOrJetStream -> Color(0xFFF59E0B)
+                                stream.windSpeedKph >= 25.0 -> Color(0xFF38BDF8)
+                                else -> Color(0xFF34D399)
+                            }
+                            Polyline(
+                                points = listOf(
+                                    LatLng(stream.originLat, stream.originLon),
+                                    LatLng(stream.midLat, stream.midLon),
+                                    LatLng(stream.endLat, stream.endLon)
+                                ),
+                                color = windColor.copy(alpha = (0.82f * radarOpacity).coerceIn(0.35f, 0.92f)),
+                                width = if (stream.isGaleOrJetStream) 6.5f else 4.5f,
+                                zIndex = 1.75f
+                            )
+                            Polyline(
+                                points = listOf(
+                                    LatLng(stream.arrowLeftLat, stream.arrowLeftLon),
+                                    LatLng(stream.endLat, stream.endLon),
+                                    LatLng(stream.arrowRightLat, stream.arrowRightLon)
+                                ),
+                                color = windColor.copy(alpha = (0.92f * radarOpacity).coerceIn(0.45f, 0.96f)),
+                                width = if (stream.isGaleOrJetStream) 6.5f else 4.5f,
+                                zIndex = 1.85f
+                            )
+                        }
+
                         stormMarkers.forEach { marker ->
                             val position = LatLng(marker.latitude, marker.longitude)
                             val markerState = remember(marker.countryCode, marker.latitude, marker.longitude) {
@@ -588,10 +661,11 @@ fun GoogleMapsWeatherRadarCard(
                     )
                 }
             } else {
-                // Interactive 4K Doppler Radar & 24h Animated Precipitation Canvas (Offline & Pre-API-Key Mode)
+                // Interactive 4K Doppler Radar & 24h Animated Precipitation + Wind Pattern Canvas (Offline & Pre-API-Key Mode)
                 InteractiveRadarFallbackCanvas(
                     markers = stormMarkers,
                     precipitationCells = animatedPrecipitationCells,
+                    windStreamlines = windStreamlines,
                     focusedMarkerCode = focusedMarkerCode,
                     selectedLayer = selectedLayer,
                     stepIndex = safeStepIndex,
@@ -607,6 +681,15 @@ fun GoogleMapsWeatherRadarCard(
                     }
                 )
             }
+
+            // Real-Time Global Wind & Precipitation Telemetry Strip
+            GlobalWindAndPrecipitationTelemetryBar(
+                focusedMarker = focusedMarker,
+                windStreamlines = windStreamlines,
+                activeStep = activeStep,
+                autoUpdateEnabled = autoUpdateRadarEnabled,
+                manifestFetchedAtMillis = manifest.fetchedAtMillis
+            )
 
             // Animated 24-Hour Precipitation Timeline Scrubber & Playback Controls
             if (selectedLayer != RadarLayerType.STORM_CELLS_ONLY && timelineSteps.isNotEmpty()) {
@@ -1018,6 +1101,7 @@ private fun RadarOverlayLegendBadge(
 private fun InteractiveRadarFallbackCanvas(
     markers: List<StormAlertMarker>,
     precipitationCells: List<AnimatedPrecipitationCell>,
+    windStreamlines: List<WindVectorStreamline>,
     focusedMarkerCode: String,
     selectedLayer: RadarLayerType,
     stepIndex: Int,
@@ -1122,6 +1206,35 @@ private fun InteractiveRadarFallbackCanvas(
                         radius = baseR * pulseScale,
                         center = Offset(cx, cy)
                     )
+                }
+            }
+
+            // Animated Wind Streamlines & Directional Arrowheads across Global Corridors
+            windStreamlines.forEach { stream ->
+                val sx = (((stream.originLon + 180.0) / 360.0).toFloat() * w).coerceIn(6f, w - 6f)
+                val sy = (((90.0 - stream.originLat) / 180.0).toFloat() * h).coerceIn(6f, h - 6f)
+                val mx = (((stream.midLon + 180.0) / 360.0).toFloat() * w).coerceIn(6f, w - 6f)
+                val my = (((90.0 - stream.midLat) / 180.0).toFloat() * h).coerceIn(6f, h - 6f)
+                val ex = (((stream.endLon + 180.0) / 360.0).toFloat() * w).coerceIn(6f, w - 6f)
+                val ey = (((90.0 - stream.endLat) / 180.0).toFloat() * h).coerceIn(6f, h - 6f)
+                val lx = (((stream.arrowLeftLon + 180.0) / 360.0).toFloat() * w).coerceIn(6f, w - 6f)
+                val ly = (((90.0 - stream.arrowLeftLat) / 180.0).toFloat() * h).coerceIn(6f, h - 6f)
+                val rx = (((stream.arrowRightLon + 180.0) / 360.0).toFloat() * w).coerceIn(6f, w - 6f)
+                val ry = (((90.0 - stream.arrowRightLat) / 180.0).toFloat() * h).coerceIn(6f, h - 6f)
+
+                // Guard against dateline wrap lines stretching across the entire canvas
+                if (kotlin.math.abs(ex - sx) < w * 0.45f) {
+                    val windColor = when {
+                        stream.isGaleOrJetStream -> Color(0xFFF59E0B)
+                        stream.windSpeedKph >= 25.0 -> Color(0xFF38BDF8)
+                        else -> Color(0xFF34D399)
+                    }.copy(alpha = (0.85f * radarOpacity).coerceIn(0.35f, 0.95f))
+
+                    val strokeW = if (stream.isGaleOrJetStream) 3.2f else 2.2f
+                    drawLine(windColor, Offset(sx, sy), Offset(mx, my), strokeWidth = strokeW)
+                    drawLine(windColor, Offset(mx, my), Offset(ex, ey), strokeWidth = strokeW)
+                    drawLine(windColor, Offset(lx, ly), Offset(ex, ey), strokeWidth = strokeW)
+                    drawLine(windColor, Offset(rx, ry), Offset(ex, ey), strokeWidth = strokeW)
                 }
             }
 
@@ -1324,3 +1437,86 @@ private fun FocusedStormMarkerCard(
         }
     }
 }
+
+@Composable
+private fun GlobalWindAndPrecipitationTelemetryBar(
+    focusedMarker: StormAlertMarker?,
+    windStreamlines: List<WindVectorStreamline>,
+    activeStep: PrecipitationTimelineStep?,
+    autoUpdateEnabled: Boolean,
+    manifestFetchedAtMillis: Long
+) {
+    val focusedStream = remember(focusedMarker, windStreamlines) {
+        windStreamlines.firstOrNull {
+            focusedMarker != null && it.regionCode.equals(focusedMarker.countryCode, ignoreCase = true)
+        } ?: windStreamlines.maxByOrNull { it.windSpeedKph }
+    }
+    val peakWindKph = remember(windStreamlines, focusedMarker) {
+        focusedMarker?.windKph?.takeIf { it > 0.5 }
+            ?: focusedStream?.windSpeedKph
+            ?: 22.0
+    }
+    val beaufort = remember(peakWindKph) {
+        WeatherRadarRemoteSource.classifyBeaufortScale(peakWindKph)
+    }
+    val compassDir = focusedStream?.compassDirection ?: "WSW"
+    val precipPct = ((activeStep?.relativePrecipitationIntensity ?: 0.45f) * 100f).roundToInt().coerceIn(5, 100)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("weather_radar_wind_telemetry_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Air,
+                    contentDescription = "Global wind and precipitation telemetry",
+                    tint = TriGlobeSkyCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Wind Pattern: %.0f km/h %s • %s",
+                            peakWindKph,
+                            compassDir,
+                            beaufort
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append("Precipitation Core: $precipPct% intensity")
+                            append(" • ${windStreamlines.size} active wind streamlines")
+                            if (autoUpdateEnabled) {
+                                append(" • Auto-Sync Live (${WorldClockFormatter.relativeTime(manifestFetchedAtMillis)})")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+

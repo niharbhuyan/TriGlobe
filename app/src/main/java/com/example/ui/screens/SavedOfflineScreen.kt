@@ -379,7 +379,9 @@ fun SavedOfflineScreen(
                         pinnedClocks = pinnedClocks,
                         isOnline = isOnline,
                         isSigningIn = isSigningIn,
-                        onGoogleSignIn = onGoogleSignIn
+                        onGoogleSignIn = onGoogleSignIn,
+                        activeWeather = activeWeather,
+                        curatedHeadlines = bookmarks.map { it.title }.take(5)
                     )
                 }
             }

@@ -13,75 +13,155 @@ import java.util.concurrent.TimeUnit
 
 private const val WEATHER_TAG = "WeatherApi"
 
+sealed class WeatherFetchOutcome {
+    data class Updated(
+        val weather: WeatherCacheEntity,
+        val providerName: String,
+        val bytesReceived: Int
+    ) : WeatherFetchOutcome()
+
+    data class NotModified304(
+        val providerName: String,
+        val estimatedBytesSaved: Long
+    ) : WeatherFetchOutcome()
+
+    data class Failure(val error: Throwable) : WeatherFetchOutcome()
+}
+
 class WeatherApiService(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = LowBandwidthHttpClient.client(),
+    private val cacheStore: ConditionalCacheStore = LowBandwidthHttpClient.cacheStore()
 ) {
 
     suspend fun fetchLiveWeather(country: CountryInfo): Result<WeatherCacheEntity> =
         withContext(Dispatchers.IO) {
-            val openMeteoResult = fetchFromOpenMeteo(country)
-            if (openMeteoResult.isSuccess) {
-                return@withContext openMeteoResult
+            val openMeteoResult = fetchFromOpenMeteo(
+                country = country,
+                compactLowBandwidth = false,
+                useConditionalCache = false
+            )
+            if (openMeteoResult is WeatherFetchOutcome.Updated) {
+                return@withContext Result.success(openMeteoResult.weather)
             }
             Log.w(WEATHER_TAG, "Open-Meteo unavailable for ${country.code}; failing over to MET Norway API")
-            val metNorwayResult = fetchFromMetNorway(country)
-            if (metNorwayResult.isSuccess) {
-                return@withContext metNorwayResult
+            val metNorwayResult = fetchFromMetNorway(country, useConditionalCache = false)
+            if (metNorwayResult is WeatherFetchOutcome.Updated) {
+                return@withContext Result.success(metNorwayResult.weather)
             }
-            openMeteoResult
+            val err = (openMeteoResult as? WeatherFetchOutcome.Failure)?.error
+                ?: IllegalStateException("Weather API fetch failed for ${country.code}")
+            Result.failure(err)
         }
 
-    private fun fetchFromOpenMeteo(country: CountryInfo): Result<WeatherCacheEntity> {
-        return try {
-            val url = "https://api.open-meteo.com/v1/forecast" +
-                "?latitude=${country.latitude}&longitude=${country.longitude}" +
-                "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
-                "&hourly=temperature_2m,uv_index" +
-                "&forecast_days=1&timezone=auto"
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "TriGlobeAndroid/1.0")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return Result.failure(IllegalStateException("Open-Meteo HTTP ${response.code}"))
+    suspend fun fetchLiveWeatherAdaptive(
+        country: CountryInfo,
+        bandwidthTier: BandwidthTier = BandwidthTier.UNMETERED_HIGH
+    ): WeatherFetchOutcome = withContext(Dispatchers.IO) {
+        val compact = bandwidthTier.compactWeatherPayload
+        when (val openMeteo = fetchFromOpenMeteo(country, compactLowBandwidth = compact, useConditionalCache = true)) {
+            is WeatherFetchOutcome.Updated -> return@withContext openMeteo
+            is WeatherFetchOutcome.NotModified304 -> return@withContext openMeteo
+            is WeatherFetchOutcome.Failure -> {
+                Log.w(WEATHER_TAG, "Open-Meteo unavailable for ${country.code}; failing over to MET Norway API")
+                when (val metNorway = fetchFromMetNorway(country, useConditionalCache = true)) {
+                    is WeatherFetchOutcome.Updated -> return@withContext metNorway
+                    is WeatherFetchOutcome.NotModified304 -> return@withContext metNorway
+                    is WeatherFetchOutcome.Failure -> return@withContext openMeteo
                 }
-                val body = response.body?.string()
-                    ?: return Result.failure(IllegalStateException("Empty Open-Meteo body"))
-                parseOpenMeteoJson(body, country)
             }
-        } catch (e: Exception) {
-            Log.w(WEATHER_TAG, "Open-Meteo fetch failed for ${country.code}: ${e.message}")
-            Result.failure(e)
         }
     }
 
-    private fun fetchFromMetNorway(country: CountryInfo): Result<WeatherCacheEntity> {
-        return try {
-            val lat = String.format(Locale.US, "%.4f", country.latitude)
-            val lon = String.format(Locale.US, "%.4f", country.longitude)
-            val url = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=$lat&lon=$lon"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "TriGlobeAndroid/1.0 (https://triglobe.app)")
-                .build()
+    private fun fetchFromOpenMeteo(
+        country: CountryInfo,
+        compactLowBandwidth: Boolean,
+        useConditionalCache: Boolean
+    ): WeatherFetchOutcome {
+        val hourlyQuery = if (compactLowBandwidth) "" else "&hourly=temperature_2m,uv_index"
+        val url = "https://api.open-meteo.com/v1/forecast" +
+            "?latitude=${country.latitude}&longitude=${country.longitude}" +
+            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
+            "$hourlyQuery&forecast_days=1&timezone=auto"
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return Result.failure(IllegalStateException("MET Norway HTTP ${response.code}"))
-                }
-                val body = response.body?.string()
-                    ?: return Result.failure(IllegalStateException("Empty MET Norway body"))
-                parseMetNorwayJson(body, country)
+        return when (
+            val http = LowBandwidthHttpClient.executeConditionalGet(
+                url = url,
+                userAgent = "TriGlobeAndroid/1.0",
+                bypassConditionalValidators = !useConditionalCache,
+                httpClient = client,
+                store = cacheStore
+            )
+        ) {
+            is ConditionalHttpResult.NotModified304 -> {
+                WeatherFetchOutcome.NotModified304(
+                    providerName = "Open-Meteo Weather API",
+                    estimatedBytesSaved = http.estimatedBytesSaved
+                )
             }
-        } catch (e: Exception) {
-            Log.w(WEATHER_TAG, "MET Norway failover failed for ${country.code}: ${e.message}")
-            Result.failure(e)
+            is ConditionalHttpResult.FreshContent -> {
+                if (http.body.isBlank()) {
+                    return WeatherFetchOutcome.Failure(IllegalStateException("Empty Open-Meteo body"))
+                }
+                parseOpenMeteoJson(http.body, country).fold(
+                    onSuccess = { weather ->
+                        WeatherFetchOutcome.Updated(
+                            weather = weather,
+                            providerName = "Open-Meteo Weather API",
+                            bytesReceived = http.bytesReceived
+                        )
+                    },
+                    onFailure = { WeatherFetchOutcome.Failure(it) }
+                )
+            }
+            is ConditionalHttpResult.Failure -> {
+                Log.w(WEATHER_TAG, "Open-Meteo fetch failed for ${country.code}: ${http.error.message}")
+                WeatherFetchOutcome.Failure(http.error)
+            }
+        }
+    }
+
+    private fun fetchFromMetNorway(
+        country: CountryInfo,
+        useConditionalCache: Boolean
+    ): WeatherFetchOutcome {
+        val lat = String.format(Locale.US, "%.4f", country.latitude)
+        val lon = String.format(Locale.US, "%.4f", country.longitude)
+        val url = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=$lat&lon=$lon"
+
+        return when (
+            val http = LowBandwidthHttpClient.executeConditionalGet(
+                url = url,
+                userAgent = "TriGlobeAndroid/1.0 (https://triglobe.app)",
+                bypassConditionalValidators = !useConditionalCache,
+                httpClient = client,
+                store = cacheStore
+            )
+        ) {
+            is ConditionalHttpResult.NotModified304 -> {
+                WeatherFetchOutcome.NotModified304(
+                    providerName = "MET Norway Weather API",
+                    estimatedBytesSaved = http.estimatedBytesSaved
+                )
+            }
+            is ConditionalHttpResult.FreshContent -> {
+                if (http.body.isBlank()) {
+                    return WeatherFetchOutcome.Failure(IllegalStateException("Empty MET Norway body"))
+                }
+                parseMetNorwayJson(http.body, country).fold(
+                    onSuccess = { weather ->
+                        WeatherFetchOutcome.Updated(
+                            weather = weather,
+                            providerName = "MET Norway Weather API",
+                            bytesReceived = http.bytesReceived
+                        )
+                    },
+                    onFailure = { WeatherFetchOutcome.Failure(it) }
+                )
+            }
+            is ConditionalHttpResult.Failure -> {
+                Log.w(WEATHER_TAG, "MET Norway failover failed for ${country.code}: ${http.error.message}")
+                WeatherFetchOutcome.Failure(http.error)
+            }
         }
     }
 

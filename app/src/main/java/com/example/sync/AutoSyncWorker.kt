@@ -21,7 +21,11 @@ import com.example.data.local.TravelAlertsAndPackRepository
 import com.example.data.remote.AirportAndHolidayRemoteSource
 import com.example.data.remote.CoilCacheProvider
 import com.example.data.remote.CurrencyAndHazardRemoteSource
+import com.example.data.remote.LowBandwidthHttpClient
+import com.example.data.remote.NewsFetchOutcome
 import com.example.data.remote.WeatherApiService
+import com.example.data.remote.WeatherFetchOutcome
+import com.example.data.remote.WorldClockRemoteSource
 import com.example.data.remote.WorldNewsRemoteSource
 import com.example.widget.TriGlobeWidgetProvider
 import kotlinx.coroutines.flow.Flow
@@ -47,8 +51,9 @@ class AutoSyncWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            // Ensure Coil cache & notification channels exist even if woken while app was closed
+            // Ensure Coil cache, LowBandwidth HTTP disk cache & notification channels exist even when woken in background
             CoilCacheProvider.initialize(applicationContext)
+            LowBandwidthHttpClient.initialize(applicationContext)
             AlertNotificationManager.ensureChannels(applicationContext)
 
             val prefsRepo = PreferencesRepository(applicationContext)
@@ -61,38 +66,81 @@ class AutoSyncWorker(
             val dao = db.meridianDao()
             val apiIngestionDao = db.apiIngestionDao()
 
-            // Adaptive Bandwidth Optimization: detect metered cellular/hotspot connections
-            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-            val isUnmetered = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
-            val lowBandwidthActive = settings.dataSaverMode || !isUnmetered
+            // Adaptive Bandwidth Optimization: classify network tier using ConnectivityManager capabilities & Data Saver
+            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
+                context = applicationContext,
+                dataSaverMode = settings.dataSaverMode
+            )
+            val lowBandwidthActive = bandwidthTier == com.example.data.remote.BandwidthTier.LOW_BANDWIDTH_SAVER
 
             var anySuccess = false
 
-            // 1. Live Weather sync for primary country/state + pinned world-clock countries (capped adaptively on metered networks)
+            // 0. Authoritative External World Clock API sync (caches drift offset for offline world clocks)
+            val clockStartMs = System.currentTimeMillis()
+            val clockSource = WorldClockRemoteSource(applicationContext)
+            val clockResult = clockSource.fetchAuthoritativeClock(
+                zoneId = primaryCountry.zoneId,
+                lowBandwidthMode = lowBandwidthActive
+            )
+            val clockEndMs = System.currentTimeMillis()
+            if (clockResult.isSuccess) {
+                anySuccess = true
+            }
+            runCatching {
+                val clockSnap = clockResult.getOrNull()
+                apiIngestionDao.insertLog(
+                    com.example.data.local.ApiIngestionLogEntity(
+                        id = "wm_clock_${primaryCountry.code}_$clockEndMs",
+                        providerName = clockSnap?.providerName ?: "TimeAPI.io / WorldTimeAPI",
+                        apiCategory = "CLOCK",
+                        regionCode = primaryCountry.code,
+                        status = if (clockSnap != null) "SUCCESS" else "CACHE_HIT",
+                        recordsIngested = if (clockSnap != null) 1 else 0,
+                        latencyMs = (clockEndMs - clockStartMs).coerceAtLeast(1L),
+                        cacheTtlSeconds = 1800,
+                        triggerSource = "AUTO_WORKMANAGER",
+                        checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                            "clock:${primaryCountry.zoneId}:${clockSnap?.clockDriftMillis ?: 0L}:$clockEndMs"
+                        ),
+                        ingestedAtMillis = clockEndMs
+                    )
+                )
+            }
+
+            // 1. Live Weather sync for primary country/state + pinned world-clock countries (capped adaptively by BandwidthTier)
             val weatherService = WeatherApiService()
             val pinnedCountries = dao.observePinnedClocks().first()
                 .map { CountryCatalog.byCode(it.countryCode) }
-            val maxWeatherZones = if (lowBandwidthActive) 3 else 6
+            val maxWeatherZones = bandwidthTier.maxWeatherZones
             val countriesToSyncWeather = (listOf(primaryCountry) + pinnedCountries)
                 .distinctBy { it.code }
                 .take(maxWeatherZones)
 
             val weatherStartMs = System.currentTimeMillis()
             var weatherSyncedCount = 0
+            var weather304Count = 0
             for (country in countriesToSyncWeather) {
-                weatherService.fetchLiveWeather(country).onSuccess { weather ->
-                    anySuccess = true
-                    weatherSyncedCount++
-                    dao.upsertWeather(weather)
-                    if (country.code == primaryCountry.code && !weather.severeAlertTitle.isNullOrBlank()) {
-                        AlertNotificationManager.postSevereWeatherAlert(
-                            context = applicationContext,
-                            settings = settings,
-                            title = "Severe Weather • ${country.capitalCity}",
-                            body = weather.severeAlertTitle,
-                            bypassQuietHours = weather.severeAlertSeverity == "CRITICAL"
-                        )
+                when (val outcome = weatherService.fetchLiveWeatherAdaptive(country, bandwidthTier)) {
+                    is WeatherFetchOutcome.Updated -> {
+                        anySuccess = true
+                        weatherSyncedCount++
+                        dao.upsertWeather(outcome.weather)
+                        if (country.code == primaryCountry.code && !outcome.weather.severeAlertTitle.isNullOrBlank()) {
+                            AlertNotificationManager.postSevereWeatherAlert(
+                                context = applicationContext,
+                                settings = settings,
+                                title = "Severe Weather • ${country.capitalCity}",
+                                body = outcome.weather.severeAlertTitle,
+                                bypassQuietHours = outcome.weather.severeAlertSeverity == "CRITICAL"
+                            )
+                        }
+                    }
+                    is WeatherFetchOutcome.NotModified304 -> {
+                        anySuccess = true
+                        weather304Count++
+                    }
+                    is WeatherFetchOutcome.Failure -> {
+                        // Preserve Room cache
                     }
                 }
             }
@@ -104,13 +152,17 @@ class AutoSyncWorker(
                         providerName = "Open-Meteo Weather API",
                         apiCategory = "WEATHER",
                         regionCode = primaryCountry.code,
-                        status = if (weatherSyncedCount > 0) "SUCCESS" else "RETRY_BACKOFF",
+                        status = when {
+                            weatherSyncedCount > 0 -> "SUCCESS"
+                            weather304Count > 0 -> "CACHE_HIT"
+                            else -> "RETRY_BACKOFF"
+                        },
                         recordsIngested = weatherSyncedCount,
                         latencyMs = (weatherEndMs - weatherStartMs).coerceAtLeast(1L),
                         cacheTtlSeconds = 900,
                         triggerSource = "AUTO_WORKMANAGER",
                         checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
-                            "weather:${primaryCountry.code}:$weatherSyncedCount:$weatherEndMs"
+                            "weather:${primaryCountry.code}:$weatherSyncedCount:$weather304Count:$weatherEndMs"
                         ),
                         ingestedAtMillis = weatherEndMs
                     )
@@ -120,42 +172,50 @@ class AutoSyncWorker(
             // 2. Live World News sync + preserve bookmarks + adaptive offline image prefetch + breaking alert
             val newsStartMs = System.currentTimeMillis()
             var newsSyncedCount = 0
+            var news304Hit = false
             val newsSource = WorldNewsRemoteSource()
-            newsSource.fetchCountryNews(
-                country = primaryCountry,
-                category = "All",
-                dataSaverMode = lowBandwidthActive,
-                stateName = settings.preferredState,
-                languageCode = settings.languageCode
-            ).onSuccess { fresh ->
-                anySuccess = true
-                // Atomic Room @Transaction merge preserves bookmarks, notes, read state, and cached AI summaries
-                val merged = dao.syncArticlesPreservingLocalState(fresh)
-                newsSyncedCount = merged.size
+            when (
+                val newsOutcome = newsSource.fetchCountryNewsAdaptive(
+                    country = primaryCountry,
+                    category = "All",
+                    bandwidthTier = bandwidthTier,
+                    stateName = settings.preferredState,
+                    languageCode = settings.languageCode
+                )
+            ) {
+                is NewsFetchOutcome.Updated -> {
+                    anySuccess = true
+                    // Atomic Room @Transaction merge preserves bookmarks, notes, read state, and cached AI summaries
+                    val merged = dao.syncArticlesPreservingLocalState(newsOutcome.articles)
+                    newsSyncedCount = merged.size
 
-                // Adaptive prefetch into Coil's 75 MB disk cache: skip on Data Saver, cap at 2 on metered cellular, 6 on Wi-Fi
-                val prefetchCount = when {
-                    settings.dataSaverMode -> 0
-                    !isUnmetered -> 2
-                    else -> 6
-                }
-                if (prefetchCount > 0) {
-                    merged.take(prefetchCount).forEach { article ->
-                        CoilCacheProvider.prefetchForOffline(applicationContext, article.imageUrl)
+                    // Adaptive prefetch into Coil's disk cache according to BandwidthTier
+                    val prefetchCount = if (settings.dataSaverMode) 0 else bandwidthTier.prefetchImageCount
+                    if (prefetchCount > 0) {
+                        merged.take(prefetchCount).forEach { article ->
+                            CoilCacheProvider.prefetchForOffline(applicationContext, article.imageUrl)
+                        }
+                    }
+
+                    // Prune non-bookmarked ephemeral cache older than 24h to keep Room lean
+                    val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
+                    dao.purgeStaleEphemeralArticles(cutoff)
+
+                    merged.firstOrNull { it.breaking }?.let { breakingStory ->
+                        AlertNotificationManager.postBreakingNewsAlert(
+                            context = applicationContext,
+                            settings = settings,
+                            title = "Breaking • ${primaryCountry.name}",
+                            body = breakingStory.title
+                        )
                     }
                 }
-
-                // Prune non-bookmarked ephemeral cache older than 24h to keep Room lean
-                val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
-                dao.purgeStaleEphemeralArticles(cutoff)
-
-                merged.firstOrNull { it.breaking }?.let { breakingStory ->
-                    AlertNotificationManager.postBreakingNewsAlert(
-                        context = applicationContext,
-                        settings = settings,
-                        title = "Breaking • ${primaryCountry.name}",
-                        body = breakingStory.title
-                    )
+                is NewsFetchOutcome.NotModified304 -> {
+                    anySuccess = true
+                    news304Hit = true
+                }
+                is NewsFetchOutcome.Failure -> {
+                    // Retain Room offline articles
                 }
             }
             val newsEndMs = System.currentTimeMillis()
@@ -166,13 +226,17 @@ class AutoSyncWorker(
                         providerName = "Google News Localized RSS",
                         apiCategory = "NEWS",
                         regionCode = primaryCountry.code,
-                        status = if (newsSyncedCount > 0) "SUCCESS" else "RETRY_BACKOFF",
+                        status = when {
+                            newsSyncedCount > 0 -> "SUCCESS"
+                            news304Hit -> "CACHE_HIT"
+                            else -> "RETRY_BACKOFF"
+                        },
                         recordsIngested = newsSyncedCount,
                         latencyMs = (newsEndMs - newsStartMs).coerceAtLeast(1L),
                         cacheTtlSeconds = 600,
                         triggerSource = "AUTO_WORKMANAGER",
                         checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
-                            "news:${primaryCountry.code}:$newsSyncedCount:$newsEndMs"
+                            "news:${primaryCountry.code}:$newsSyncedCount:$news304Hit:$newsEndMs"
                         ),
                         ingestedAtMillis = newsEndMs
                     )

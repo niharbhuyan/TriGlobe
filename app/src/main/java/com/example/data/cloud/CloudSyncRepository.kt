@@ -457,6 +457,12 @@ class CloudSyncRepository(
         }
     }
 
+    data class AdminRoleRecord(
+        val uid: String = "",
+        val grantedByUid: String = "",
+        val grantedByEmail: String = ""
+    )
+
     suspend fun checkIsAdmin(): Boolean {
         return try {
             val user = auth?.currentUser ?: return false
@@ -477,6 +483,82 @@ class CloudSyncRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, "users")
             1
+        }
+    }
+
+    fun observeAdminRecords(): Flow<List<AdminRoleRecord>> = flow {
+        val firestore = db
+        val uid = auth?.currentUser?.uid
+        if (uid.isNullOrBlank() || firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "admins"
+        emitAll(
+            firestore.collection(path)
+                .limit(50)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.map { doc ->
+                        AdminRoleRecord(
+                            uid = doc.id,
+                            grantedByUid = doc.getString("grantedByUid").orEmpty(),
+                            grantedByEmail = doc.getString("grantedByEmail").orEmpty()
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun grantAdminRole(targetUid: String): Result<Unit> {
+        val cleanUid = targetUid.trim()
+        val docPath = "admins/$cleanUid"
+        return try {
+            val actorUid = requireUserId()
+            require(Regex("^[a-zA-Z0-9_\\-]{4,128}$").matches(cleanUid)) {
+                "Enter a valid Firebase user UID (4–128 alphanumeric characters)."
+            }
+            val payload = mapOf(
+                "grantedByUid" to actorUid,
+                "grantedByEmail" to (auth?.currentUser?.email ?: "admin"),
+                "grantedAt" to FieldValue.serverTimestamp()
+            )
+            requireDb().collection("admins").document(cleanUid).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeAdminRole(targetUid: String): Result<Unit> {
+        val cleanUid = targetUid.trim()
+        val docPath = "admins/$cleanUid"
+        return try {
+            val actorUid = requireUserId()
+            require(cleanUid.isNotBlank() && cleanUid != actorUid) {
+                "You cannot revoke your own active administrator role."
+            }
+            requireDb().collection("admins").document(cleanUid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
         }
     }
 

@@ -174,34 +174,29 @@ class SecureAuthModuleTest {
     }
 
     @Test
-    fun `control panel secure auth card supports email sign in sign up strength meter and google sign in`() {
+    fun `rbac role model resolves offline guest cleanly and enforces tiered least-privilege permissions`() {
+        val guestRole = com.example.security.EnterpriseSecurityAndArchitectureEngine.resolveRbacRole(
+            user = null,
+            isAdmin = true,
+            mfaVerified = true
+        )
+        assertEquals(com.example.security.RbacRole.GUEST_OFFLINE, guestRole)
+        assertTrue(com.example.security.RbacRole.GUEST_OFFLINE.permissions.contains("READ_LOCAL_ROOM_CACHE"))
+        assertTrue(com.example.security.RbacRole.AUTHENTICATED_READER.permissions.contains("FIRESTORE_OWN_PROFILE_RW"))
+        assertTrue(com.example.security.RbacRole.AUTHENTICATED_READER.permissions.contains("FIRESTORE_OWN_BOOKMARKS_RW"))
+        assertTrue(com.example.security.RbacRole.REGIONAL_ANALYST.permissions.contains("MULTI_REGION_COMPARATOR"))
+        assertTrue(com.example.security.RbacRole.GLOBAL_ADMIN.permissions.contains("ZERO_TRUST_RULES_OVERSIGHT"))
+    }
+
+    @Test
+    fun `control panel secure auth card displays google sign in biometrics mfa and rbac affordances`() {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_item_control").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("account_google_card").assertExists()
-        composeTestRule.onNodeWithTag("auth_mode_sign_in_chip").assertExists()
-        composeTestRule.onNodeWithTag("auth_mode_sign_up_chip").assertExists()
-        composeTestRule.onNodeWithTag("auth_email_input").assertExists()
-        composeTestRule.onNodeWithTag("auth_password_input").assertExists()
-        composeTestRule.onNodeWithTag("auth_email_submit_button").assertExists()
+        composeTestRule.onNodeWithTag("signed_out_security_pills").assertExists()
         composeTestRule.onNodeWithTag("control_google_sign_in_button").assertExists()
-
-        // Switch to Create Account mode and verify Password Strength Meter appears
-        composeTestRule.onNodeWithTag("auth_mode_sign_up_chip").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("auth_display_name_input").performTextInput("Nihar")
-        composeTestRule.onNodeWithTag("auth_email_input").performTextInput("nihar@example.com")
-        composeTestRule.onNodeWithTag("auth_password_input").performTextInput("TriGlobe#2026!")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("password_strength_meter").assertExists()
-
-        // Switch back to Sign In and verify Forgot Password dialog opens cleanly
-        composeTestRule.onNodeWithTag("auth_mode_sign_in_chip").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("auth_forgot_password_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("reset_password_email_input").assertExists()
     }
 
     @Test
@@ -221,4 +216,23 @@ class SecureAuthModuleTest {
         vm.refreshOnResume(nowMillis = t0 + 360_000L)
         assertFalse(vm.uiState.value.biometricSessionVerified)
     }
+
+    @Test
+    fun `maps api key security attestation verifies package binding masks secrets and generates SHA-1 restriction spec`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val placeholderAttestation = com.example.security.EnterpriseSecurityAndArchitectureEngine
+            .inspectMapsApiKeyAndSigningAttestation(context, rawMapsApiKey = "YOUR_MAPS_API_KEY")
+        assertEquals("com.niharsales.triglobe", placeholderAttestation.applicationId)
+        assertTrue(placeholderAttestation.isExpectedPackageBound)
+        assertFalse(placeholderAttestation.isMapsKeyConfigured)
+        assertTrue(placeholderAttestation.signingSha1Fingerprint.contains(":"))
+
+        val configuredAttestation = com.example.security.EnterpriseSecurityAndArchitectureEngine
+            .inspectMapsApiKeyAndSigningAttestation(context, rawMapsApiKey = "AIzaSyD1234567890abcdefghijklmnopQRST")
+        assertTrue(configuredAttestation.isMapsKeyConfigured)
+        assertTrue(configuredAttestation.maskedMapsKeyPreview.startsWith("AIza••••"))
+        assertFalse(configuredAttestation.maskedMapsKeyPreview.contains("1234567890"))
+        assertTrue(configuredAttestation.cloudConsoleRestrictionSpec.contains("com.niharsales.triglobe"))
+    }
 }
+

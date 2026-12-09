@@ -107,6 +107,8 @@ fun ControlPanelScreen(
     authErrorMessage: String?,
     backgroundSyncState: String,
     isAdmin: Boolean,
+    rbacRole: com.example.security.RbacRole? = null,
+    adminRecords: List<com.example.data.cloud.CloudSyncRepository.AdminRoleRecord> = emptyList(),
     adminMonitoredUsers: Int,
     biometricUnlocked: Boolean,
     totpStepUpVerified: Boolean = false,
@@ -139,10 +141,6 @@ fun ControlPanelScreen(
         biometricSessionVerified = biometricUnlocked,
         mfaStepUpVerified = totpStepUpVerified
     ),
-    onSignInEmail: (email: String, password: String) -> Unit = { _, _ -> },
-    onSignUpEmail: (displayName: String, email: String, password: String) -> Unit = { _, _, _ -> },
-    onSendPasswordReset: (email: String) -> Unit = {},
-    onResendEmailVerification: () -> Unit = {},
     onRefreshAccountStatus: () -> Unit = {},
     onEnableBiometricLogin: (FragmentActivity?) -> Unit = {},
     onDisableBiometricLogin: () -> Unit = {},
@@ -158,7 +156,9 @@ fun ControlPanelScreen(
     onCancelMfaChallenge: () -> Unit = {},
     onVerifyStepUpTotp: (String) -> Unit = {},
     onUnenrollMfaFactor: (com.example.security.EnrolledMfaFactorSummary) -> Unit = {},
-    onToggleMfaProtectSync: (Boolean) -> Unit = {}
+    onToggleMfaProtectSync: (Boolean) -> Unit = {},
+    onGrantAdminRole: (String) -> Unit = {},
+    onRevokeAdminRole: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -359,7 +359,7 @@ fun ControlPanelScreen(
             }
         }
 
-        // 0. Firebase Secure Authentication Module (Email/Password • Google Sign-In • Biometrics • MFA)
+        // 0. Secure Authentication Module (Google Sign-In • Biometrics • MFA • RBAC • Cloud Sync)
         item {
             com.example.ui.components.SecureAuthModuleCard(
                 authState = secureAuthState.copy(
@@ -367,14 +367,16 @@ fun ControlPanelScreen(
                     errorMessage = secureAuthState.errorMessage ?: authErrorMessage
                 ),
                 isAdmin = isAdmin,
+                rbacRole = rbacRole ?: com.example.security.EnterpriseSecurityAndArchitectureEngine.resolveRbacRole(
+                    user = currentUser,
+                    isAdmin = isAdmin,
+                    mfaVerified = biometricUnlocked || totpStepUpVerified
+                ),
+                adminRecords = adminRecords,
                 biometricLockEnabled = settings.biometricLockEnabled,
                 bookmarksCount = bookmarks.size,
                 worldClocksCount = sqlDatabaseStats.worldClocksCount,
-                onSignInEmail = onSignInEmail,
-                onSignUpEmail = onSignUpEmail,
-                onSendPasswordReset = onSendPasswordReset,
                 onGoogleSignIn = onGoogleSignIn,
-                onResendEmailVerification = onResendEmailVerification,
                 onRefreshAccountStatus = onRefreshAccountStatus,
                 onEnableBiometricLogin = onEnableBiometricLogin,
                 onDisableBiometricLogin = onDisableBiometricLogin,
@@ -391,6 +393,8 @@ fun ControlPanelScreen(
                 onVerifyStepUpTotp = onVerifyStepUpTotp,
                 onUnenrollFactor = onUnenrollMfaFactor,
                 onToggleMfaProtectSync = onToggleMfaProtectSync,
+                onGrantAdminRole = onGrantAdminRole,
+                onRevokeAdminRole = onRevokeAdminRole,
                 onSyncCloudVaultNow = onSyncCloudVaultNow,
                 onSignOut = onSignOut
             )

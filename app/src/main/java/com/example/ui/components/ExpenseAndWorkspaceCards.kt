@@ -369,6 +369,8 @@ fun SharedTripWorkspaceCard(
     isOnline: Boolean,
     isSigningIn: Boolean,
     onGoogleSignIn: () -> Unit,
+    activeWeather: com.example.data.local.WeatherCacheEntity? = null,
+    curatedHeadlines: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -481,21 +483,18 @@ fun SharedTripWorkspaceCard(
                     Button(
                         onClick = {
                             scope.launch {
-                                val seedChecklist = listOf(
-                                    "[ ] Offline Pre-Flight Pack for ${activeCountry.capitalCity}",
-                                    "[ ] Universal power adapter & emergency numbers checked",
-                                    "[ ] Sync hotel & transit passes"
-                                )
+                                val seedChecklist = buildWeatherDrivenPackingItems(activeCountry, activeWeather)
                                 val pinnedCodes = pinnedClocks.map { it.countryCode }.distinct().take(10)
+                                val initialNewsClipping = curatedHeadlines.firstOrNull()?.let { "\n• Top Local Dispatch: $it" }.orEmpty()
                                 cloudSync.createTripWorkspace(
                                     title = newTitle.ifBlank { "${activeCountry.name} Team Trip" },
                                     destination = activeCountry,
                                     pinnedCityCodes = pinnedCodes,
                                     checklistItems = seedChecklist,
-                                    notes = "Shared live workspace for ${activeCountry.capitalCity}, ${activeCountry.name}."
+                                    notes = "Shared live workspace for ${activeCountry.capitalCity}, ${activeCountry.name}.$initialNewsClipping"
                                 ).onSuccess {
                                     newTitle = ""
-                                    statusMessage = "Shared workspace created (${if (isOnline) "synced" else "queued offline"})."
+                                    statusMessage = "Shared workspace created with weather-driven packing list (${if (isOnline) "synced" else "queued offline"})."
                                 }.onFailure { err ->
                                     statusMessage = err.localizedMessage ?: "Failed to create workspace."
                                 }
@@ -521,6 +520,9 @@ fun SharedTripWorkspaceCard(
                         workspace = ws,
                         currentUserId = uid,
                         cloudSync = cloudSync,
+                        activeCountry = activeCountry,
+                        activeWeather = activeWeather,
+                        curatedHeadlines = curatedHeadlines,
                         onStatus = { statusMessage = it }
                     )
                 }
@@ -529,11 +531,40 @@ fun SharedTripWorkspaceCard(
     }
 }
 
+internal fun buildWeatherDrivenPackingItems(
+    country: CountryInfo,
+    weather: com.example.data.local.WeatherCacheEntity?
+): List<String> {
+    val items = mutableListOf(
+        "[ ] Offline Pre-Flight Pack for ${country.capitalCity}",
+        "[ ] Universal power adapter & emergency numbers checked"
+    )
+    if (weather != null) {
+        if (weather.weatherCode in setOf(51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99) || weather.humidityPct >= 78) {
+            items.add("[ ] Waterproof rain shell & compact travel umbrella (${weather.conditionLabel})")
+        }
+        if (weather.windKph >= 28.0) {
+            items.add("[ ] Windproof outer layer (Forecast gusts ${weather.windKph.toInt()} km/h)")
+        }
+        if (weather.tempCelsius <= 12.0) {
+            items.add("[ ] Thermal base layer & insulated jacket (${weather.tempCelsius.toInt()}°C outlook)")
+        } else if (weather.tempCelsius >= 27.0 || weather.uvIndex >= 6.0) {
+            items.add("[ ] SPF 50+ sunscreen, breathable linen & UV sunglasses (UV ${weather.uvIndex.toInt()})")
+        }
+    } else {
+        items.add("[ ] Sync 7-day weather & transit passes for ${country.capitalCity}")
+    }
+    return items.take(8)
+}
+
 @Composable
 private fun WorkspaceItemEditor(
     workspace: TripWorkspace,
     currentUserId: String,
     cloudSync: CloudSyncRepository,
+    activeCountry: CountryInfo,
+    activeWeather: com.example.data.local.WeatherCacheEntity?,
+    curatedHeadlines: List<String>,
     onStatus: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -579,6 +610,77 @@ private fun WorkspaceItemEditor(
                     ) {
                         Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete workspace", tint = MaterialTheme.colorScheme.error)
                     }
+                }
+            }
+
+            // Pinned Destination Clocks Strip inside Shared Board
+            if (workspace.pinnedCityCodes.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(workspace.pinnedCityCodes, key = { "ws_clock_${workspace.id}_$it" }) { code ->
+                        val cInfo = com.example.data.local.CountryCatalog.byCode(code)
+                        val (timeStr, _, offsetStr) = com.example.util.WorldClockFormatter.formatClock(cInfo.zoneId, now)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "${cInfo.flagEmoji} ${cInfo.capitalCity} ${timeStr.take(5)} ($offsetStr)",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quick Smart Board Actions: 7-Day Weather Packing + Pin Curated Local News Clipping
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val weatherItems = buildWeatherDrivenPackingItems(activeCountry, activeWeather)
+                        val merged = (workspace.checklistItems + weatherItems).distinct().take(25)
+                        scope.launch {
+                            cloudSync.updateTripWorkspaceContent(workspace, merged, notesDraft)
+                                .onSuccess { onStatus("Synced 7-day weather packing checklist to ${workspace.title}.") }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("workspace_add_weather_packing_button_${workspace.id}")
+                ) {
+                    Text("+ Weather Pack", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val topStory = curatedHeadlines.firstOrNull()
+                            ?: "${activeCountry.capitalCity} regional travel & transit update"
+                        val appendedNotes = buildString {
+                            append(notesDraft.trim())
+                            if (isNotEmpty()) append("\n")
+                            append("• [Pinned News Clipping] $topStory")
+                        }.take(1800)
+                        notesDraft = appendedNotes
+                        scope.launch {
+                            cloudSync.updateTripWorkspaceContent(workspace, workspace.checklistItems, appendedNotes)
+                                .onSuccess { onStatus("Pinned local news clipping to ${workspace.title}.") }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("workspace_pin_news_clipping_button_${workspace.id}")
+                ) {
+                    Text("+ Pin Local News", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
 
@@ -680,7 +782,7 @@ private fun WorkspaceItemEditor(
             OutlinedTextField(
                 value = notesDraft,
                 onValueChange = { notesDraft = it },
-                label = { Text("Shared Itinerary Notes") },
+                label = { Text("Shared Itinerary & Pinned News Notes") },
                 minLines = 2,
                 maxLines = 4,
                 shape = RoundedCornerShape(10.dp),

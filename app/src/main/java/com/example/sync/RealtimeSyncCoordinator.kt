@@ -18,11 +18,16 @@ data class NetworkConnectivityState(
     val isValidated: Boolean = true,
     val isUnmetered: Boolean = true,
     val transportLabel: String = "Wi-Fi",
+    val downstreamKbps: Int = 10_000,
     val offlineSinceMillis: Long? = null
 ) {
+    val isLowBandwidth: Boolean
+        get() = !isOnline || !isUnmetered || (downstreamKbps in 1..1500)
+
     val recommendedForegroundRefreshIntervalMs: Long
         get() = when {
             !isOnline -> Long.MAX_VALUE
+            downstreamKbps in 1..1500 -> 15L * 60L * 1000L // 15 min on constrained low-bandwidth links
             isUnmetered -> 5L * 60L * 1000L // 5 min on unmetered Wi-Fi / Ethernet
             else -> 12L * 60L * 1000L // 12 min on metered Cellular
         }
@@ -41,12 +46,18 @@ data class RealtimeSyncSnapshot(
     val connectivity: NetworkConnectivityState = NetworkConnectivityState(),
     val lastSuccessfulSyncMillis: Long = 0L,
     val reconciliationCount: Int = 0,
-    val pendingOfflineRefresh: Boolean = false
+    val pendingOfflineRefresh: Boolean = false,
+    val bandwidthTierLabel: String = "High-Speed Unmetered",
+    val clockDriftMillis: Long = 0L,
+    val clockProviderName: String = "Device Clock",
+    val clockLastSyncedMillis: Long = 0L,
+    val conditional304Hits: Int = 0,
+    val estimatedBytesSaved: Long = 0L
 )
 
 /**
  * Reactive ConnectivityManager.NetworkCallback Flow tracking real-time connectivity
- * transitions, transport type, metering status, and offline duration.
+ * transitions, transport type, metering status, downstream bandwidth, and offline duration.
  */
 fun observeNetworkConnectivityState(context: Context): Flow<NetworkConnectivityState> = callbackFlow {
     val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -64,9 +75,11 @@ fun observeNetworkConnectivityState(context: Context): Flow<NetworkConnectivityS
             val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
             val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
             val isUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            val downstreamKbps = caps?.linkDownstreamBandwidthKbps ?: 0
 
             val transport = when {
                 caps == null || !hasInternet -> "Offline"
+                downstreamKbps in 1..1500 -> "Low-Bandwidth (${downstreamKbps} kbps)"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
                     if (isUnmetered) "Wi-Fi" else "Metered Wi-Fi"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
@@ -87,6 +100,7 @@ fun observeNetworkConnectivityState(context: Context): Flow<NetworkConnectivityS
                 isValidated = hasInternet && isValidated,
                 isUnmetered = isUnmetered,
                 transportLabel = transport,
+                downstreamKbps = downstreamKbps,
                 offlineSinceMillis = lastOfflineTimestamp
             )
         }.getOrElse { NetworkConnectivityState() }

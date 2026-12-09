@@ -39,11 +39,10 @@ import kotlinx.coroutines.launch
 
 /**
  * ViewModel coordinating TriGlobe's Secure Authentication Module:
- * - Standard Email/Password sign-in, sign-up, verification & password reset
- * - Google Sign-In via Jetpack Credential Manager
+ * - Compliant Google Sign-In via Jetpack Credential Manager (GetSignInWithGoogleOption)
  * - Hardware Biometric Login & Session Unlock (Class 3 Strong Biometric + CryptoObject)
  * - Firebase Multi-Factor Authentication (TOTP + SMS) & Hardware Keystore TOTP Vault
- * - Step-Up MFA & Biometric protection gate for user profiles and synced cloud data
+ * - Step-Up MFA & Biometric protection gate for user profiles, RBAC elevation, and synced cloud data
  */
 class SecureAuthViewModel(
     private val appContext: Context,
@@ -238,141 +237,41 @@ class SecureAuthViewModel(
     }
 
     // -------------------------------------------------------------------------
-    // Standard Email / Password Authentication
+    // Account Reload & Recent-Login Re-Authentication (Google CredentialManager)
     // -------------------------------------------------------------------------
 
-    fun signUpWithEmail(displayName: String, email: String, password: String) {
+    fun reauthenticateWithGoogle(context: Context, credentialManager: CredentialManager) {
         if (_uiState.value.isLoading) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            when (val res = authManager.signUpWithEmail(displayName, email, password)) {
-                is SecureAuthResult.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            infoMessage = res.message ?: "Account created successfully."
-                        )
-                    }
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                val retry = pendingReauthAction
+                pendingReauthAction = null
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        showReauthDialog = false,
+                        reauthReason = null,
+                        infoMessage = "Google identity re-verified."
+                    )
                 }
-                is SecureAuthResult.MfaChallengeRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            pendingMfaChallenge = res.challenge,
-                            infoMessage = "Complete multi-factor verification to finish signing in."
-                        )
-                    }
-                }
-                is SecureAuthResult.Failure -> handleAuthFailure(res)
+                retry?.invoke()
+            },
+            onAuthError = { msg ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = msg) }
+            },
+            scope = viewModelScope,
+            onAuthCancelled = {
+                _uiState.update { it.copy(isLoading = false) }
             }
-        }
-    }
-
-    fun signInWithEmail(email: String, password: String) {
-        if (_uiState.value.isLoading) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(isLoading = true, errorMessage = null, infoMessage = null, showConsoleSetupLink = false)
-            }
-            when (val res = authManager.signInWithEmail(email, password)) {
-                is SecureAuthResult.Success -> {
-                    vaultStore.resetMfaFailureCounter()
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            pendingMfaChallenge = null,
-                            showConsoleSetupLink = false,
-                            infoMessage = res.message ?: "Signed in successfully."
-                        )
-                    }
-                }
-                is SecureAuthResult.MfaChallengeRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            pendingMfaChallenge = res.challenge,
-                            infoMessage = "Multi-factor authentication required. Enter your 6-digit code."
-                        )
-                    }
-                }
-                is SecureAuthResult.Failure -> handleAuthFailure(res)
-            }
-        }
-    }
-
-    fun updatePassword(newPassword: String) {
-        if (_uiState.value.isLoading) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            when (val res = authManager.updatePassword(newPassword)) {
-                is SecureAuthResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, infoMessage = res.message) }
-                }
-                is SecureAuthResult.Failure -> {
-                    handleAuthFailure(res) { updatePassword(newPassword) }
-                }
-                is SecureAuthResult.MfaChallengeRequired -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    fun submitPasswordReauthentication(currentPassword: String) {
-        if (_uiState.value.isLoading) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            when (val res = authManager.reauthenticateWithPassword(currentPassword)) {
-                is SecureAuthResult.Success -> {
-                    val retry = pendingReauthAction
-                    pendingReauthAction = null
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            showReauthDialog = false,
-                            reauthReason = null,
-                            infoMessage = res.message
-                        )
-                    }
-                    retry?.invoke()
-                }
-                is SecureAuthResult.Failure -> {
-                    _uiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                }
-                is SecureAuthResult.MfaChallengeRequired -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
+        )
     }
 
     fun dismissReauthDialog() {
         pendingReauthAction = null
         _uiState.update { it.copy(showReauthDialog = false, reauthReason = null) }
-    }
-
-    fun sendPasswordReset(email: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            when (val res = authManager.sendPasswordReset(email)) {
-                is SecureAuthResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, infoMessage = res.message) }
-                }
-                is SecureAuthResult.Failure -> {
-                    _uiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                }
-                is SecureAuthResult.MfaChallengeRequired -> {
-                    _uiState.update { it.copy(isLoading = false) }
-                }
-            }
-        }
-    }
-
-    fun resendEmailVerification() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            when (val res = authManager.resendEmailVerification()) {
-                is SecureAuthResult.Success -> _uiState.update { it.copy(isLoading = false, infoMessage = res.message) }
-                is SecureAuthResult.Failure -> _uiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                is SecureAuthResult.MfaChallengeRequired -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
     }
 
     fun refreshAccountStatus() {
@@ -385,11 +284,7 @@ class SecureAuthViewModel(
                         it.copy(
                             isLoading = false,
                             emailVerified = user.isEmailVerified,
-                            infoMessage = if (user.isEmailVerified) {
-                                "Email verified! Your account is ready for Firebase MFA."
-                            } else {
-                                "Email is not verified yet. Check your inbox and tap the verification link."
-                            }
+                            infoMessage = "Account security status refreshed."
                         )
                     }
                 }

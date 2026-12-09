@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -314,7 +314,7 @@ fun WorldAZEncyclopediaCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
-                        Icon(Icons.Filled.MenuBook, null, Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Wikipedia")
                     }

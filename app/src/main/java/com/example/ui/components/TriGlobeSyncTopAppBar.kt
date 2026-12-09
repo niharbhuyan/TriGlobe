@@ -313,10 +313,18 @@ fun TopBarSyncStatusBadge(
                             style = MaterialTheme.typography.labelLarge
                         )
                         Text(
-                            text = syncSnapshot.status.badgeLabel,
+                            text = "${syncSnapshot.status.badgeLabel} • ${syncSnapshot.bandwidthTierLabel}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (syncSnapshot.conditional304Hits > 0) {
+                            val savedKb = (syncSnapshot.estimatedBytesSaved / 1024L).coerceAtLeast(1L)
+                            Text(
+                                text = "Low-bandwidth cache: ${syncSnapshot.conditional304Hits}× 304 hits (~${savedKb} KB saved)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeridianEmeraldAccent
+                            )
+                        }
                     }
                 },
                 leadingIcon = {
@@ -344,6 +352,17 @@ fun TopBarSyncStatusBadge(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val driftLabel = if (syncSnapshot.clockLastSyncedMillis > 0L) {
+                            val sign = if (syncSnapshot.clockDriftMillis >= 0L) "+" else ""
+                            "Clock: ${syncSnapshot.clockProviderName} (${sign}${syncSnapshot.clockDriftMillis}ms)"
+                        } else {
+                            "Clock: Device RTC (syncing external time API)"
+                        }
+                        Text(
+                            text = driftLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 },
