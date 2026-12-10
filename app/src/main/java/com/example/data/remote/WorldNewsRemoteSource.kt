@@ -188,8 +188,9 @@ class WorldNewsRemoteSource(
 
     private fun buildSecondaryFeedUrls(category: String): List<String> {
         val bbc = when (category) {
+            "Politics" -> "https://feeds.bbci.co.uk/news/politics/rss.xml"
             "Tech", "Technology" -> "https://feeds.bbci.co.uk/news/technology/rss.xml"
-            "Business" -> "https://feeds.bbci.co.uk/news/business/rss.xml"
+            "Business", "Finance" -> "https://feeds.bbci.co.uk/news/business/rss.xml"
             "Science", "Environment" -> "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"
             "Health" -> "https://feeds.bbci.co.uk/news/health/rss.xml"
             else -> "https://feeds.bbci.co.uk/news/world/rss.xml"
@@ -204,14 +205,26 @@ class WorldNewsRemoteSource(
         val hl = "$lang-$gl"
         val ceid = "$gl:$lang"
         if (stateName.isNotBlank()) {
-            val catTerm = if (category != "All") "+${java.net.URLEncoder.encode(category, "UTF-8")}" else ""
+            val catTerm = if (category != "All" && category != com.example.data.local.CountryCatalog.MY_FEED_CATEGORY) {
+                "+${java.net.URLEncoder.encode(category, "UTF-8")}"
+            } else {
+                ""
+            }
             val encodedQuery = java.net.URLEncoder.encode("${stateName.trim()} ${country.name}", "UTF-8")
             return "https://news.google.com/rss/search?q=$encodedQuery$catTerm&hl=$hl&gl=$gl&ceid=$ceid"
         }
         return when (category) {
             "World" -> "https://news.google.com/rss/headlines/section/topic/WORLD?hl=$hl&gl=$gl&ceid=$ceid"
+            "Politics" -> {
+                val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
+                "https://news.google.com/rss/search?q=politics+government+election+policy+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
+            }
             "Tech", "Technology" -> "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=$hl&gl=$gl&ceid=$ceid"
             "Business" -> "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=$hl&gl=$gl&ceid=$ceid"
+            "Finance" -> {
+                val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
+                "https://news.google.com/rss/search?q=finance+markets+economy+central+bank+stocks+$encodedCountry&hl=$hl&gl=$gl&ceid=$ceid"
+            }
             "Science" -> "https://news.google.com/rss/headlines/section/topic/SCIENCE?hl=$hl&gl=$gl&ceid=$ceid"
             "Environment" -> {
                 val encodedCountry = java.net.URLEncoder.encode(country.name, "UTF-8")
@@ -378,15 +391,23 @@ class WorldNewsRemoteSource(
     }
 
     private fun inferCategory(headline: String, requested: String): String {
-        if (requested != "All") {
+        if (requested != "All" && requested != com.example.data.local.CountryCatalog.MY_FEED_CATEGORY) {
             return if (requested.equals("Technology", ignoreCase = true)) "Tech" else requested
         }
         val h = headline.lowercase(Locale.US)
         return when {
+            h.contains("politic") || h.contains("election") || h.contains("parliament") ||
+                h.contains("congress") || h.contains("senate") || h.contains("minister") ||
+                h.contains("diploma") || h.contains("treaty") || h.contains("legislation") ||
+                h.contains("government") || h.contains("policy") || h.contains("president") -> "Politics"
             h.contains("environment") || h.contains("climate") || h.contains("carbon") ||
                 h.contains("emission") || h.contains("renewable") || h.contains("conservation") ||
                 h.contains("ecosystem") || h.contains("wildlife") || h.contains("wildfire") ||
                 h.contains("pollution") || h.contains("sustainability") -> "Environment"
+            h.contains("finance") || h.contains("central bank") || h.contains("inflation") ||
+                h.contains("interest rate") || h.contains("wall street") || h.contains("treasury") ||
+                h.contains("forex") || h.contains("currency") || h.contains("gdp") ||
+                h.contains("banking") || h.contains("bond") || h.contains("fiscal") -> "Finance"
             h.contains("storm") || h.contains("weather") || h.contains("hurricane") ||
                 h.contains("rain") || h.contains("tornado") || h.contains("heatwave") ||
                 h.contains("forecast") -> "Weather"

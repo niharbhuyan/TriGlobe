@@ -123,7 +123,7 @@ fun SecureAuthModuleCard(
     onRefreshAccountStatus: () -> Unit,
     onEnableBiometricLogin: (FragmentActivity?) -> Unit,
     onDisableBiometricLogin: () -> Unit,
-    onVerifyBiometrics: (FragmentActivity?) -> Unit,
+    onVerifyBiometrics: (FragmentActivity?, () -> Unit) -> Unit,
     onBeginTotpEnrollment: () -> Unit,
     onCompleteTotpEnrollment: (code: String, label: String) -> Unit,
     onCancelTotpEnrollment: () -> Unit,
@@ -352,8 +352,9 @@ fun SecureAuthModuleCard(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    onVerifyBiometrics(fragmentActivity)
-                                    onGoogleSignIn()
+                                    onVerifyBiometrics(fragmentActivity) {
+                                        onGoogleSignIn()
+                                    }
                                 },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -619,7 +620,7 @@ fun SecureAuthModuleCard(
                         ) {
                             if (authState.biometricLoginRecord.enabled) {
                                 FilledTonalButton(
-                                    onClick = { onVerifyBiometrics(fragmentActivity) },
+                                    onClick = { onVerifyBiometrics(fragmentActivity) {} },
                                     modifier = Modifier
                                         .weight(1f)
                                         .minimumInteractiveComponentSize()

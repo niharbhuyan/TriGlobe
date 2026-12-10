@@ -6,6 +6,7 @@ import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.security.BiometricSecurityManager
 import com.google.android.gms.maps.model.UrlTileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +27,9 @@ import kotlin.math.sin
 private const val RADAR_TAG = "WeatherRadarRemote"
 private const val RADAR_PREFS_NAME = "triglobe_weather_radar_cache"
 private const val KEY_CACHED_MANIFEST_JSON = "rainviewer_manifest_json"
+private const val KEY_CACHED_MANIFEST_ENC = "rainviewer_manifest_enc_v2"
 private const val KEY_CACHED_FETCHED_AT = "rainviewer_fetched_at"
+private const val RADAR_CACHE_AAD = "radar_cache_v2"
 
 enum class RadarLayerType(val displayLabel: String) {
     PRECIPITATION_RADAR("Doppler Radar"),
@@ -320,9 +323,16 @@ object WeatherRadarRemoteSource {
 
     fun loadCachedManifest(context: Context): RadarManifestSnapshot? {
         val prefs = context.applicationContext.getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
-        val cachedJson = prefs.getString(KEY_CACHED_MANIFEST_JSON, null) ?: return null
         val fetchedAt = prefs.getLong(KEY_CACHED_FETCHED_AT, System.currentTimeMillis())
-        return parseRainViewerManifest(cachedJson, nowMillis = fetchedAt).getOrNull()
+        val encrypted = prefs.getString(KEY_CACHED_MANIFEST_ENC, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = BiometricSecurityManager.decryptWithAad(encrypted, RADAR_CACHE_AAD)
+            if (decrypted.isNotBlank()) {
+                parseRainViewerManifest(decrypted, nowMillis = fetchedAt).getOrNull()?.let { return it }
+            }
+        }
+        val legacyJson = prefs.getString(KEY_CACHED_MANIFEST_JSON, null) ?: return null
+        return parseRainViewerManifest(legacyJson, nowMillis = fetchedAt).getOrNull()
     }
 
     suspend fun fetchAndCacheRadarManifest(context: Context): RadarManifestSnapshot =
@@ -340,12 +350,16 @@ object WeatherRadarRemoteSource {
                     val body = response.body?.string()
                         ?: throw IllegalStateException("Empty RainViewer response")
                     val parsed = parseRainViewerManifest(body, now).getOrThrow()
-                    context.applicationContext
+                    val encrypted = BiometricSecurityManager.encryptWithAad(body, RADAR_CACHE_AAD)
+                    val editor = context.applicationContext
                         .getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
                         .edit()
-                        .putString(KEY_CACHED_MANIFEST_JSON, body)
                         .putLong(KEY_CACHED_FETCHED_AT, now)
-                        .apply()
+                        .remove(KEY_CACHED_MANIFEST_JSON)
+                    if (encrypted.isNotBlank()) {
+                        editor.putString(KEY_CACHED_MANIFEST_ENC, encrypted)
+                    }
+                    editor.apply()
                     parsed
                 }
             }

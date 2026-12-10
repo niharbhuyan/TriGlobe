@@ -141,20 +141,125 @@ object LocalizedStrings {
     }
 }
 
+data class DstAdjustmentInfo(
+    val zoneId: String,
+    val observesDst: Boolean,
+    val isCurrentlyInDst: Boolean,
+    val dstSavingsMinutes: Int,
+    val standardOffsetLabel: String,
+    val currentOffsetLabel: String,
+    val zoneAbbreviation: String,
+    val statusBadge: String,
+    val nextTransitionLabel: String
+)
+
 object WorldClockFormatter {
     fun formatClock(zoneId: String, nowMillis: Long): Triple<String, String, String> {
         val tz = TimeZone.getTimeZone(zoneId)
         val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = tz }
         val dateFmt = SimpleDateFormat("EEE, MMM d", Locale.US).apply { timeZone = tz }
-        val offsetHours = tz.getOffset(nowMillis) / 3_600_000.0
-        val sign = if (offsetHours >= 0) "+" else ""
-        val offsetLabel = if (offsetHours % 1.0 == 0.0) {
-            "UTC$sign${offsetHours.toInt()}"
-        } else {
-            "UTC$sign%.1f".format(Locale.US, offsetHours)
-        }
+        val offsetLabel = formatUtcOffset(tz.getOffset(nowMillis))
         val date = Date(nowMillis)
         return Triple(timeFmt.format(date), dateFmt.format(date), offsetLabel)
+    }
+
+    fun formatClockCompact(
+        zoneId: String,
+        epochMillis: Long,
+        use12Hour: Boolean
+    ): Triple<String, String, String> {
+        val tz = TimeZone.getTimeZone(zoneId)
+        val pattern = if (use12Hour) "hh:mm a" else "HH:mm"
+        val timeFmt = SimpleDateFormat(pattern, Locale.US).apply { timeZone = tz }
+        val dateFmt = SimpleDateFormat("EEE, MMM d", Locale.US).apply { timeZone = tz }
+        val offsetLabel = formatUtcOffset(tz.getOffset(epochMillis))
+        val d = Date(epochMillis)
+        return Triple(timeFmt.format(d), dateFmt.format(d), offsetLabel)
+    }
+
+    fun formatUtcOffset(offsetMillis: Int): String {
+        val totalMinutes = offsetMillis / 60_000
+        val sign = if (totalMinutes >= 0) "+" else "-"
+        val absMinutes = kotlin.math.abs(totalMinutes)
+        val hours = absMinutes / 60
+        val mins = absMinutes % 60
+        return if (mins == 0) {
+            "UTC$sign$hours"
+        } else {
+            "UTC$sign%d:%02d".format(Locale.US, hours, mins)
+        }
+    }
+
+    fun inspectDstAdjustment(zoneId: String, epochMillis: Long): DstAdjustmentInfo {
+        val tz = TimeZone.getTimeZone(zoneId)
+        val date = Date(epochMillis)
+        val observesDst = tz.useDaylightTime()
+        val inDst = observesDst && tz.inDaylightTime(date)
+        val dstSavingsMin = if (observesDst) (tz.dstSavings / 60_000).coerceAtLeast(0) else 0
+        val currentOffsetLabel = formatUtcOffset(tz.getOffset(epochMillis))
+        val standardOffsetLabel = formatUtcOffset(tz.rawOffset)
+        val abbr = tz.getDisplayName(inDst, TimeZone.SHORT, Locale.US)
+
+        val statusBadge = when {
+            !observesDst -> "Fixed (No DST)"
+            inDst -> {
+                val hrs = dstSavingsMin / 60.0
+                if (hrs % 1.0 == 0.0) "DST +${hrs.toInt()}h" else "DST +${dstSavingsMin}m"
+            }
+            else -> "Standard Time"
+        }
+
+        val nextTransitionLabel = if (!observesDst) {
+            "No seasonal clock change"
+        } else {
+            findNextDstTransitionLabel(tz, epochMillis, inDst)
+        }
+
+        return DstAdjustmentInfo(
+            zoneId = zoneId,
+            observesDst = observesDst,
+            isCurrentlyInDst = inDst,
+            dstSavingsMinutes = dstSavingsMin,
+            standardOffsetLabel = standardOffsetLabel,
+            currentOffsetLabel = currentOffsetLabel,
+            zoneAbbreviation = abbr,
+            statusBadge = statusBadge,
+            nextTransitionLabel = nextTransitionLabel
+        )
+    }
+
+    private fun findNextDstTransitionLabel(
+        tz: TimeZone,
+        startMillis: Long,
+        currentlyInDst: Boolean
+    ): String {
+        val dayMs = 86_400_000L
+        var transitionDayMillis: Long? = null
+        for (day in 1..366) {
+            val probe = startMillis + day * dayMs
+            if (tz.inDaylightTime(Date(probe)) != currentlyInDst) {
+                transitionDayMillis = probe
+                break
+            }
+        }
+        val roughMillis = transitionDayMillis ?: return "DST observed seasonally"
+        // Narrow down to the exact hour/date of transition within +/- 24h
+        var exactMillis = roughMillis
+        var cursor = (roughMillis - dayMs).coerceAtLeast(startMillis)
+        while (cursor <= roughMillis + dayMs) {
+            if (tz.inDaylightTime(Date(cursor)) != currentlyInDst) {
+                exactMillis = cursor
+                break
+            }
+            cursor += 3_600_000L
+        }
+        val dateFmt = SimpleDateFormat("MMM d", Locale.US).apply { timeZone = tz }
+        val dateStr = dateFmt.format(Date(exactMillis))
+        return if (currentlyInDst) {
+            "Fall Back -1h on $dateStr"
+        } else {
+            "Spring Forward +1h on $dateStr"
+        }
     }
 
     fun formatTemperature(tempC: Double, unit: String): String {

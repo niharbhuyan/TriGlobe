@@ -234,7 +234,7 @@ fun AuthScreen(
                     onRefreshAccountStatus = authVm::refreshAccountStatus,
                     onEnableBiometricLogin = { act -> authVm.enableBiometricLogin(act) },
                     onDisableBiometricLogin = authVm::disableBiometricLogin,
-                    onVerifyBiometrics = { act -> authVm.authenticateWithBiometrics(act) },
+                    onVerifyBiometrics = { act, onDone -> authVm.authenticateWithBiometrics(activity = act, onVerified = onDone) },
                     onBeginTotpEnrollment = authVm::beginTotpEnrollment,
                     onCompleteTotpEnrollment = authVm::completeTotpEnrollment,
                     onCancelTotpEnrollment = authVm::cancelTotpEnrollment,
@@ -247,7 +247,14 @@ fun AuthScreen(
                     onVerifyStepUpTotp = { code -> authVm.verifyStepUpTotpCode(code) },
                     onUnenrollFactor = authVm::unenrollMfaFactor,
                     onToggleMfaProtectSync = authVm::setMfaProtectProfileAndSync,
-                    onSyncCloudVaultNow = {},
+                    onSyncCloudVaultNow = {
+                        authVm.runProtectedProfileOrSyncAction(
+                            actionLabel = "Verify & Sync Encrypted Cloud Vault",
+                            biometricLockEnabled = false
+                        ) {
+                            onAuthSuccess()
+                        }
+                    },
                     onSignOut = { authVm.signOut(credentialManager) }
                 )
             }

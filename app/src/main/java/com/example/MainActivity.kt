@@ -692,6 +692,23 @@ private fun MeridianMainShell(
                                 }
                             },
                             onUpdateSetting = controlVm::updateSetting,
+                            onSaveCustomNewsFeed = { selectedCategories ->
+                                val normalized = selectedCategories
+                                    .map { com.example.data.local.CountryCatalog.normalizeCategoryKey(it) }
+                                    .distinctBy { it.lowercase() }
+                                val allCount = com.example.data.local.CountryCatalog.customizableFeedCategories.size
+                                val csv = if (normalized.isEmpty() || normalized.size >= allCount) {
+                                    ""
+                                } else {
+                                    normalized.joinToString(",")
+                                }
+                                val updatedSettings = settings.copy(preferredNewsCategoriesCsv = csv)
+                                controlVm.updateSetting { it.copy(preferredNewsCategoriesCsv = csv) }
+                                dashboardVm.applyCustomizedNewsFeed(
+                                    categories = if (csv.isBlank()) emptyList() else normalized,
+                                    settings = updatedSettings
+                                )
+                            },
                             onBuildMorningAnchorScript = {
                                 dashboardVm.buildMorningAnchorScript(settings.languageCode)
                             }
@@ -957,9 +974,10 @@ private fun MeridianMainShell(
                                 controlVm.markBiometricUnlocked(false)
                                 controlVm.updateSetting { it.copy(biometricLockEnabled = false) }
                             },
-                            onVerifyBiometricsSession = { act ->
+                            onVerifyBiometricsSession = { act, onVerifiedDone ->
                                 secureAuthVm.authenticateWithBiometrics(act) {
                                     controlVm.markBiometricUnlocked(true)
+                                    onVerifiedDone()
                                 }
                             },
                             onBeginTotpEnrollment = secureAuthVm::beginTotpEnrollment,

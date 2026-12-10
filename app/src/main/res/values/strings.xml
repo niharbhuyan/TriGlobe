@@ -58,6 +58,15 @@
     <string name="settings_open_button">App Settings</string>
     <string name="widget_refresh_action">Refresh</string>
     <string name="widget_refresh_symbol">↻</string>
+    <string name="widget_toggle_format_desc">Toggle 12-hour or 24-hour clock format</string>
+    <string name="widget_format_24h">24H</string>
+    <string name="widget_cycle_zones_desc">Cycle international time zones</string>
+    <string name="widget_cycle_zones_symbol">🌐</string>
+    <string name="widget_default_dst_badge">Auto-DST</string>
+    <string name="widget_default_zone_meta">UTC • Auto-DST</string>
+    <string name="widget_default_zone_2_city">🇯🇵 Tokyo</string>
+    <string name="widget_default_zone_3_city">🇩🇪 Berlin</string>
+    <string name="widget_default_zone_4_city">🇦🇺 Sydney</string>
     <string name="widget_default_headline">Live global headlines &amp; airport radar ready</string>
     <string name="settings_uhd_heading">4K Ultra-HD &amp; Visual Quality</string>
     <string name="settings_uhd_4k_title">4K UHD Image &amp; Vision Pipeline</string>
@@ -66,7 +75,7 @@
     <string name="settings_adaptive_4k_grid_subtitle">Expand feeds, clocks, and saved bookmarks into multi-column grids on wide 4K displays</string>
     <string name="settings_ai_resolution_label">Default AI Visual Studio Output</string>
     <string name="secure_auth_module_title">Firebase Secure Auth</string>
-    <string name="secure_auth_module_subtitle">Email &amp; Password, Google Sign-In, Biometrics &amp; Multi-Factor Authentication</string>
+    <string name="secure_auth_module_subtitle">Google Sign-In, Biometrics, MFA, RBAC &amp; Encrypted Cloud Sync</string>
     <string name="auth_mode_sign_in">Sign In</string>
     <string name="auth_mode_sign_up">Create Account</string>
     <string name="auth_display_name_label">Display Name</string>
@@ -91,4 +100,14 @@
     <string name="news_poll_sign_in_prompt">Sign in with Google to vote</string>
     <string name="news_poll_be_first">Be the first to vote</string>
     <string name="news_poll_voted_hint">Tap another choice to switch your vote</string>
+    <string name="settings_fx_alerts_title">Custom FX Rate Alerts</string>
+    <string name="settings_fx_alerts_subtitle">Notify when tracked USD exchange rates cross your custom targets</string>
+    <string name="settings_travel_reminders_title">Trip &amp; Jet-Lag Reminders</string>
+    <string name="settings_travel_reminders_subtitle">Departure readiness milestones and circadian light-shift alerts</string>
+    <string name="news_customize_feed_action">Customize</string>
+    <string name="news_customize_dialog_title">Customize News Feed</string>
+    <string name="news_customize_dialog_subtitle">Select the topics you want in My Feed. Your preferences sync encrypted across all your devices.</string>
+    <string name="news_customize_preset_core">Core Brief</string>
+    <string name="news_customize_select_all">All Topics</string>
+    <string name="news_customize_save">Save My Feed</string>
 </resources>

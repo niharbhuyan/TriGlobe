@@ -50,15 +50,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -92,7 +95,8 @@ data class SqlDatabaseStats(
     val weatherCacheCount: Int = 0,
     val worldClocksCount: Int = 0,
     val decisionEvaluationsCount: Int = 0,
-    val dailyNewsDigestsCount: Int = 0
+    val dailyNewsDigestsCount: Int = 0,
+    val encryptedVaultCount: Int = 0
 )
 
 data class DashboardFilterState(
@@ -129,7 +133,9 @@ class DashboardViewModel(
     ),
     private val apiIngestionDao: ApiIngestionDao = MeridianDatabase.getInstance(appContext).apiIngestionDao(),
     private val pollRepo: ArticlePollRepository = ArticlePollRepository(appContext),
-    private val clockApi: WorldClockRemoteSource = WorldClockRemoteSource(appContext.applicationContext)
+    private val clockApi: WorldClockRemoteSource = WorldClockRemoteSource(appContext.applicationContext),
+    private val encryptedIngestionDao: com.example.data.local.EncryptedIngestionDao =
+        MeridianDatabase.getInstance(appContext).encryptedIngestionDao()
 ) : ViewModel() {
 
     private val ingestionEngine = AutomatedDataIngestionEngine(
@@ -138,7 +144,8 @@ class DashboardViewModel(
         apiIngestionDao = apiIngestionDao,
         weatherApi = weatherApi,
         newsApi = newsApi,
-        clockApi = clockApi
+        clockApi = clockApi,
+        encryptedIngestionDao = encryptedIngestionDao
     )
 
     private val initialClockCache = clockApi.loadCachedSnapshot()
@@ -213,27 +220,45 @@ class DashboardViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     val sqlDatabaseStats: StateFlow<SqlDatabaseStats> = combine(
-        dao.observeCachedArticleCount(),
-        dao.observeWeatherCacheCount(),
-        dao.observeWorldClockCount(),
-        dao.observeDecisionEvaluationCount(),
-        dao.observeDailyNewsDigestCount()
-    ) { articles, weatherCount, clocks, decisions, digests ->
+        combine(
+            dao.observeCachedArticleCount(),
+            dao.observeWeatherCacheCount(),
+            dao.observeWorldClockCount()
+        ) { articles, weatherCount, clocks -> Triple(articles, weatherCount, clocks) },
+        combine(
+            dao.observeDecisionEvaluationCount(),
+            dao.observeDailyNewsDigestCount(),
+            encryptedIngestionDao.observeVaultCount()
+        ) { decisions, digests, encryptedVault -> Triple(decisions, digests, encryptedVault) }
+    ) { left, right ->
         SqlDatabaseStats(
-            cachedArticlesCount = articles,
-            weatherCacheCount = weatherCount,
-            worldClocksCount = clocks,
-            decisionEvaluationsCount = decisions,
-            dailyNewsDigestsCount = digests
+            cachedArticlesCount = left.first,
+            weatherCacheCount = left.second,
+            worldClocksCount = left.third,
+            decisionEvaluationsCount = right.first,
+            dailyNewsDigestsCount = right.second,
+            encryptedVaultCount = right.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SqlDatabaseStats())
 
+    private val preferredNewsCategoriesFlow: Flow<List<String>> = (prefsRepo?.settingsFlow
+        ?: flowOf(UserSettingsState()))
+        .map { CountryCatalog.parsePreferredCategoriesCsv(it.preferredNewsCategoriesCsv) }
+        .distinctUntilChanged()
+
     val filteredArticles: StateFlow<List<CachedArticleEntity>> = combine(
         _filterState.flatMapLatest { state -> offlineNewsWeatherRepo.observeWorldNews(state.selectedCountryCode) },
-        _filterState
-    ) { articles, filter ->
+        _filterState,
+        preferredNewsCategoriesFlow
+    ) { articles, filter, preferredCategories ->
         articles.filter { article ->
-            val catMatch = CountryCatalog.categoryMatches(article.category, filter.selectedCategory)
+            val catMatch = if (filter.selectedCategory.equals(CountryCatalog.MY_FEED_CATEGORY, ignoreCase = true) &&
+                preferredCategories.isNotEmpty()
+            ) {
+                preferredCategories.any { pref -> CountryCatalog.categoryMatches(article.category, pref) }
+            } else {
+                CountryCatalog.categoryMatches(article.category, filter.selectedCategory)
+            }
             val tagMatch = filter.selectedTag.isNullOrBlank() ||
                 article.tagList().any { it.equals(filter.selectedTag, ignoreCase = true) }
             val q = filter.searchQuery.trim()
@@ -315,10 +340,14 @@ class DashboardViewModel(
                     )
                 }
             }
+            val hasCustomCategories = CountryCatalog
+                .parsePreferredCategoriesCsv(initialSettings.preferredNewsCategoriesCsv)
+                .isNotEmpty()
             _filterState.update {
                 it.copy(
                     selectedCountryCode = initialSettings.preferredCountry,
-                    selectedStateName = initialSettings.preferredState
+                    selectedStateName = initialSettings.preferredState,
+                    selectedCategory = if (hasCustomCategories) CountryCatalog.MY_FEED_CATEGORY else it.selectedCategory
                 )
             }
             refreshCurrentCountry(initialSettings)
@@ -423,6 +452,10 @@ class DashboardViewModel(
         }
     }
 
+    @Volatile
+    private var hasCompletedInitialBookmarkPush = false
+    private val knownCloudBookmarkIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private fun observeCloudBookmarksAndMerge() {
         viewModelScope.launch {
             cloudSync.observeBookmarks(currentUserId)
@@ -436,9 +469,11 @@ class DashboardViewModel(
                 .collect { cloudItems ->
                     val now = System.currentTimeMillis()
                     val localById = dao.getBookmarkedArticlesSync().associateBy { it.id }
+                    val incomingCloudIds = mutableSetOf<String>()
                     val entities = cloudItems.map { bm ->
                         CoilCacheProvider.prefetchForOffline(appContext, bm.imageUrl)
                         val resolvedId = bm.articleId.ifBlank { bm.id }
+                        incomingCloudIds.add(resolvedId)
                         val local = localById[resolvedId]
                         val remoteBody = bm.offlineBody?.takeIf { it.isNotBlank() } ?: bm.summary
                         CachedArticleEntity(
@@ -471,6 +506,18 @@ class DashboardViewModel(
                     if (entities.isNotEmpty()) {
                         dao.syncArticlesPreservingLocalState(entities)
                     }
+                    if (hasCompletedInitialBookmarkPush) {
+                        val removedFromCloud = synchronized(knownCloudBookmarkIds) {
+                            knownCloudBookmarkIds.filter { it !in incomingCloudIds }
+                        }
+                        removedFromCloud.forEach { removedId ->
+                            dao.setBookmarkFlag(removedId, false, 0L)
+                        }
+                    }
+                    synchronized(knownCloudBookmarkIds) {
+                        knownCloudBookmarkIds.clear()
+                        knownCloudBookmarkIds.addAll(incomingCloudIds)
+                    }
                 }
         }
     }
@@ -491,6 +538,7 @@ class DashboardViewModel(
                 val localBookmarks = dao.getBookmarkedArticlesSync()
                 localBookmarks.forEach { article ->
                     if (cloudSync.saveBookmark(article).isSuccess) {
+                        knownCloudBookmarkIds.add(article.id)
                         syncedBookmarks++
                     }
                 }
@@ -514,6 +562,8 @@ class DashboardViewModel(
             } catch (e: Exception) {
                 Log.w(DASH_TAG, "Offline cache cloud reconciliation warning", e)
                 onComplete?.invoke("Local offline vault preserved — cloud sync will retry when online.")
+            } finally {
+                hasCompletedInitialBookmarkPush = true
             }
         }
     }
@@ -614,6 +664,52 @@ class DashboardViewModel(
         refreshCurrentCountry(settings)
     }
 
+    fun applyCustomizedNewsFeed(categories: List<String>, settings: UserSettingsState) {
+        val normalized = categories
+            .map { CountryCatalog.normalizeCategoryKey(it) }
+            .distinctBy { it.lowercase() }
+        val targetCategory = if (normalized.isEmpty()) "All" else CountryCatalog.MY_FEED_CATEGORY
+        _filterState.update {
+            it.copy(
+                selectedCategory = targetCategory,
+                selectedTag = null,
+                syncStatusMessage = if (normalized.isEmpty()) {
+                    "Showing all world news categories."
+                } else {
+                    "Customized feed active: ${normalized.joinToString(", ") { c -> CountryCatalog.displayLabel(c) }}"
+                }
+            )
+        }
+        if (normalized.isEmpty()) {
+            refreshCurrentCountry(settings)
+            return
+        }
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        viewModelScope.launch {
+            if (!connectivityState.value.isOnline) {
+                return@launch
+            }
+            val cached = dao.getArticlesByCountrySync(country.code)
+            val missing = normalized.filter { pref ->
+                cached.none { art -> CountryCatalog.categoryMatches(art.category, pref) }
+            }.take(4)
+            missing.forEach { cat ->
+                newsApi.fetchCountryNews(
+                    country = country,
+                    category = cat,
+                    dataSaverMode = settings.dataSaverMode,
+                    stateName = state.selectedStateName,
+                    languageCode = settings.languageCode
+                ).onSuccess { fetched ->
+                    if (fetched.isNotEmpty()) {
+                        offlineNewsWeatherRepo.cacheWorldNews(fetched)
+                    }
+                }
+            }
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _filterState.update { it.copy(searchQuery = query) }
     }
@@ -674,8 +770,15 @@ class DashboardViewModel(
                 (nowCheck - cachedWeather.fetchedAtMillis) < WEATHER_CACHE_TTL_MS
 
             val cachedCountryArticles = dao.getArticlesByCountrySync(country.code)
-            val matchingCategoryArticles = cachedCountryArticles.filter {
-                CountryCatalog.categoryMatches(it.category, state.selectedCategory)
+            val preferredCustomCategories = CountryCatalog.parsePreferredCategoriesCsv(settings.preferredNewsCategoriesCsv)
+            val matchingCategoryArticles = cachedCountryArticles.filter { article ->
+                if (state.selectedCategory.equals(CountryCatalog.MY_FEED_CATEGORY, ignoreCase = true) &&
+                    preferredCustomCategories.isNotEmpty()
+                ) {
+                    preferredCustomCategories.any { pref -> CountryCatalog.categoryMatches(article.category, pref) }
+                } else {
+                    CountryCatalog.categoryMatches(article.category, state.selectedCategory)
+                }
             }
             val latestCategoryFetch = matchingCategoryArticles.maxOfOrNull { it.fetchedAtMillis } ?: 0L
             val isNewsFresh = !forceRefresh &&
@@ -742,9 +845,14 @@ class DashboardViewModel(
             }
 
             // Immediate-upon-receipt parallel ingestion across Weather, World News & External World Clock APIs
+            val ingestionCategory = if (state.selectedCategory.equals(CountryCatalog.MY_FEED_CATEGORY, ignoreCase = true)) {
+                preferredCustomCategories.singleOrNull() ?: "All"
+            } else {
+                state.selectedCategory
+            }
             val report = ingestionEngine.ingestImmediately(
                 country = country,
-                category = state.selectedCategory,
+                category = ingestionCategory,
                 stateName = activeStateName,
                 settings = settings,
                 bandwidthTier = bandwidthTier,

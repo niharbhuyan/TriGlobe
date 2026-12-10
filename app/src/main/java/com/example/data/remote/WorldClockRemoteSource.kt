@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.example.security.BiometricSecurityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -16,6 +17,8 @@ import kotlin.math.abs
 
 private const val CLOCK_API_TAG = "WorldClockRemote"
 private const val CLOCK_CACHE_PREFS = "triglobe_clock_sync_cache"
+private const val KEY_ENCRYPTED_CLOCK_SNAPSHOT = "encrypted_clock_snapshot_v2"
+private const val CLOCK_CACHE_AAD = "clock_cache_v2"
 private const val MAX_REASONABLE_DRIFT_MS = 24L * 60L * 60L * 1000L // Clamp wild skew > 24h
 
 /**
@@ -39,8 +42,8 @@ data class WorldClockSyncSnapshot(
  * 2. Failover: WorldTimeAPI.org (`/api/timezone/...`)
  * 3. Lightweight Fallback: Authoritative RFC-1123 HTTP `Date` header sync
  *
- * Persists computed UTC drift (`authoritativeUtcMillis - System.currentTimeMillis()`) locally
- * so every world clock across TriGlobe displays accurate network-synchronized time offline.
+ * Persists computed UTC drift (`authoritativeUtcMillis - System.currentTimeMillis()`) encrypted
+ * at rest via AndroidKeyStore AES-256-GCM + AAD so world clocks remain accurate and tamper-evident offline.
  */
 class WorldClockRemoteSource(
     context: Context? = null,
@@ -51,12 +54,37 @@ class WorldClockRemoteSource(
 
     fun loadCachedSnapshot(): WorldClockSyncSnapshot {
         val p = prefs ?: return WorldClockSyncSnapshot(fromOfflineCache = true)
+        val encrypted = p.getString(KEY_ENCRYPTED_CLOCK_SNAPSHOT, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = BiometricSecurityManager.decryptWithAad(encrypted, CLOCK_CACHE_AAD)
+            if (decrypted.isNotBlank()) {
+                val parsed = runCatching {
+                    val obj = JSONObject(decrypted)
+                    val syncedAt = obj.optLong("syncedAtMillis", 0L)
+                    if (syncedAt <= 0L) return@runCatching null
+                    val drift = obj.optLong("clockDriftMillis", 0L)
+                    WorldClockSyncSnapshot(
+                        zoneId = obj.optString("zoneId", "UTC").ifBlank { "UTC" },
+                        authoritativeUtcMillis = System.currentTimeMillis() + drift,
+                        clockDriftMillis = drift,
+                        utcOffsetLabel = obj.optString("utcOffsetLabel", "UTC+00:00").ifBlank { "UTC+00:00" },
+                        isDstActive = obj.optBoolean("isDstActive", false),
+                        providerName = obj.optString("providerName", "Encrypted Time API Cache").ifBlank { "Encrypted Time API Cache" },
+                        syncedAtMillis = syncedAt,
+                        fromOfflineCache = true
+                    )
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+
+        // Legacy plaintext migration path on upgrade
         val syncedAt = p.getLong("synced_at_ms", 0L)
         if (syncedAt <= 0L) {
             return WorldClockSyncSnapshot(fromOfflineCache = true)
         }
         val drift = p.getLong("clock_drift_ms", 0L)
-        return WorldClockSyncSnapshot(
+        val legacySnap = WorldClockSyncSnapshot(
             zoneId = p.getString("zone_id", "UTC") ?: "UTC",
             authoritativeUtcMillis = System.currentTimeMillis() + drift,
             clockDriftMillis = drift,
@@ -66,17 +94,31 @@ class WorldClockRemoteSource(
             syncedAtMillis = syncedAt,
             fromOfflineCache = true
         )
+        persistSnapshot(legacySnap)
+        return legacySnap
     }
 
     private fun persistSnapshot(snapshot: WorldClockSyncSnapshot) {
-        prefs?.edit()
-            ?.putString("zone_id", snapshot.zoneId)
-            ?.putLong("clock_drift_ms", snapshot.clockDriftMillis)
-            ?.putString("utc_offset_label", snapshot.utcOffsetLabel)
-            ?.putBoolean("is_dst_active", snapshot.isDstActive)
-            ?.putString("provider_name", snapshot.providerName)
-            ?.putLong("synced_at_ms", snapshot.syncedAtMillis)
-            ?.apply()
+        val json = JSONObject().apply {
+            put("zoneId", snapshot.zoneId)
+            put("clockDriftMillis", snapshot.clockDriftMillis)
+            put("utcOffsetLabel", snapshot.utcOffsetLabel)
+            put("isDstActive", snapshot.isDstActive)
+            put("providerName", snapshot.providerName)
+            put("syncedAtMillis", snapshot.syncedAtMillis)
+        }.toString()
+        val encrypted = BiometricSecurityManager.encryptWithAad(json, CLOCK_CACHE_AAD)
+        if (encrypted.isNotBlank()) {
+            prefs?.edit()
+                ?.putString(KEY_ENCRYPTED_CLOCK_SNAPSHOT, encrypted)
+                ?.remove("zone_id")
+                ?.remove("clock_drift_ms")
+                ?.remove("utc_offset_label")
+                ?.remove("is_dst_active")
+                ?.remove("provider_name")
+                ?.remove("synced_at_ms")
+                ?.apply()
+        }
     }
 
     suspend fun fetchAuthoritativeClock(

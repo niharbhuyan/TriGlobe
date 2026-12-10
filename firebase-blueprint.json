@@ -20,6 +20,7 @@
         "quietHoursStart": { "type": "integer", "description": "Quiet hours start hour (0-23)." },
         "quietHoursEnd": { "type": "integer", "description": "Quiet hours end hour (0-23)." },
         "watchlistKeywordsCsv": { "type": "string", "description": "Optional comma-separated personal news watchlist keywords." },
+        "encryptedVaultBlob": { "type": "string", "description": "Client-side UID-bound AES-256-GCM encrypted preferences and profile envelope." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -58,6 +59,7 @@
         "personalNote": { "type": "string", "description": "Optional reader annotation synced across devices." },
         "aiConciseSummary": { "type": "string", "description": "Optional cached Gemini article summary synced across devices." },
         "readOffline": { "type": "boolean", "description": "Whether the saved article has been marked read." },
+        "encryptedVaultBlob": { "type": "string", "description": "Client-side UID-bound AES-256-GCM encrypted article body, notes, and AI summary envelope." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
@@ -86,6 +88,7 @@
         "latitude": { "type": "number", "description": "Latitude in degrees." },
         "longitude": { "type": "number", "description": "Longitude in degrees." },
         "displayOrder": { "type": "integer", "description": "Display sort order." },
+        "encryptedVaultBlob": { "type": "string", "description": "Client-side UID-bound AES-256-GCM encrypted location metadata envelope." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },

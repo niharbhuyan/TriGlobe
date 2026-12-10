@@ -5,6 +5,7 @@ import com.example.data.local.ApiIngestionDao
 import com.example.data.local.ApiIngestionLogEntity
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryInfo
+import com.example.data.local.EncryptedIngestionDao
 import com.example.data.local.MultiApiIngestionArchitectureCatalog
 import com.example.data.local.OfflineNewsWeatherRepository
 import com.example.data.local.UserSettingsState
@@ -43,6 +44,7 @@ data class IngestionBatchReport(
     val clockSnapshot: WorldClockSyncSnapshot? = null,
     val conditional304Hits: Int = 0,
     val estimatedBytesSaved: Long = 0L,
+    val encryptedRecordsCount: Int = 0,
     val completedAtMillis: Long = System.currentTimeMillis()
 ) {
     val anySuccess: Boolean
@@ -78,7 +80,8 @@ class AutomatedDataIngestionEngine(
     private val apiIngestionDao: ApiIngestionDao,
     private val weatherApi: WeatherApiService,
     private val newsApi: WorldNewsRemoteSource,
-    private val clockApi: WorldClockRemoteSource
+    private val clockApi: WorldClockRemoteSource,
+    private val encryptedIngestionDao: EncryptedIngestionDao? = null
 ) {
     suspend fun ingestImmediately(
         country: CountryInfo,
@@ -98,10 +101,10 @@ class AutomatedDataIngestionEngine(
     ): IngestionBatchReport = coroutineScope {
         val lowBandwidth = bandwidthTier == BandwidthTier.LOW_BANDWIDTH_SAVER
 
-        // 1. Launch External Clock Time API ingestion in parallel (writes immediately upon receipt)
+        // 1. Launch External Clock Time API ingestion in parallel (encrypts & writes immediately upon receipt)
         val clockDeferred = async {
             if (skipClockIfFresh) {
-                return@async DomainSyncResult.SKIPPED_FRESH_CACHE to clockApi.loadCachedSnapshot()
+                return@async Triple(DomainSyncResult.SKIPPED_FRESH_CACHE, clockApi.loadCachedSnapshot(), 0)
             }
             val startMs = System.currentTimeMillis()
             val res = clockApi.fetchAuthoritativeClock(
@@ -111,6 +114,15 @@ class AutomatedDataIngestionEngine(
             val endMs = System.currentTimeMillis()
             res.fold(
                 onSuccess = { snapshot ->
+                    val sealed = runCatching {
+                        EncryptedIngestionVaultHelper.encryptAndStoreClock(
+                            dao = encryptedIngestionDao,
+                            countryCode = country.code,
+                            snapshot = snapshot,
+                            ttlSeconds = 1800,
+                            triggerSource = triggerTag
+                        )
+                    }.getOrDefault(false)
                     onClockReceived(snapshot)
                     runCatching {
                         apiIngestionDao.insertLog(
@@ -131,7 +143,7 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    DomainSyncResult.UPDATED_LIVE to snapshot
+                    Triple(DomainSyncResult.UPDATED_LIVE, snapshot, if (sealed) 1 else 0)
                 },
                 onFailure = {
                     runCatching {
@@ -153,20 +165,29 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    DomainSyncResult.FAILED_OFFLINE_FALLBACK to clockApi.loadCachedSnapshot()
+                    Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, clockApi.loadCachedSnapshot(), 0)
                 }
             )
         }
 
-        // 2. Launch Weather API ingestion in parallel (writes to Room immediately upon receipt)
+        // 2. Launch Weather API ingestion in parallel (encrypts & writes to Room immediately upon receipt)
         val weatherDeferred = async {
             if (skipWeatherIfFresh) {
-                return@async Triple(DomainSyncResult.SKIPPED_FRESH_CACHE, null as WeatherCacheEntity?, 0L)
+                return@async WeatherRunResult(DomainSyncResult.SKIPPED_FRESH_CACHE, null, 0L, 0)
             }
             val startMs = System.currentTimeMillis()
             when (val outcome = weatherApi.fetchLiveWeatherAdaptive(country, bandwidthTier)) {
                 is WeatherFetchOutcome.Updated -> {
                     offlineRepo.cacheWeather(outcome.weather)
+                    val sealed = runCatching {
+                        EncryptedIngestionVaultHelper.encryptAndStoreWeather(
+                            dao = encryptedIngestionDao,
+                            weather = outcome.weather,
+                            providerName = outcome.providerName,
+                            ttlSeconds = weatherTtlSeconds,
+                            triggerSource = triggerTag
+                        )
+                    }.getOrDefault(false)
                     onWeatherReceived(outcome.weather)
                     runCatching { com.example.widget.TriGlobeWidgetProvider.refreshAllWidgets(appContext) }
                     val endMs = System.currentTimeMillis()
@@ -189,7 +210,7 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    Triple(DomainSyncResult.UPDATED_LIVE, outcome.weather, 0L)
+                    WeatherRunResult(DomainSyncResult.UPDATED_LIVE, outcome.weather, 0L, if (sealed) 1 else 0)
                 }
 
                 is WeatherFetchOutcome.NotModified304 -> {
@@ -213,19 +234,19 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    Triple(DomainSyncResult.NOT_MODIFIED_304, null, outcome.estimatedBytesSaved)
+                    WeatherRunResult(DomainSyncResult.NOT_MODIFIED_304, null, outcome.estimatedBytesSaved, 0)
                 }
 
                 is WeatherFetchOutcome.Failure -> {
-                    Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, null, 0L)
+                    WeatherRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, null, 0L, 0)
                 }
             }
         }
 
-        // 3. Launch World News RSS ingestion in parallel (merges into Room immediately upon receipt)
+        // 3. Launch World News RSS ingestion in parallel (encrypts & merges into Room immediately upon receipt)
         val newsDeferred = async {
             if (skipNewsIfFresh) {
-                return@async Triple(DomainSyncResult.SKIPPED_FRESH_CACHE, 0, 0L)
+                return@async NewsRunResult(DomainSyncResult.SKIPPED_FRESH_CACHE, 0, 0L, 0)
             }
             val startMs = System.currentTimeMillis()
             when (
@@ -239,6 +260,16 @@ class AutomatedDataIngestionEngine(
             ) {
                 is NewsFetchOutcome.Updated -> {
                     val merged = offlineRepo.cacheWorldNews(outcome.articles)
+                    val sealed = runCatching {
+                        EncryptedIngestionVaultHelper.encryptAndStoreNews(
+                            dao = encryptedIngestionDao,
+                            countryCode = country.code,
+                            articles = merged,
+                            providerName = "Google News / BBC / NPR RSS",
+                            ttlSeconds = newsTtlSeconds,
+                            triggerSource = triggerTag
+                        )
+                    }.getOrDefault(false)
                     onNewsReceived(merged)
                     runCatching { com.example.widget.TriGlobeWidgetProvider.refreshAllWidgets(appContext) }
                     val endMs = System.currentTimeMillis()
@@ -269,7 +300,7 @@ class AutomatedDataIngestionEngine(
                             CoilCacheProvider.prefetchForOffline(appContext, article.imageUrl)
                         }
                     }
-                    Triple(DomainSyncResult.UPDATED_LIVE, merged.size, 0L)
+                    NewsRunResult(DomainSyncResult.UPDATED_LIVE, merged.size, 0L, if (sealed) 1 else 0)
                 }
 
                 is NewsFetchOutcome.NotModified304 -> {
@@ -293,35 +324,50 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    Triple(DomainSyncResult.NOT_MODIFIED_304, 0, outcome.estimatedBytesSaved)
+                    NewsRunResult(DomainSyncResult.NOT_MODIFIED_304, 0, outcome.estimatedBytesSaved, 0)
                 }
 
                 is NewsFetchOutcome.Failure -> {
-                    Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, 0, 0L)
+                    NewsRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, 0, 0L, 0)
                 }
             }
         }
 
-        val (clockOutcome, clockSnapshot) = clockDeferred.await()
-        val (weatherOutcome, weatherEntity, weatherSavedBytes) = weatherDeferred.await()
-        val (newsOutcome, newsCount, newsSavedBytes) = newsDeferred.await()
+        val (clockOutcome, clockSnapshot, clockSealed) = clockDeferred.await()
+        val weatherRes = weatherDeferred.await()
+        val newsRes = newsDeferred.await()
 
         val cacheStats = LowBandwidthHttpClient.cacheStore().stats()
-        val local304Count = (if (weatherOutcome == DomainSyncResult.NOT_MODIFIED_304) 1 else 0) +
-            (if (newsOutcome == DomainSyncResult.NOT_MODIFIED_304) 1 else 0)
+        val local304Count = (if (weatherRes.outcome == DomainSyncResult.NOT_MODIFIED_304) 1 else 0) +
+            (if (newsRes.outcome == DomainSyncResult.NOT_MODIFIED_304) 1 else 0)
 
         IngestionBatchReport(
             countryCode = country.code,
             bandwidthTier = bandwidthTier,
-            weatherOutcome = weatherOutcome,
-            newsOutcome = newsOutcome,
+            weatherOutcome = weatherRes.outcome,
+            newsOutcome = newsRes.outcome,
             clockOutcome = clockOutcome,
-            weatherEntity = weatherEntity,
-            newsCount = newsCount,
+            weatherEntity = weatherRes.weather,
+            newsCount = newsRes.newsCount,
             clockSnapshot = clockSnapshot,
             conditional304Hits = maxOf(cacheStats.notModified304Hits, local304Count),
-            estimatedBytesSaved = maxOf(cacheStats.estimatedBytesSaved, weatherSavedBytes + newsSavedBytes),
+            estimatedBytesSaved = maxOf(cacheStats.estimatedBytesSaved, weatherRes.savedBytes + newsRes.savedBytes),
+            encryptedRecordsCount = clockSealed + weatherRes.sealedCount + newsRes.sealedCount,
             completedAtMillis = System.currentTimeMillis()
         )
     }
+
+    private data class WeatherRunResult(
+        val outcome: DomainSyncResult,
+        val weather: WeatherCacheEntity?,
+        val savedBytes: Long,
+        val sealedCount: Int
+    )
+
+    private data class NewsRunResult(
+        val outcome: DomainSyncResult,
+        val newsCount: Int,
+        val savedBytes: Long,
+        val sealedCount: Int
+    )
 }

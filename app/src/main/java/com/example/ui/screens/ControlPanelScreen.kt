@@ -144,7 +144,7 @@ fun ControlPanelScreen(
     onRefreshAccountStatus: () -> Unit = {},
     onEnableBiometricLogin: (FragmentActivity?) -> Unit = {},
     onDisableBiometricLogin: () -> Unit = {},
-    onVerifyBiometricsSession: (FragmentActivity?) -> Unit = {},
+    onVerifyBiometricsSession: (FragmentActivity?, () -> Unit) -> Unit = { _, _ -> },
     onBeginTotpEnrollment: () -> Unit = {},
     onCompleteTotpEnrollment: (code: String, label: String) -> Unit = { _, _ -> },
     onCancelTotpEnrollment: () -> Unit = {},
@@ -313,8 +313,9 @@ fun ControlPanelScreen(
                             "Account" to 1,
                             "SQL & Cloud" to 2,
                             "Analytics" to 5,
-                            "Theme & Lang" to 6,
-                            "Privacy" to 8
+                            "RBAC Admin" to 6,
+                            "Theme & Lang" to 7,
+                            "Privacy" to 9
                         )
                         items(jumpSections, key = { it.first }) { (label, idx) ->
                             AssistChip(
@@ -640,6 +641,178 @@ fun ControlPanelScreen(
             }
         }
 
+        // 2b. RBAC Administrative Monitoring & Automated Pipeline Oversight Card
+        item {
+            val resolvedRbacRole = rbacRole ?: com.example.security.EnterpriseSecurityAndArchitectureEngine.resolveRbacRole(
+                user = currentUser,
+                isAdmin = isAdmin,
+                mfaVerified = biometricUnlocked || totpStepUpVerified
+            )
+            val hasOversightPrivilege = isAdmin ||
+                resolvedRbacRole == com.example.security.RbacRole.GLOBAL_ADMIN ||
+                resolvedRbacRole == com.example.security.RbacRole.REGIONAL_ANALYST
+
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_monitoring_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Filled.AdminPanelSettings,
+                                contentDescription = "RBAC administrative monitoring",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("RBAC Administrative Monitoring", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Surface(
+                            color = if (hasOversightPrivilege) {
+                                MeridianGoldAccent.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("admin_monitoring_role_badge")
+                        ) {
+                            Text(
+                                text = resolvedRbacRole.badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasOversightPrivilege) MeridianGoldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (hasOversightPrivilege) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AnalyticsKpiTile("Cloud Profiles", "$adminMonitoredUsers", Modifier.weight(1f))
+                            AnalyticsKpiTile("Admin Stewards", "${adminRecords.size}", Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AnalyticsKpiTile("Encrypted Vault", "${sqlDatabaseStats.encryptedVaultCount}", Modifier.weight(1f))
+                            AnalyticsKpiTile("304 Bandwidth Hits", "${syncSnapshot.conditional304Hits}", Modifier.weight(1f))
+                        }
+
+                        Text("Automated API Ingestion Pipelines", style = MaterialTheme.typography.labelLarge)
+                        val pipelines = listOf(
+                            "World News" to setOf("NEWS"),
+                            "Weather & Radar" to setOf("WEATHER", "RADAR", "HAZARD"),
+                            "World Clock" to setOf("CLOCK")
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pipelines.forEach { (pipelineName, categories) ->
+                                val domainLogs = recentIngestionLogs.filter { it.apiCategory.uppercase() in categories }
+                                val okCount = domainLogs.count { it.status == "SUCCESS" || it.status == "CACHE_HIT" }
+                                val fallbackCount = domainLogs.size - okCount
+                                val avgLatencyMs = if (domainLogs.isNotEmpty()) {
+                                    domainLogs.map { it.latencyMs }.average().toInt()
+                                } else {
+                                    0
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pipelineName, style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = if (domainLogs.isEmpty()) {
+                                                    "Standby • Encrypted cache active"
+                                                } else {
+                                                    "$okCount OK • $fallbackCount cached/retry"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = if (domainLogs.isEmpty()) "—" else "${avgLatencyMs}ms",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = onSyncNow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("admin_run_pipeline_audit_button")
+                        ) {
+                            Icon(Icons.Filled.Sync, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Audit & Sync Pipelines")
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_monitoring_locked_notice")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Security,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Oversight Restricted (${resolvedRbacRole.title})",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                Text(
+                                    text = "Administrative monitoring (ADMIN_TELEMETRY_READ & ZERO_TRUST_RULES_OVERSIGHT) requires Global Admin or MFA-verified Analyst privileges.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = resolvedRbacRole.firestoreRulesEnforcement,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Theme & Multilingual Customization Card
         item {
             Card(
@@ -722,6 +895,26 @@ fun ControlPanelScreen(
                         testTag = "toggle_breaking_news",
                         onCheckedChange = { checked ->
                             onUpdateSetting { it.copy(breakingNewsAlerts = checked) }
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = stringResource(R.string.settings_fx_alerts_title),
+                        subtitle = stringResource(R.string.settings_fx_alerts_subtitle),
+                        checked = settings.fxAlertsEnabled,
+                        testTag = "toggle_fx_alerts",
+                        onCheckedChange = { checked ->
+                            onUpdateSetting { it.copy(fxAlertsEnabled = checked) }
+                        }
+                    )
+
+                    SettingToggleRow(
+                        title = stringResource(R.string.settings_travel_reminders_title),
+                        subtitle = stringResource(R.string.settings_travel_reminders_subtitle),
+                        checked = settings.travelRemindersEnabled,
+                        testTag = "toggle_travel_reminders",
+                        onCheckedChange = { checked ->
+                            onUpdateSetting { it.copy(travelRemindersEnabled = checked) }
                         }
                     )
 

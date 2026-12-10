@@ -540,6 +540,41 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
 
+                    Surface(
+                        color = MeridianEmeraldAccent.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("encrypted_ingestion_vault_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Encrypted API Vault & Cloud E2E Sync",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MeridianEmeraldAccent
+                                )
+                                Text(
+                                    text = "${sqlStats.encryptedVaultCount} sealed payloads",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "${sqlStats.encryptedVaultCount} encrypted API payloads sealed at rest (News/Weather/Clock/Radar) via AES-256-GCM+AAD & SHA-256 digests • Cross-device profile/bookmarks/prefs: ${if (currentUser != null) "E2E Cloud Vault Active" else "Local Encrypted Vault Ready"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Text(
                         text = "Live Automated Ingestion Receipts (Room api_ingestion_logs)",
                         style = MaterialTheme.typography.labelLarge
@@ -705,8 +740,8 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                     )
                     ArchitectureLayerTile(
                         icon = Icons.Filled.Storage,
-                        layerTitle = "2. Local Room SQLite SSOT & 75 MB Coil Vault",
-                        layerSubtitle = "${archTelemetry.roomDatabaseEngineLabel} • Live Rows: ${sqlStats.cachedArticlesCount} articles, ${sqlStats.weatherCacheCount} weather zones, ${sqlStats.worldClocksCount} clocks, ${sqlStats.decisionEvaluationsCount} rubric scores, ${sqlStats.dailyNewsDigestsCount} digests"
+                        layerTitle = "2. Local Room SQLite v8 SSOT, AES-256-GCM Vault & 75 MB Coil Cache",
+                        layerSubtitle = "${archTelemetry.roomDatabaseEngineLabel} • Live Rows: ${sqlStats.cachedArticlesCount} articles, ${sqlStats.weatherCacheCount} weather zones, ${sqlStats.worldClocksCount} clocks, ${sqlStats.decisionEvaluationsCount} rubric scores, ${sqlStats.dailyNewsDigestsCount} digests, ${sqlStats.encryptedVaultCount} encrypted API payloads"
                     )
                     ArchitectureLayerTile(
                         icon = Icons.Filled.NetworkCheck,

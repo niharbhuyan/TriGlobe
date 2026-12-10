@@ -175,6 +175,9 @@ class ControlViewModel(
     }
 
     private suspend fun applyRemoteProfile(remoteProfile: com.example.data.cloud.UserProfile) {
+        val decryptedEnvelope = remoteProfile.encryptedVaultBlob
+            ?.takeIf { it.isNotBlank() && currentUserId.isNotBlank() }
+            ?.let { com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(currentUserId, it) }
         prefsRepo.updateSettings { current ->
             current.copy(
                 preferredCountry = remoteProfile.preferredCountry,
@@ -189,7 +192,11 @@ class ControlViewModel(
                 quietHoursStart = remoteProfile.quietHoursStart.toInt(),
                 quietHoursEnd = remoteProfile.quietHoursEnd.toInt(),
                 watchlistKeywordsCsv = remoteProfile.watchlistKeywordsCsv?.takeIf { it.isNotBlank() }
-                    ?: current.watchlistKeywordsCsv
+                    ?: current.watchlistKeywordsCsv,
+                fxAlertsEnabled = decryptedEnvelope?.fxAlertsEnabled ?: current.fxAlertsEnabled,
+                travelRemindersEnabled = decryptedEnvelope?.travelRemindersEnabled ?: current.travelRemindersEnabled,
+                preferredNewsCategoriesCsv = decryptedEnvelope?.preferredNewsCategoriesCsv
+                    ?: current.preferredNewsCategoriesCsv
             )
         }
     }

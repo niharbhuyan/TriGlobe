@@ -349,25 +349,20 @@ class SecureAuthVaultStore(private val context: Context) {
     }
 
     /**
-     * Encrypts via hardware AndroidKeyStore AES-256-GCM.
-     * Fails closed on real Android devices; only permits test-only encoding under Robolectric JVM.
+     * Encrypts via hardware AndroidKeyStore AES-256-GCM (or JCE AES-256-GCM on Robolectric JVM).
+     * Fails closed if AES-256-GCM encryption cannot complete.
      */
     private fun encryptOrFallback(plainText: String): String {
-        val hardwareEncrypted = BiometricSecurityManager.encryptPayload(plainText)
-        if (hardwareEncrypted.isNotBlank()) return "KS:$hardwareEncrypted"
-        val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-        if (!isRobolectric) {
-            return ""
-        }
-        val encoded = android.util.Base64.encodeToString(
-            plainText.toByteArray(Charsets.UTF_8),
-            android.util.Base64.NO_WRAP
-        )
-        return "TEST:$encoded"
+        val encrypted = BiometricSecurityManager.encryptWithAad(plainText, "auth_vault_v2")
+        return if (encrypted.isNotBlank()) "KS2:$encrypted" else ""
     }
 
     private fun decryptOrFallback(stored: String): String {
         return when {
+            stored.startsWith("KS2:") -> BiometricSecurityManager.decryptWithAad(
+                stored.removePrefix("KS2:"),
+                "auth_vault_v2"
+            )
             stored.startsWith("KS:") -> BiometricSecurityManager.decryptPayload(stored.removePrefix("KS:"))
             stored.startsWith("TEST:") && android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) -> runCatching {
                 String(

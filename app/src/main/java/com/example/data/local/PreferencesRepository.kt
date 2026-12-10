@@ -11,11 +11,16 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.security.BiometricSecurityManager
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.meridianDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "meridian_pulse_prefs"
 )
+
+private const val SETTINGS_AAD = "prefs_settings_v2"
+private const val AUDIT_AAD = "prefs_audit_v2"
 
 data class UserSettingsState(
     val preferredCountry: String = "US",
@@ -37,13 +42,19 @@ data class UserSettingsState(
     val watchlistKeywordsCsv: String = "AI,Climate,Markets,Space",
     val uhd4kEnabled: Boolean = true,
     val aiImageResolution: String = "4K",
-    val adaptive4kGridEnabled: Boolean = true
+    val adaptive4kGridEnabled: Boolean = true,
+    val fxAlertsEnabled: Boolean = true,
+    val travelRemindersEnabled: Boolean = true,
+    val preferredNewsCategoriesCsv: String = ""
 ) {
     fun watchlistKeywords(): List<String> =
         watchlistKeywordsCsv.split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
+
+    fun preferredNewsCategories(): List<String> =
+        CountryCatalog.parsePreferredCategoriesCsv(preferredNewsCategoriesCsv)
 }
 
 class PreferencesRepository(private val context: Context) {
@@ -65,14 +76,26 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_SYNC_MIN = intPreferencesKey("auto_sync_interval_minutes")
         val LAST_SYNC_MILLIS = longPreferencesKey("last_sync_millis")
         val ENCRYPTED_AUDIT = stringPreferencesKey("encrypted_audit_marker")
+        val ENCRYPTED_SETTINGS_V2 = stringPreferencesKey("encrypted_settings_v2")
         val WATCHLIST_KEYWORDS = stringPreferencesKey("watchlist_keywords_csv")
         val UHD_4K_ENABLED = booleanPreferencesKey("uhd_4k_enabled")
         val AI_IMAGE_RESOLUTION = stringPreferencesKey("ai_image_resolution")
         val ADAPTIVE_4K_GRID = booleanPreferencesKey("adaptive_4k_grid_enabled")
+        val FX_ALERTS_ENABLED = booleanPreferencesKey("fx_alerts_enabled")
+        val TRAVEL_REMINDERS_ENABLED = booleanPreferencesKey("travel_reminders_enabled")
+        val PREFERRED_NEWS_CATEGORIES = stringPreferencesKey("preferred_news_categories_csv")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.meridianDataStore.data.map { prefs ->
-        UserSettingsState(
+        val encryptedBlob = prefs[Keys.ENCRYPTED_SETTINGS_V2].orEmpty()
+        val decryptedFromVault = if (encryptedBlob.isNotBlank()) {
+            decodeEncryptedSettingsJson(encryptedBlob)
+        } else null
+
+        decryptedFromVault?.copy(
+            lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: decryptedFromVault.lastSyncMillis,
+            encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT] ?: decryptedFromVault.encryptedAuditMarker
+        ) ?: UserSettingsState(
             preferredCountry = prefs[Keys.PREFERRED_COUNTRY] ?: "US",
             preferredState = prefs[Keys.PREFERRED_STATE] ?: "",
             autoDetectLocation = prefs[Keys.AUTO_DETECT_LOCATION] ?: true,
@@ -92,35 +115,64 @@ class PreferencesRepository(private val context: Context) {
             watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space",
             uhd4kEnabled = prefs[Keys.UHD_4K_ENABLED] ?: true,
             aiImageResolution = prefs[Keys.AI_IMAGE_RESOLUTION] ?: "4K",
-            adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true
+            adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true,
+            fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
+            travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
+            preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: ""
+        )
+    }
+
+    suspend fun readDecryptedSettingsEnvelope(): UserSettingsState? {
+        val prefs = context.meridianDataStore.data.first()
+        val blob = prefs[Keys.ENCRYPTED_SETTINGS_V2].orEmpty()
+        if (blob.isBlank()) return null
+        return decodeEncryptedSettingsJson(blob)?.copy(
+            lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
+            encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT].orEmpty()
         )
     }
 
     suspend fun updateSettings(transform: (UserSettingsState) -> UserSettingsState) {
         context.meridianDataStore.edit { prefs ->
-            val current = UserSettingsState(
-                preferredCountry = prefs[Keys.PREFERRED_COUNTRY] ?: "US",
-                preferredState = prefs[Keys.PREFERRED_STATE] ?: "",
-                autoDetectLocation = prefs[Keys.AUTO_DETECT_LOCATION] ?: true,
-                languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
-                themeMode = prefs[Keys.THEME_MODE] ?: "SYSTEM",
-                biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-                severeWeatherAlerts = prefs[Keys.SEVERE_WEATHER_ALERTS] ?: true,
-                breakingNewsAlerts = prefs[Keys.BREAKING_NEWS_ALERTS] ?: true,
-                dataSaverMode = prefs[Keys.DATA_SAVER] ?: false,
-                temperatureUnit = prefs[Keys.TEMPERATURE_UNIT] ?: "C",
-                quietHoursStart = prefs[Keys.QUIET_START] ?: 22,
-                quietHoursEnd = prefs[Keys.QUIET_END] ?: 7,
-                autoSyncEnabled = prefs[Keys.AUTO_SYNC_ENABLED] ?: true,
-                autoSyncIntervalMinutes = prefs[Keys.AUTO_SYNC_MIN] ?: 30,
-                lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
-                encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT] ?: "",
-                watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space",
-                uhd4kEnabled = prefs[Keys.UHD_4K_ENABLED] ?: true,
-                aiImageResolution = prefs[Keys.AI_IMAGE_RESOLUTION] ?: "4K",
-                adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true
+            val current = prefs[Keys.ENCRYPTED_SETTINGS_V2]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { decodeEncryptedSettingsJson(it) }
+                ?: UserSettingsState(
+                    preferredCountry = prefs[Keys.PREFERRED_COUNTRY] ?: "US",
+                    preferredState = prefs[Keys.PREFERRED_STATE] ?: "",
+                    autoDetectLocation = prefs[Keys.AUTO_DETECT_LOCATION] ?: true,
+                    languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
+                    themeMode = prefs[Keys.THEME_MODE] ?: "SYSTEM",
+                    biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+                    severeWeatherAlerts = prefs[Keys.SEVERE_WEATHER_ALERTS] ?: true,
+                    breakingNewsAlerts = prefs[Keys.BREAKING_NEWS_ALERTS] ?: true,
+                    dataSaverMode = prefs[Keys.DATA_SAVER] ?: false,
+                    temperatureUnit = prefs[Keys.TEMPERATURE_UNIT] ?: "C",
+                    quietHoursStart = prefs[Keys.QUIET_START] ?: 22,
+                    quietHoursEnd = prefs[Keys.QUIET_END] ?: 7,
+                    autoSyncEnabled = prefs[Keys.AUTO_SYNC_ENABLED] ?: true,
+                    autoSyncIntervalMinutes = prefs[Keys.AUTO_SYNC_MIN] ?: 30,
+                    lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
+                    encryptedAuditMarker = prefs[Keys.ENCRYPTED_AUDIT] ?: "",
+                    watchlistKeywordsCsv = prefs[Keys.WATCHLIST_KEYWORDS] ?: "AI,Climate,Markets,Space",
+                    uhd4kEnabled = prefs[Keys.UHD_4K_ENABLED] ?: true,
+                    aiImageResolution = prefs[Keys.AI_IMAGE_RESOLUTION] ?: "4K",
+                    adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true,
+                    fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
+                    travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
+                    preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: ""
+                )
+
+            val updatedRaw = transform(current)
+            val updated = updatedRaw.copy(
+                quietHoursStart = updatedRaw.quietHoursStart.coerceIn(0, 23),
+                quietHoursEnd = updatedRaw.quietHoursEnd.coerceIn(0, 23),
+                autoSyncIntervalMinutes = updatedRaw.autoSyncIntervalMinutes.coerceIn(15, 240),
+                aiImageResolution = updatedRaw.aiImageResolution.uppercase().takeIf {
+                    it in setOf("1K", "2K", "4K")
+                } ?: "4K"
             )
-            val updated = transform(current)
+
             prefs[Keys.PREFERRED_COUNTRY] = updated.preferredCountry
             prefs[Keys.PREFERRED_STATE] = updated.preferredState
             prefs[Keys.AUTO_DETECT_LOCATION] = updated.autoDetectLocation
@@ -131,20 +183,30 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BREAKING_NEWS_ALERTS] = updated.breakingNewsAlerts
             prefs[Keys.DATA_SAVER] = updated.dataSaverMode
             prefs[Keys.TEMPERATURE_UNIT] = updated.temperatureUnit
-            prefs[Keys.QUIET_START] = updated.quietHoursStart.coerceIn(0, 23)
-            prefs[Keys.QUIET_END] = updated.quietHoursEnd.coerceIn(0, 23)
+            prefs[Keys.QUIET_START] = updated.quietHoursStart
+            prefs[Keys.QUIET_END] = updated.quietHoursEnd
             prefs[Keys.AUTO_SYNC_ENABLED] = updated.autoSyncEnabled
-            prefs[Keys.AUTO_SYNC_MIN] = updated.autoSyncIntervalMinutes.coerceIn(15, 240)
+            prefs[Keys.AUTO_SYNC_MIN] = updated.autoSyncIntervalMinutes
             prefs[Keys.LAST_SYNC_MILLIS] = updated.lastSyncMillis
             prefs[Keys.WATCHLIST_KEYWORDS] = updated.watchlistKeywordsCsv
             prefs[Keys.UHD_4K_ENABLED] = updated.uhd4kEnabled
-            prefs[Keys.AI_IMAGE_RESOLUTION] = updated.aiImageResolution.uppercase().takeIf {
-                it in setOf("1K", "2K", "4K")
-            } ?: "4K"
+            prefs[Keys.AI_IMAGE_RESOLUTION] = updated.aiImageResolution
             prefs[Keys.ADAPTIVE_4K_GRID] = updated.adaptive4kGridEnabled
-            // Encrypt sync audit stamp via Android Keystore AES-256-GCM
-            val encryptedStamp = BiometricSecurityManager.encryptPayload(
-                "${updated.preferredCountry}|${updated.preferredState}|${updated.languageCode}|${System.currentTimeMillis()}"
+            prefs[Keys.FX_ALERTS_ENABLED] = updated.fxAlertsEnabled
+            prefs[Keys.TRAVEL_REMINDERS_ENABLED] = updated.travelRemindersEnabled
+            prefs[Keys.PREFERRED_NEWS_CATEGORIES] = updated.preferredNewsCategoriesCsv
+
+            // Encrypt full UserSettingsState snapshot via AndroidKeyStore AES-256-GCM + AAD
+            val settingsJson = encodeSettingsJson(updated)
+            val encryptedEnvelope = BiometricSecurityManager.encryptWithAad(settingsJson, SETTINGS_AAD)
+            if (encryptedEnvelope.isNotEmpty()) {
+                prefs[Keys.ENCRYPTED_SETTINGS_V2] = encryptedEnvelope
+            }
+
+            // Encrypt sync audit stamp via Android Keystore AES-256-GCM + AAD
+            val encryptedStamp = BiometricSecurityManager.encryptWithAad(
+                "${updated.preferredCountry}|${updated.preferredState}|${updated.languageCode}|${System.currentTimeMillis()}",
+                AUDIT_AAD
             )
             if (encryptedStamp.isNotEmpty()) {
                 prefs[Keys.ENCRYPTED_AUDIT] = encryptedStamp
@@ -156,5 +218,62 @@ class PreferencesRepository(private val context: Context) {
         context.meridianDataStore.edit { prefs ->
             prefs[Keys.LAST_SYNC_MILLIS] = timestampMillis
         }
+    }
+
+    private fun encodeSettingsJson(state: UserSettingsState): String {
+        return JSONObject().apply {
+            put("preferredCountry", state.preferredCountry)
+            put("preferredState", state.preferredState)
+            put("autoDetectLocation", state.autoDetectLocation)
+            put("languageCode", state.languageCode)
+            put("themeMode", state.themeMode)
+            put("biometricLockEnabled", state.biometricLockEnabled)
+            put("severeWeatherAlerts", state.severeWeatherAlerts)
+            put("breakingNewsAlerts", state.breakingNewsAlerts)
+            put("dataSaverMode", state.dataSaverMode)
+            put("temperatureUnit", state.temperatureUnit)
+            put("quietHoursStart", state.quietHoursStart)
+            put("quietHoursEnd", state.quietHoursEnd)
+            put("autoSyncEnabled", state.autoSyncEnabled)
+            put("autoSyncIntervalMinutes", state.autoSyncIntervalMinutes)
+            put("watchlistKeywordsCsv", state.watchlistKeywordsCsv)
+            put("uhd4kEnabled", state.uhd4kEnabled)
+            put("aiImageResolution", state.aiImageResolution)
+            put("adaptive4kGridEnabled", state.adaptive4kGridEnabled)
+            put("fxAlertsEnabled", state.fxAlertsEnabled)
+            put("travelRemindersEnabled", state.travelRemindersEnabled)
+            put("preferredNewsCategoriesCsv", state.preferredNewsCategoriesCsv)
+        }.toString()
+    }
+
+    private fun decodeEncryptedSettingsJson(encryptedBlob: String): UserSettingsState? {
+        val raw = BiometricSecurityManager.decryptWithAad(encryptedBlob, SETTINGS_AAD)
+        if (raw.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            UserSettingsState(
+                preferredCountry = obj.optString("preferredCountry", "US").ifBlank { "US" },
+                preferredState = obj.optString("preferredState", ""),
+                autoDetectLocation = obj.optBoolean("autoDetectLocation", true),
+                languageCode = obj.optString("languageCode", "en").ifBlank { "en" },
+                themeMode = obj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
+                biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false),
+                severeWeatherAlerts = obj.optBoolean("severeWeatherAlerts", true),
+                breakingNewsAlerts = obj.optBoolean("breakingNewsAlerts", true),
+                dataSaverMode = obj.optBoolean("dataSaverMode", false),
+                temperatureUnit = obj.optString("temperatureUnit", "C").ifBlank { "C" },
+                quietHoursStart = obj.optInt("quietHoursStart", 22).coerceIn(0, 23),
+                quietHoursEnd = obj.optInt("quietHoursEnd", 7).coerceIn(0, 23),
+                autoSyncEnabled = obj.optBoolean("autoSyncEnabled", true),
+                autoSyncIntervalMinutes = obj.optInt("autoSyncIntervalMinutes", 30).coerceIn(15, 240),
+                watchlistKeywordsCsv = obj.optString("watchlistKeywordsCsv", "AI,Climate,Markets,Space"),
+                uhd4kEnabled = obj.optBoolean("uhd4kEnabled", true),
+                aiImageResolution = obj.optString("aiImageResolution", "4K").ifBlank { "4K" },
+                adaptive4kGridEnabled = obj.optBoolean("adaptive4kGridEnabled", true),
+                fxAlertsEnabled = obj.optBoolean("fxAlertsEnabled", true),
+                travelRemindersEnabled = obj.optBoolean("travelRemindersEnabled", true),
+                preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", "")
+            )
+        }.getOrNull()
     }
 }

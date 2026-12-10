@@ -994,7 +994,7 @@ fun SqlAndCloudDatabaseInspectorCard(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Room SQLite (v5 • 5 Relational Tables) + Firebase Firestore & Auth",
+                            text = "Room SQLite (v8 • 7 Relational Tables + AES-256-GCM Vault) + Firestore E2E Sync",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1034,11 +1034,23 @@ fun SqlAndCloudDatabaseInspectorCard(
                 )
             }
 
-            SqlTableCountTile(
-                tableName = "daily_news_digests (Morning AI Editions)",
-                rowCount = sqlStats.dailyNewsDigestsCount,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SqlTableCountTile(
+                    tableName = "daily_news_digests",
+                    rowCount = sqlStats.dailyNewsDigestsCount,
+                    modifier = Modifier.weight(1f)
+                )
+                SqlTableCountTile(
+                    tableName = "encrypted_ingestion_vault",
+                    rowCount = sqlStats.encryptedVaultCount,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sql_encrypted_vault_count_tile")
+                )
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 
@@ -1060,9 +1072,9 @@ fun SqlAndCloudDatabaseInspectorCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isSignedIn) {
-                            "Firestore Sync & Google Auth Active (${userEmail ?: "Authenticated"})"
+                            "E2E Encrypted Firestore Vault Active (AES-256-GCM HKDF • ${userEmail ?: "Authenticated"})"
                         } else {
-                            "Local SQLite Active • Sign in with Google above to mirror to Firestore"
+                            "Local AES-256-GCM Vault Active • Sign in with Google to sync encrypted profile & bookmarks"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -468,6 +468,42 @@ fun SettingsScreen(
                             }
                         )
 
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        SettingsSwitchItem(
+                            title = stringResource(R.string.settings_fx_alerts_title),
+                            subtitle = stringResource(R.string.settings_fx_alerts_subtitle),
+                            checked = settings.fxAlertsEnabled,
+                            switchTestTag = "settings_toggle_fx_alerts",
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    runWithNotificationPermission {
+                                        onUpdateSetting { it.copy(fxAlertsEnabled = true) }
+                                    }
+                                } else {
+                                    onUpdateSetting { it.copy(fxAlertsEnabled = false) }
+                                }
+                            }
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        SettingsSwitchItem(
+                            title = stringResource(R.string.settings_travel_reminders_title),
+                            subtitle = stringResource(R.string.settings_travel_reminders_subtitle),
+                            checked = settings.travelRemindersEnabled,
+                            switchTestTag = "settings_toggle_travel_reminders",
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    runWithNotificationPermission {
+                                        onUpdateSetting { it.copy(travelRemindersEnabled = true) }
+                                    }
+                                } else {
+                                    onUpdateSetting { it.copy(travelRemindersEnabled = false) }
+                                }
+                            }
+                        )
+
                         Text(
                             text = stringResource(R.string.settings_quiet_hours_label),
                             style = MaterialTheme.typography.labelLarge

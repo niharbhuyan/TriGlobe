@@ -504,7 +504,13 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("category_chip_World").assertExists()
+    composeTestRule.onNodeWithTag("category_filter_row")
+      .performScrollToNode(hasTestTag("category_chip_Tech"))
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("category_chip_Tech").assertExists()
+    composeTestRule.onNodeWithTag("category_filter_row")
+      .performScrollToNode(hasTestTag("category_chip_Science"))
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("category_chip_Science").assertExists()
     composeTestRule.onNodeWithTag("category_filter_row")
       .performScrollToNode(hasTestTag("category_chip_Environment"))
@@ -1825,8 +1831,479 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("executive_4k_poster_exporter_card").assertExists()
     composeTestRule.onNodeWithTag("poster_style_briefing").assertExists().performClick()
   }
+
+  @Test
+  fun `dynamic world clock dashboard widget renders multi-zone clocks with automatic DST detection and transition previews`() {
+    // 1. Verify DST detection across Northern Hemisphere, Southern Hemisphere, Fixed UTC, and half-hour zones
+    val julySummerUtcMillis = 1783684800000L // July 2026
+    val decWinterUtcMillis = 1796817600000L // December 2026
+
+    val nySummer = com.example.util.WorldClockFormatter.inspectDstAdjustment("America/New_York", julySummerUtcMillis)
+    assertTrue(nySummer.observesDst)
+    assertTrue(nySummer.isCurrentlyInDst)
+    assertEquals("UTC-4", nySummer.currentOffsetLabel)
+    assertTrue(nySummer.nextTransitionLabel.startsWith("Fall Back"))
+
+    val nyWinter = com.example.util.WorldClockFormatter.inspectDstAdjustment("America/New_York", decWinterUtcMillis)
+    assertFalse(nyWinter.isCurrentlyInDst)
+    assertEquals("UTC-5", nyWinter.currentOffsetLabel)
+    assertTrue(nyWinter.nextTransitionLabel.startsWith("Spring Forward"))
+
+    val sydneySummerDec = com.example.util.WorldClockFormatter.inspectDstAdjustment("Australia/Sydney", decWinterUtcMillis)
+    assertTrue(sydneySummerDec.isCurrentlyInDst)
+    assertEquals("UTC+11", sydneySummerDec.currentOffsetLabel)
+
+    val tokyoFixed = com.example.util.WorldClockFormatter.inspectDstAdjustment("Asia/Tokyo", julySummerUtcMillis)
+    assertFalse(tokyoFixed.observesDst)
+    assertFalse(tokyoFixed.isCurrentlyInDst)
+    assertEquals("UTC+9", tokyoFixed.currentOffsetLabel)
+
+    val indiaHalfHour = com.example.util.WorldClockFormatter.inspectDstAdjustment("Asia/Kolkata", julySummerUtcMillis)
+    assertFalse(indiaHalfHour.observesDst)
+    assertEquals("UTC+5:30", indiaHalfHour.currentOffsetLabel)
+
+    // 2. Verify Dynamic World Clock Dashboard Widget renders and responds to controls on Pulse Dashboard
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pulse_dashboard_list")
+      .performScrollToNode(hasTestTag("dynamic_world_clock_dashboard_widget"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dynamic_clock_primary_time").assertExists()
+    composeTestRule.onNodeWithTag("dynamic_clock_multi_zone_grid").assertExists()
+    composeTestRule.onNodeWithTag("dynamic_clock_12_24_toggle").assertExists().performClick()
+    composeTestRule.onNodeWithTag("dynamic_clock_dst_preview_180").assertExists().performClick()
+    composeTestRule.onNodeWithTag("dynamic_clock_add_zone_button").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dynamic_clock_zone_drawer").assertExists()
+    composeTestRule.onNodeWithTag("dynamic_clock_sync_widget_button").assertExists()
+    composeTestRule.onNodeWithTag("dynamic_clock_pin_widget_button").assertExists()
+  }
+
+  @Test
+  fun `biometric security manager aes-256-gcm aad rejects wrong aad and ciphertext tampering`() {
+    val secretJson = """{"token":"triglobe-secret-payload","scope":"news_weather_clock"}"""
+    val sealed = com.example.security.BiometricSecurityManager.encryptWithAad(
+      plainText = secretJson,
+      aad = "vault:NEWS_US"
+    )
+    assertTrue(sealed.startsWith("GCM2:"))
+    assertFalse(sealed.contains("triglobe-secret-payload"))
+
+    // 1. Valid AAD succeeds
+    assertEquals(
+      secretJson,
+      com.example.security.BiometricSecurityManager.decryptWithAad(sealed, "vault:NEWS_US")
+    )
+
+    // 2. Wrong AAD fails authentication tag check
+    assertEquals(
+      "",
+      com.example.security.BiometricSecurityManager.decryptWithAad(sealed, "vault:NEWS_JP")
+    )
+
+    // 3. Single-byte tamper in Base64 payload fails GCM tag verification
+    val b64 = sealed.removePrefix("GCM2:")
+    val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+    bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0xFF).toByte()
+    val tampered = "GCM2:" + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    assertEquals(
+      "",
+      com.example.security.BiometricSecurityManager.decryptWithAad(tampered, "vault:NEWS_US")
+    )
+  }
+
+  @Test
+  fun `encrypted ingestion vault helper seals news weather clock and radar into room v8 and rejects corrupted digests`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = com.example.data.local.MeridianDatabase.getInstance(context)
+    val vaultDao = db.encryptedIngestionDao()
+    vaultDao.clearAll()
+
+    val now = 1_765_000_000_000L
+    val weather = com.example.data.local.WeatherCacheEntity(
+      countryCode = "JP",
+      cityName = "Tokyo",
+      latitude = 35.6762,
+      longitude = 139.6503,
+      tempCelsius = 19.4,
+      feelsLikeCelsius = 18.9,
+      weatherCode = 2,
+      conditionLabel = "Partly Cloudy",
+      humidityPct = 61,
+      windKph = 14.5,
+      uvIndex = 4.0,
+      severeAlertTitle = null,
+      severeAlertSeverity = null,
+      hourlyTempsCsv = "18,19,20,21",
+      fetchedAtMillis = now
+    )
+    val article = com.example.data.local.CachedArticleEntity(
+      id = "art_jp_enc_1",
+      countryCode = "JP",
+      title = "Tokyo Grid Deploys Automated Sub-Minute Telemetry",
+      summary = "Encrypted edge sensors stream live atmospheric metrics.",
+      offlineBody = "Full offline article text stored securely.",
+      category = "Tech",
+      tagsCsv = "Energy,Telemetry",
+      imageUrl = null,
+      videoUrl = null,
+      sourceName = "NHK World",
+      sourceUrl = null,
+      publishedAtMillis = now,
+      fetchedAtMillis = now,
+      bookmarked = true
+    )
+    val clockSnapshot = com.example.data.remote.WorldClockSyncSnapshot(
+      zoneId = "Asia/Tokyo",
+      authoritativeUtcMillis = now + 120L,
+      clockDriftMillis = 120L,
+      utcOffsetLabel = "UTC+09:00",
+      isDstActive = false,
+      providerName = "TimeAPI.io",
+      syncedAtMillis = now
+    )
+    val radarSnapshot = com.example.data.remote.RadarManifestSnapshot(
+      host = "https://tilecache.rainviewer.com",
+      radarFrames = listOf(
+        com.example.data.remote.RadarFrameSpec(
+          timestampSec = 1_765_000_000L,
+          path = "/v2/radar/1765000000",
+          isNowcast = false,
+          layerType = com.example.data.remote.RadarLayerType.PRECIPITATION_RADAR
+        )
+      ),
+      satelliteFrames = emptyList(),
+      fetchedAtMillis = now,
+      isLive = true
+    )
+
+    assertTrue(com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreWeather(vaultDao, weather, "Open-Meteo"))
+    assertTrue(com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreNews(vaultDao, "JP", listOf(article)))
+    assertTrue(com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreClock(vaultDao, "JP", clockSnapshot))
+    assertTrue(com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreRadarManifest(vaultDao, "JP", radarSnapshot))
+
+    assertEquals(4, vaultDao.observeVaultCount().first())
+
+    val weatherEntry = vaultDao.getByKeySync("WEATHER_JP")!!
+    assertTrue(weatherEntry.encryptedPayload.startsWith("GCM2:"))
+    assertFalse(weatherEntry.encryptedPayload.contains("Tokyo"))
+    val recoveredWeather = com.example.sync.EncryptedIngestionVaultHelper.decryptWeather(weatherEntry)!!
+    assertEquals("Tokyo", recoveredWeather.cityName)
+    assertEquals(19.4, recoveredWeather.tempCelsius, 0.01)
+
+    // Digest mismatch must fail verification
+    val corruptedDigestEntry = weatherEntry.copy(payloadSha256 = "0".repeat(64))
+    org.junit.Assert.assertNull(com.example.sync.EncryptedIngestionVaultHelper.decryptWeather(corruptedDigestEntry))
+
+    val newsEntry = vaultDao.getByKeySync("NEWS_JP")!!
+    val recoveredNews = com.example.sync.EncryptedIngestionVaultHelper.decryptNewsArticles(newsEntry)!!
+    assertEquals(1, recoveredNews.size)
+    assertEquals("Tokyo Grid Deploys Automated Sub-Minute Telemetry", recoveredNews.first().title)
+
+    val clockEntry = vaultDao.getByKeySync("CLOCK_Asia_Tokyo")!!
+    val recoveredClock = com.example.sync.EncryptedIngestionVaultHelper.decryptClockSnapshot(clockEntry)!!
+    assertEquals("Asia/Tokyo", recoveredClock.zoneId)
+    assertEquals(120L, recoveredClock.clockDriftMillis)
+    assertTrue(recoveredClock.fromOfflineCache)
+  }
+
+  @Test
+  fun `world clock cache and preferences repository persist aes-256-gcm aad encrypted snapshots offline`() = runBlocking<Unit> {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. WorldClockRemoteSource encrypts fetched TimeAPI.io JSON and removes legacy plaintext keys
+    val fakeClient = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val json = """{"timeZone":"America/New_York","dstActive":true,"dateTime":"2026-07-10T12:30:00"}"""
+        okhttp3.Response.Builder()
+          .request(chain.request())
+          .protocol(okhttp3.Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body(okhttp3.ResponseBody.create(null, json))
+          .build()
+      }
+      .build()
+    val clockSource = com.example.data.remote.WorldClockRemoteSource(
+      context = context,
+      clientProvider = { fakeClient }
+    )
+    val fetched = clockSource.fetchAuthoritativeClock("America/New_York").getOrThrow()
+    assertEquals("America/New_York", fetched.zoneId)
+    assertTrue(fetched.isDstActive)
+
+    val clockPrefs = context.getSharedPreferences("triglobe_clock_sync_cache", Context.MODE_PRIVATE)
+    val rawCipher = clockPrefs.getString("encrypted_clock_snapshot_v2", "") ?: ""
+    assertTrue(rawCipher.startsWith("GCM2:"))
+    assertFalse(rawCipher.contains("America/New_York"))
+    assertFalse(clockPrefs.contains("zone_id"))
+
+    val offlineClock = com.example.data.remote.WorldClockRemoteSource(context = context).loadCachedSnapshot()
+    assertEquals("America/New_York", offlineClock.zoneId)
+    assertTrue(offlineClock.fromOfflineCache)
+
+    // 2. PreferencesRepository encrypts UserSettingsState snapshot and decrypts cleanly
+    val prefsRepo = com.example.data.local.PreferencesRepository(context)
+    val previousSettings = prefsRepo.settingsFlow.first()
+    try {
+      prefsRepo.updateSettings {
+        it.copy(
+          preferredCountry = "DE",
+          preferredState = "Berlin",
+          biometricLockEnabled = true,
+          watchlistKeywordsCsv = "Quantum,Energy"
+        )
+      }
+      val envelope = prefsRepo.readDecryptedSettingsEnvelope()!!
+      assertEquals("DE", envelope.preferredCountry)
+      assertEquals("Berlin", envelope.preferredState)
+      assertTrue(envelope.biometricLockEnabled)
+      assertEquals("Quantum,Energy", envelope.watchlistKeywordsCsv)
+    } finally {
+      prefsRepo.updateSettings { previousSettings }
+    }
+  }
+
+  @Test
+  fun `cloud vault crypto supports cross-device same-uid decryption and blocks cross-user or tampered envelopes`() {
+    val uidAlice = "firebase_uid_alice_999"
+    val uidBob = "firebase_uid_bob_777"
+
+    // 1. User settings + profile E2E encryption
+    val settings = com.example.data.local.UserSettingsState(
+      preferredCountry = "FR",
+      preferredState = "Paris",
+      languageCode = "fr",
+      themeMode = "DARK",
+      biometricLockEnabled = true,
+      watchlistKeywordsCsv = "Aerospace,AI"
+    )
+    val profileBlob = com.example.security.CloudVaultCrypto.encryptUserSettingsEnvelope(
+      userId = uidAlice,
+      settings = settings,
+      displayName = "Alice Meridian",
+      email = "alice@example.org"
+    )
+    assertTrue(profileBlob.startsWith("CGCM1:"))
+    assertFalse(profileBlob.contains("alice@example.org"))
+    assertFalse(profileBlob.contains("Paris"))
+
+    val decryptedProfile = com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(uidAlice, profileBlob)!!
+    assertEquals("Alice Meridian", decryptedProfile.displayName)
+    assertEquals("alice@example.org", decryptedProfile.email)
+    assertEquals("FR", decryptedProfile.preferredCountry)
+    assertEquals("Paris", decryptedProfile.preferredState)
+    assertTrue(decryptedProfile.biometricLockEnabled)
+
+    // Cross-user decryption fails
+    org.junit.Assert.assertNull(com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(uidBob, profileBlob))
+
+    // 2. Bookmark E2E encryption (bound to docId + uid)
+    val article = com.example.data.local.CachedArticleEntity(
+      id = "doc_bookmark_42",
+      countryCode = "FR",
+      title = "Paris Clean Fusion Milestone",
+      summary = "Encrypted cloud bookmark summary.",
+      offlineBody = "Full offline article payload protected by AEAD.",
+      category = "Science",
+      tagsCsv = "Fusion,Energy",
+      imageUrl = null,
+      videoUrl = null,
+      sourceName = "Le Monde",
+      sourceUrl = null,
+      publishedAtMillis = 1_765_000_000_000L,
+      fetchedAtMillis = 1_765_000_000_000L,
+      bookmarked = true,
+      personalNote = "Review lab paper Friday",
+      aiConciseSummary = "Concise AI brief",
+      isReadOffline = true
+    )
+    val bookmarkBlob = com.example.security.CloudVaultCrypto.encryptBookmarkEnvelope(
+      userId = uidAlice,
+      docId = "doc_bookmark_42",
+      article = article
+    )
+    assertTrue(bookmarkBlob.startsWith("CGCM1:"))
+    assertFalse(bookmarkBlob.contains("Review lab paper Friday"))
+
+    val recoveredBookmark = com.example.security.CloudVaultCrypto.decryptBookmarkEnvelope(
+      userId = uidAlice,
+      docId = "doc_bookmark_42",
+      envelope = bookmarkBlob
+    )!!
+    assertEquals("Paris Clean Fusion Milestone", recoveredBookmark.title)
+    assertEquals("Review lab paper Friday", recoveredBookmark.personalNote)
+    assertTrue(recoveredBookmark.readOffline)
+
+    // Transplanted docId or wrong UID must fail AAD check
+    org.junit.Assert.assertNull(com.example.security.CloudVaultCrypto.decryptBookmarkEnvelope(uidAlice, "other_doc", bookmarkBlob))
+    org.junit.Assert.assertNull(com.example.security.CloudVaultCrypto.decryptBookmarkEnvelope(uidBob, "doc_bookmark_42", bookmarkBlob))
+
+    // 3. Saved Location E2E encryption
+    val japan = CountryCatalog.byCode("JP")
+    val locBlob = com.example.security.CloudVaultCrypto.encryptLocationEnvelope(
+      userId = uidAlice,
+      docId = "JP",
+      country = japan,
+      order = 2
+    )
+    val recoveredLoc = com.example.security.CloudVaultCrypto.decryptLocationEnvelope(uidAlice, "JP", locBlob)!!
+    assertEquals("JP", recoveredLoc.countryCode)
+    assertEquals("Asia/Tokyo", recoveredLoc.zoneId)
+    assertEquals(2, recoveredLoc.displayOrder)
+    org.junit.Assert.assertNull(com.example.security.CloudVaultCrypto.decryptLocationEnvelope(uidBob, "JP", locBlob))
+  }
+
+  @Test
+  fun `control panel displays encrypted ingestion vault metrics and cloud e2e telemetry`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_item_control").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("sql_cloud_database_inspector_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("sql_cloud_database_inspector_card").assertExists()
+    composeTestRule.onNodeWithTag("sql_encrypted_vault_count_tile").assertExists()
+
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("technical_architecture_security_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_ingestion_encryption").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("encrypted_ingestion_vault_banner").assertExists()
+
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("admin_monitoring_card"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("admin_monitoring_card").assertExists()
+    composeTestRule.onNodeWithTag("admin_monitoring_role_badge").assertExists()
+    composeTestRule.onNodeWithTag("admin_monitoring_locked_notice").assertExists()
+
+    composeTestRule.onNodeWithTag("control_panel_list")
+      .performScrollToNode(hasTestTag("toggle_fx_alerts"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("toggle_fx_alerts").assertExists()
+    composeTestRule.onNodeWithTag("toggle_travel_reminders").assertExists()
+  }
+
+  @Test
+  fun `custom notification settings encrypt round-trip across repository and cloud vault`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = com.example.data.local.PreferencesRepository(context)
+    val previousSettings = prefsRepo.settingsFlow.first()
+    try {
+      prefsRepo.updateSettings {
+        it.copy(
+          severeWeatherAlerts = false,
+          breakingNewsAlerts = true,
+          fxAlertsEnabled = false,
+          travelRemindersEnabled = false,
+          quietHoursStart = 23,
+          quietHoursEnd = 6
+        )
+      }
+      val decryptedLocal = prefsRepo.readDecryptedSettingsEnvelope()!!
+      assertFalse(decryptedLocal.severeWeatherAlerts)
+      assertTrue(decryptedLocal.breakingNewsAlerts)
+      assertFalse(decryptedLocal.fxAlertsEnabled)
+      assertFalse(decryptedLocal.travelRemindersEnabled)
+      assertEquals(23, decryptedLocal.quietHoursStart)
+      assertEquals(6, decryptedLocal.quietHoursEnd)
+
+      val latest = prefsRepo.settingsFlow.first()
+      val uid = "firebase_uid_notify_sync_101"
+      val cloudEnvelope = com.example.security.CloudVaultCrypto.encryptUserSettingsEnvelope(
+        userId = uid,
+        settings = latest,
+        displayName = "Notify Sync",
+        email = "notify@example.org"
+      )
+      val decryptedCloud = com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(uid, cloudEnvelope)!!
+      assertFalse(decryptedCloud.severeWeatherAlerts)
+      assertTrue(decryptedCloud.breakingNewsAlerts)
+      assertFalse(decryptedCloud.fxAlertsEnabled)
+      assertFalse(decryptedCloud.travelRemindersEnabled)
+      assertEquals(23, decryptedCloud.quietHoursStart)
+      assertEquals(6, decryptedCloud.quietHoursEnd)
+
+      // Quiet hours disabled (0 == 0) must allow alerts 24/7
+      val alwaysOnSettings = latest.copy(quietHoursStart = 0, quietHoursEnd = 0)
+      assertFalse(com.example.sync.AlertNotificationManager.isInQuietHours(alwaysOnSettings))
+    } finally {
+      prefsRepo.updateSettings { previousSettings }
+    }
+  }
+
+  @Test
+  fun `world news category customization supports Politics Finance Tech Environment and encrypted sync`() = runBlocking<Unit> {
+    assertTrue(CountryCatalog.categories.contains("Politics"))
+    assertTrue(CountryCatalog.categories.contains("Finance"))
+    assertTrue(CountryCatalog.categories.contains("Environment"))
+    assertTrue(CountryCatalog.categories.contains("Tech"))
+    assertEquals("Technology", CountryCatalog.displayLabel("Tech"))
+    assertEquals(
+      listOf("Politics", "Tech", "Environment", "Finance"),
+      CountryCatalog.parsePreferredCategoriesCsv("Politics,Technology,Environment,Finance")
+    )
+    assertTrue(CountryCatalog.categoryMatches("Technology", "Tech"))
+    assertTrue(CountryCatalog.categoryMatches("Markets", "Finance"))
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = com.example.data.local.PreferencesRepository(context)
+    val previousSettings = prefsRepo.settingsFlow.first()
+    try {
+      prefsRepo.updateSettings {
+        it.copy(preferredNewsCategoriesCsv = "Politics,Tech,Environment,Finance")
+      }
+      val localEnvelope = prefsRepo.readDecryptedSettingsEnvelope()!!
+      assertEquals("Politics,Tech,Environment,Finance", localEnvelope.preferredNewsCategoriesCsv)
+      assertEquals(
+        listOf("Politics", "Tech", "Environment", "Finance"),
+        localEnvelope.preferredNewsCategories()
+      )
+
+      val uid = "firebase_uid_feed_custom_202"
+      val cloudBlob = com.example.security.CloudVaultCrypto.encryptUserSettingsEnvelope(
+        userId = uid,
+        settings = localEnvelope,
+        displayName = "Feed Reader",
+        email = "feed@example.org"
+      )
+      val decryptedCloud = com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(uid, cloudBlob)!!
+      assertEquals("Politics,Tech,Environment,Finance", decryptedCloud.preferredNewsCategoriesCsv)
+
+      // Reset before Compose interaction so UI test starts from default All Topics
+      prefsRepo.updateSettings { it.copy(preferredNewsCategoriesCsv = "") }
+
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("pulse_dashboard_list")
+        .performScrollToNode(hasTestTag("category_filter_row"))
+      composeTestRule.waitForIdle()
+
+      composeTestRule.onNodeWithTag("category_filter_row")
+        .performScrollToNode(hasTestTag("category_chip_Politics"))
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("category_chip_Politics").assertExists()
+      composeTestRule.onNodeWithTag("category_filter_row")
+        .performScrollToNode(hasTestTag("category_chip_Finance"))
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("category_chip_Finance").assertExists()
+
+      composeTestRule.onNodeWithTag("customize_news_feed_button").assertExists().performClick()
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("customize_news_feed_dialog").assertExists()
+      composeTestRule.onNodeWithTag("preset_core_brief_button").performClick()
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("save_custom_feed_button").performClick()
+      composeTestRule.waitForIdle()
+
+      composeTestRule.onNodeWithTag("custom_feed_summary_banner").assertExists()
+      composeTestRule.onNodeWithTag("category_filter_row")
+        .performScrollToNode(hasTestTag("category_chip_My Feed"))
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("category_chip_My Feed").assertExists()
+    } finally {
+      prefsRepo.updateSettings { previousSettings }
+    }
+  }
 }
-
-
-
-

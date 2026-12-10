@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,12 +33,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Eco
@@ -56,10 +61,13 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,6 +79,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
@@ -78,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -183,6 +193,7 @@ fun PulseDashboardScreen(
     onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit = { _, _ -> },
     onUpdateWatchlistKeywords: (List<String>) -> Unit = {},
     onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit = {},
+    onSaveCustomNewsFeed: (List<String>) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)? = null,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
     onGenerateWeatherInsight: (Boolean) -> Unit = {}
@@ -241,6 +252,7 @@ fun PulseDashboardScreen(
                     onVoteArticlePoll = onVoteArticlePoll,
                     onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
                     onUpdateSetting = onUpdateSetting,
+                    onSaveCustomNewsFeed = onSaveCustomNewsFeed,
                     onBuildMorningAnchorScript = onBuildMorningAnchorScript,
                     weatherInsightState = weatherInsightState,
                     onGenerateWeatherInsight = onGenerateWeatherInsight
@@ -324,6 +336,7 @@ fun PulseDashboardScreen(
             onVoteArticlePoll = onVoteArticlePoll,
             onUpdateWatchlistKeywords = onUpdateWatchlistKeywords,
             onUpdateSetting = onUpdateSetting,
+            onSaveCustomNewsFeed = onSaveCustomNewsFeed,
             onBuildMorningAnchorScript = onBuildMorningAnchorScript,
             weatherInsightState = weatherInsightState,
             onGenerateWeatherInsight = onGenerateWeatherInsight
@@ -394,6 +407,7 @@ private fun DashboardFeedColumn(
     onVoteArticlePoll: (CachedArticleEntity, Int) -> Unit,
     onUpdateWatchlistKeywords: (List<String>) -> Unit,
     onUpdateSetting: ((UserSettingsState) -> UserSettingsState) -> Unit = {},
+    onSaveCustomNewsFeed: (List<String>) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)?,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
     onGenerateWeatherInsight: (Boolean) -> Unit = {}
@@ -407,8 +421,12 @@ private fun DashboardFeedColumn(
     val statesForCountry = remember(filterState.selectedCountryCode) {
         CountryCatalog.statesForCountry(filterState.selectedCountryCode)
     }
+    val preferredCategories = remember(settings.preferredNewsCategoriesCsv) {
+        settings.preferredNewsCategories()
+    }
     var showDirectoryDialog by remember { mutableStateOf(false) }
     var showWorldAzAtlas by remember { mutableStateOf(false) }
+    var showCustomizeFeedDialog by remember { mutableStateOf(false) }
     var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val (liveTime, _, _) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
     val tempDisplay = weather?.let {
@@ -439,6 +457,17 @@ private fun DashboardFeedColumn(
         ShareArticleBottomSheet(
             article = articleToShare,
             onDismiss = { sharingArticle = null }
+        )
+    }
+
+    if (showCustomizeFeedDialog) {
+        CustomizeNewsFeedDialog(
+            initialSelected = preferredCategories,
+            onSave = { selected ->
+                showCustomizeFeedDialog = false
+                onSaveCustomNewsFeed(selected)
+            },
+            onDismiss = { showCustomizeFeedDialog = false }
         )
     }
 
@@ -731,6 +760,18 @@ private fun DashboardFeedColumn(
             )
         }
 
+        // 4a. Dynamic Multi-Zone World Clock Dashboard Widget with Automatic DST Adjustments
+        item {
+            com.example.ui.components.DynamicWorldClockDashboardWidget(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                allWeather = allWeather,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = nowMillis,
+                onSelectCountry = onSelectCountry
+            )
+        }
+
         // 4b. Hands-Free Audio News Radio (Text-to-Speech Briefing & Headline Player)
         item {
             AudioBriefingRadioBar(
@@ -906,27 +947,55 @@ private fun DashboardFeedColumn(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = androidx.compose.ui.res.stringResource(id = R.string.news_feed_header),
+                            text = stringResource(id = R.string.news_feed_header),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.semantics { heading() }
                         )
                         Text(
-                            text = "${activeCountry.name} • ${filterState.selectedCategory} (${articles.size})",
+                            text = "${activeCountry.name} • ${CountryCatalog.displayLabel(filterState.selectedCategory)} (${articles.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
-                    if (filterState.selectedCategory != "All") {
-                        TextButton(
-                            onClick = { onSelectCategory("All") },
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (filterState.selectedCategory != "All") {
+                            TextButton(
+                                onClick = { onSelectCategory("All") },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clear_category_filter_button")
+                            ) {
+                                Text("All Topics")
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { showCustomizeFeedDialog = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("clear_category_filter_button")
+                                .testTag("customize_news_feed_button")
                         ) {
-                            Text("All Topics")
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = stringResource(id = R.string.news_customize_feed_action),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (preferredCategories.isEmpty()) {
+                                    stringResource(id = R.string.news_customize_feed_action)
+                                } else {
+                                    "Feed (${preferredCategories.size})"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                     }
                 }
@@ -955,24 +1024,27 @@ private fun DashboardFeedColumn(
                         .testTag("news_search_input")
                 )
 
+                val displayCategories = remember(preferredCategories) {
+                    if (preferredCategories.isNotEmpty()) {
+                        listOf(CountryCatalog.MY_FEED_CATEGORY) + CountryCatalog.categories
+                    } else {
+                        CountryCatalog.categories
+                    }
+                }
+
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("category_filter_row")
                 ) {
-                    items(CountryCatalog.categories, key = { it }) { category ->
+                    items(displayCategories, key = { it }) { category ->
                         val selected = filterState.selectedCategory.equals(category, ignoreCase = true)
-                        val categoryIcon = when (category) {
-                            "World" -> Icons.Filled.Public
-                            "Tech" -> Icons.Filled.Memory
-                            "Science" -> Icons.Filled.Science
-                            "Environment" -> Icons.Filled.Eco
-                            "Business" -> Icons.AutoMirrored.Filled.TrendingUp
-                            "Weather" -> Icons.Filled.WbSunny
-                            "Health" -> Icons.Filled.HealthAndSafety
-                            "Sports" -> Icons.Filled.SportsSoccer
-                            else -> Icons.Filled.DynamicFeed
+                        val categoryIcon = newsCategoryIcon(category)
+                        val chipLabel = if (category == CountryCatalog.MY_FEED_CATEGORY) {
+                            "My Feed (${preferredCategories.size})"
+                        } else {
+                            CountryCatalog.displayLabel(category)
                         }
                         FilterChip(
                             selected = selected,
@@ -986,7 +1058,7 @@ private fun DashboardFeedColumn(
                             },
                             label = {
                                 Text(
-                                    text = category,
+                                    text = chipLabel,
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             },
@@ -999,6 +1071,41 @@ private fun DashboardFeedColumn(
                                 .minimumInteractiveComponentSize()
                                 .testTag("category_chip_$category")
                         )
+                    }
+                }
+
+                if (preferredCategories.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_feed_summary_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "My Feed: ${preferredCategories.joinToString(" • ") { CountryCatalog.displayLabel(it) }}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { showCustomizeFeedDialog = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("edit_custom_feed_inline_button")
+                            ) {
+                                Text("Edit")
+                            }
+                        }
                     }
                 }
 
@@ -1046,10 +1153,13 @@ private fun DashboardFeedColumn(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.height(10.dp))
+                        val displayCat = CountryCatalog.displayLabel(filterState.selectedCategory)
                         Text(
                             text = when {
-                                filterState.isRefreshing -> "Fetching ${filterState.selectedCategory} stories for ${activeCountry.name}…"
-                                filterState.selectedCategory != "All" -> "No ${filterState.selectedCategory} stories cached yet."
+                                filterState.isRefreshing -> "Fetching $displayCat stories for ${activeCountry.name}…"
+                                filterState.selectedCategory == CountryCatalog.MY_FEED_CATEGORY ->
+                                    "No stories cached yet for your customized topics."
+                                filterState.selectedCategory != "All" -> "No $displayCat stories cached yet."
                                 else -> "No stories match your current filter."
                             },
                             style = MaterialTheme.typography.titleMedium
@@ -1062,13 +1172,23 @@ private fun DashboardFeedColumn(
                         )
                         if (filterState.selectedCategory != "All") {
                             Spacer(modifier = Modifier.height(8.dp))
-                            TextButton(
-                                onClick = { onSelectCategory("All") },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("reset_category_filter_button")
-                            ) {
-                                Text("Show All Categories")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (filterState.selectedCategory == CountryCatalog.MY_FEED_CATEGORY) {
+                                    OutlinedButton(
+                                        onClick = { showCustomizeFeedDialog = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Text("Edit Topics")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { onSelectCategory("All") },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("reset_category_filter_button")
+                                ) {
+                                    Text("Show All Categories")
+                                }
                             }
                         }
                     }
@@ -2014,7 +2134,7 @@ private fun EditorialArticleCard(
                         }
                     }
                     Text(
-                        text = article.category.uppercase(),
+                        text = CountryCatalog.displayLabel(article.category).uppercase(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -2129,4 +2249,149 @@ private fun EditorialArticleCard(
             }
         }
     }
+}
+
+private fun newsCategoryIcon(category: String) = when (category) {
+    CountryCatalog.MY_FEED_CATEGORY -> Icons.Filled.AutoAwesome
+    "World" -> Icons.Filled.Public
+    "Politics" -> Icons.Filled.AccountBalance
+    "Tech", "Technology" -> Icons.Filled.Memory
+    "Environment" -> Icons.Filled.Eco
+    "Finance" -> Icons.Filled.AttachMoney
+    "Science" -> Icons.Filled.Science
+    "Business" -> Icons.AutoMirrored.Filled.TrendingUp
+    "Weather" -> Icons.Filled.WbSunny
+    "Health" -> Icons.Filled.HealthAndSafety
+    "Sports" -> Icons.Filled.SportsSoccer
+    else -> Icons.Filled.DynamicFeed
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomizeNewsFeedDialog(
+    initialSelected: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val allCategories = CountryCatalog.customizableFeedCategories
+    var selectedTopics by remember(initialSelected) {
+        mutableStateOf(
+            if (initialSelected.isEmpty()) allCategories else initialSelected
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("customize_news_feed_dialog"),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(id = R.string.news_customize_dialog_title))
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(id = R.string.news_customize_dialog_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            selectedTopics = listOf("Politics", "Tech", "Environment", "Finance")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("preset_core_brief_button")
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.news_customize_preset_core),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { selectedTopics = allCategories },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("preset_all_topics_button")
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.news_customize_select_all),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    allCategories.forEach { category ->
+                        val isSelected = selectedTopics.any { it.equals(category, ignoreCase = true) }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedTopics = if (isSelected) {
+                                    selectedTopics.filterNot { it.equals(category, ignoreCase = true) }
+                                } else {
+                                    selectedTopics + category
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Filled.Check else newsCategoryIcon(category),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(CountryCatalog.displayLabel(category)) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("customize_cat_chip_$category")
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val effective = if (selectedTopics.size >= allCategories.size) {
+                        emptyList()
+                    } else {
+                        selectedTopics
+                    }
+                    onSave(effective)
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("save_custom_feed_button")
+            ) {
+                Text(stringResource(id = R.string.news_customize_save))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("cancel_custom_feed_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

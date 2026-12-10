@@ -11,6 +11,7 @@ import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.CountryCatalog
+import com.example.data.local.CountryInfo
 import com.example.data.local.MeridianDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.util.WorldClockFormatter
@@ -19,14 +20,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.TimeZone
 
 class TriGlobeWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_WIDGET_REFRESH) {
-            com.example.sync.AutoSyncWorker.enqueueImmediateSync(context.applicationContext)
-            refreshAllWidgets(context.applicationContext)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(WIDGET_PREFS_NAME, Context.MODE_PRIVATE)
+        when (intent.action) {
+            ACTION_WIDGET_REFRESH -> {
+                com.example.sync.AutoSyncWorker.enqueueImmediateSync(appCtx)
+                refreshAllWidgets(appCtx)
+            }
+            ACTION_TOGGLE_FORMAT -> {
+                val current = prefs.getBoolean(KEY_USE_12H, false)
+                prefs.edit().putBoolean(KEY_USE_12H, !current).apply()
+                refreshAllWidgets(appCtx)
+            }
+            ACTION_CYCLE_ZONES -> {
+                val page = prefs.getInt(KEY_ZONE_PAGE, 0)
+                prefs.edit().putInt(KEY_ZONE_PAGE, (page + 1) % 3).apply()
+                refreshAllWidgets(appCtx)
+            }
         }
     }
 
@@ -47,6 +64,12 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_REFRESH = "com.example.widget.ACTION_WIDGET_REFRESH"
+        const val ACTION_TOGGLE_FORMAT = "com.example.widget.ACTION_TOGGLE_FORMAT"
+        const val ACTION_CYCLE_ZONES = "com.example.widget.ACTION_CYCLE_ZONES"
+
+        private const val WIDGET_PREFS_NAME = "triglobe_widget_prefs"
+        private const val KEY_USE_12H = "use_12h_format"
+        private const val KEY_ZONE_PAGE = "zone_page_index"
 
         fun refreshAllWidgets(context: Context) {
             runCatching {
@@ -60,12 +83,28 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        private fun buildDayShiftTag(baseZoneId: String, targetZoneId: String, nowMillis: Long): String {
+            val baseCal = Calendar.getInstance(TimeZone.getTimeZone(baseZoneId)).apply { timeInMillis = nowMillis }
+            val targetCal = Calendar.getInstance(TimeZone.getTimeZone(targetZoneId)).apply { timeInMillis = nowMillis }
+            val baseYearDay = baseCal.get(Calendar.YEAR) * 400 + baseCal.get(Calendar.DAY_OF_YEAR)
+            val targetYearDay = targetCal.get(Calendar.YEAR) * 400 + targetCal.get(Calendar.DAY_OF_YEAR)
+            return when {
+                targetYearDay > baseYearDay -> "+1d"
+                targetYearDay < baseYearDay -> "-1d"
+                else -> "Today"
+            }
+        }
+
         private suspend fun updateWidgetsInternal(
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetIds: IntArray
         ) {
             val appCtx = context.applicationContext
+            val widgetPrefs = appCtx.getSharedPreferences(WIDGET_PREFS_NAME, Context.MODE_PRIVATE)
+            val use12Hour = widgetPrefs.getBoolean(KEY_USE_12H, false)
+            val zonePage = widgetPrefs.getInt(KEY_ZONE_PAGE, 0)
+
             val settings = runCatching { PreferencesRepository(appCtx).settingsFlow.first() }
                 .getOrNull()
             val tempUnit = settings?.temperatureUnit ?: "C"
@@ -87,33 +126,48 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
 
             val now = System.currentTimeMillis()
             val primaryWeather = weatherByCode[primaryCountry.code]
-            val (primaryTime, _, primaryOffset) = WorldClockFormatter.formatClock(primaryCountry.zoneId, now)
+            val (primaryTime, primaryDate, _) = WorldClockFormatter.formatClockCompact(
+                zoneId = primaryCountry.zoneId,
+                epochMillis = now,
+                use12Hour = use12Hour
+            )
+            val primaryDst = WorldClockFormatter.inspectDstAdjustment(primaryCountry.zoneId, now)
 
-            val secondaryClock = pinned.firstOrNull { !it.countryCode.equals(primaryCountry.code, ignoreCase = true) }
-            val secondaryCountry = if (secondaryClock != null) {
-                CountryCatalog.byCode(secondaryClock.countryCode)
-            } else {
-                CountryCatalog.byCode(if (primaryCountry.code == "GB") "JP" else "GB")
+            // Assemble curated + pinned international zone pool (excluding primary)
+            val zonePool = mutableListOf<CountryInfo>()
+            pinned.forEach { clk ->
+                val c = CountryCatalog.byCode(clk.countryCode).copy(
+                    capitalCity = clk.cityName,
+                    zoneId = clk.zoneId
+                )
+                if (c.zoneId != primaryCountry.zoneId && zonePool.none { it.zoneId == c.zoneId }) {
+                    zonePool.add(c)
+                }
             }
-            val (secondaryTime, _, _) = WorldClockFormatter.formatClock(secondaryCountry.zoneId, now)
-            val secondaryWeather = weatherByCode[secondaryCountry.code]
+            listOf("GB", "JP", "DE", "AU", "IN", "AE", "SG", "BR", "US").forEach { code ->
+                val c = CountryCatalog.byCode(code)
+                if (c.zoneId != primaryCountry.zoneId && zonePool.none { it.zoneId == c.zoneId }) {
+                    zonePool.add(c)
+                }
+            }
+
+            val startIndex = if (zonePool.size > 4) (zonePage * 2) % zonePool.size else 0
+            val visibleZones = (0 until 4).map { idx ->
+                zonePool[(startIndex + idx) % zonePool.size]
+            }
 
             val primaryCityLabel = "${primaryCountry.flagEmoji} ${primaryCountry.capitalCity}"
             val primaryWeatherLabel = if (primaryWeather != null) {
-                "${WorldClockFormatter.formatTemperature(primaryWeather.tempCelsius, tempUnit)} • ${primaryWeather.conditionLabel} ($primaryOffset)"
+                "${WorldClockFormatter.formatTemperature(primaryWeather.tempCelsius, tempUnit)} • ${primaryWeather.conditionLabel} • $primaryDate"
             } else {
-                "${primaryCountry.name} • $primaryOffset"
+                "${primaryCountry.name} • $primaryDate"
             }
-
-            val secondaryWeatherPart = secondaryWeather?.let {
-                " • ${WorldClockFormatter.formatTemperature(it.tempCelsius, tempUnit)}"
-            }.orEmpty()
-            val secondaryCityLabel = "${secondaryCountry.flagEmoji} ${secondaryCountry.capitalCity}$secondaryWeatherPart"
+            val primaryDstBadge = "${primaryDst.currentOffsetLabel} (${primaryDst.zoneAbbreviation}) • ${primaryDst.statusBadge}"
 
             val syncLabel = if ((settings?.lastSyncMillis ?: 0L) > 0L) {
                 WorldClockFormatter.relativeTime(settings!!.lastSyncMillis)
             } else {
-                "Offline Ready"
+                "Auto-DST"
             }
             val headlineLabel = if (!topHeadline.isNullOrBlank()) {
                 "News: $topHeadline"
@@ -132,27 +186,69 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val refreshIntent = Intent(appCtx, TriGlobeWidgetProvider::class.java).apply {
-                action = ACTION_WIDGET_REFRESH
-            }
             val refreshPendingIntent = PendingIntent.getBroadcast(
                 appCtx,
                 7702,
-                refreshIntent,
+                Intent(appCtx, TriGlobeWidgetProvider::class.java).apply { action = ACTION_WIDGET_REFRESH },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val formatPendingIntent = PendingIntent.getBroadcast(
+                appCtx,
+                7703,
+                Intent(appCtx, TriGlobeWidgetProvider::class.java).apply { action = ACTION_TOGGLE_FORMAT },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val cyclePendingIntent = PendingIntent.getBroadcast(
+                appCtx,
+                7704,
+                Intent(appCtx, TriGlobeWidgetProvider::class.java).apply { action = ACTION_CYCLE_ZONES },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val zoneViewIds = listOf(
+                Triple(R.id.widget_zone_1_city, R.id.widget_zone_1_time, R.id.widget_zone_1_meta),
+                Triple(R.id.widget_zone_2_city, R.id.widget_zone_2_time, R.id.widget_zone_2_meta),
+                Triple(R.id.widget_zone_3_city, R.id.widget_zone_3_time, R.id.widget_zone_3_meta),
+                Triple(R.id.widget_zone_4_city, R.id.widget_zone_4_time, R.id.widget_zone_4_meta)
             )
 
             appWidgetIds.forEach { widgetId ->
                 val views = RemoteViews(appCtx.packageName, R.layout.widget_triglobe_pulse).apply {
                     setOnClickPendingIntent(R.id.widget_root_container, pendingIntent)
                     setOnClickPendingIntent(R.id.widget_refresh_button, refreshPendingIntent)
+                    setOnClickPendingIntent(R.id.widget_format_toggle_button, formatPendingIntent)
+                    setOnClickPendingIntent(R.id.widget_cycle_zones_button, cyclePendingIntent)
+
                     setTextViewText(R.id.widget_sync_stamp, syncLabel)
+                    setTextViewText(R.id.widget_format_toggle_button, if (use12Hour) "12H" else "24H")
                     setTextViewText(R.id.widget_primary_city, primaryCityLabel)
                     setTextViewText(R.id.widget_primary_weather, primaryWeatherLabel)
-                    setTextViewText(R.id.widget_primary_time, primaryTime.take(5))
-                    setTextViewText(R.id.widget_secondary_city, secondaryCityLabel)
-                    setTextViewText(R.id.widget_secondary_time, secondaryTime.take(5))
+                    setTextViewText(R.id.widget_primary_time, primaryTime)
+                    setTextViewText(R.id.widget_primary_dst_badge, primaryDstBadge)
                     setTextViewText(R.id.widget_top_headline, headlineLabel)
+
+                    visibleZones.forEachIndexed { index, zoneCountry ->
+                        val (cityId, timeId, metaId) = zoneViewIds[index]
+                        val (zTime, _, _) = WorldClockFormatter.formatClockCompact(
+                            zoneId = zoneCountry.zoneId,
+                            epochMillis = now,
+                            use12Hour = use12Hour
+                        )
+                        val zDst = WorldClockFormatter.inspectDstAdjustment(zoneCountry.zoneId, now)
+                        val dayShift = buildDayShiftTag(primaryCountry.zoneId, zoneCountry.zoneId, now)
+                        val zWeather = weatherByCode[zoneCountry.code]?.let {
+                            " • ${WorldClockFormatter.formatTemperature(it.tempCelsius, tempUnit)}"
+                        }.orEmpty()
+                        val dstShort = when {
+                            zDst.isCurrentlyInDst -> "DST"
+                            zDst.observesDst -> "STD"
+                            else -> "UTC"
+                        }
+                        setTextViewText(cityId, "${zoneCountry.flagEmoji} ${zoneCountry.capitalCity}")
+                        setTextViewText(timeId, zTime)
+                        setTextViewText(metaId, "${zDst.currentOffsetLabel} $dstShort • $dayShift$zWeather")
+                    }
+
                     if (severeAlert != null) {
                         setViewVisibility(R.id.widget_alert_banner, View.VISIBLE)
                         setTextViewText(R.id.widget_alert_banner, "Alert: $severeAlert")

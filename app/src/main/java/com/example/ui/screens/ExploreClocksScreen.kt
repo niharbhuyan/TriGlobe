@@ -462,6 +462,19 @@ fun ExploreClocksScreen(
             )
         }
 
+        // Dynamic Multi-Zone World Clock Dashboard Widget with Auto-DST Adjustments
+        item {
+            com.example.ui.components.DynamicWorldClockDashboardWidget(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                allWeather = allWeather,
+                tempUnit = tempUnit,
+                nowMillis = nowMillis,
+                onSelectCountry = onSelectCountry,
+                onTogglePinCity = onTogglePin
+            )
+        }
+
         // Saved Multi-City World Clocks & Interactive Time-Zone Converter Suite
         item {
             com.example.ui.components.SavedWorldClocksAndConverterCard(

@@ -44,10 +44,10 @@ object BiometricSecurityManager {
             protectionGuarantee = "Blocks cleartext downgrade, MITM tampering, and unauthorized API quota replay"
         ),
         EncryptionProtocolSpec(
-            layer = "Data at Rest (On-Device Sensitive Vault)",
-            cipherSuite = "AES-256-GCM (NoPadding • 96-bit unique IV • 128-bit auth tag)",
+            layer = "Data at Rest (Ingestion Cache & Sensitive Vault)",
+            cipherSuite = "AES-256-GCM (NoPadding • 96-bit unique IV • 128-bit auth tag + AAD)",
             keyManagement = "Hardware-backed AndroidKeyStore (StrongBox preferred with TEE fallback; non-exportable key material)",
-            protectionGuarantee = "Authenticated encryption for Travel Journal notes & sensitive session tokens; tamper detection via GCM tag"
+            protectionGuarantee = "Encrypts incoming News, Weather & Clock snapshots immediately on receipt, plus settings, MFA secrets & journals"
         ),
         EncryptionProtocolSpec(
             layer = "Biometric Hardware Binding (Class 3 Strong)",
@@ -56,12 +56,18 @@ object BiometricSecurityManager {
             protectionGuarantee = "Cryptographic operations unlock only after hardware-verified biometric assertion (AAL2/AAL3)"
         ),
         EncryptionProtocolSpec(
-            layer = "Cloud Persistence & Identity (Firestore + OIDC)",
-            cipherSuite = "Google Cloud AES-256 Server-Side Encryption + OAuth 2.0 / OIDC JWT",
-            keyManagement = "Jetpack CredentialManager Google Sign-In + Firestore Zero-Trust RBAC Rules (per-UID isolation)",
-            protectionGuarantee = "Strict owner-scoped reads/writes, immutable audit timestamps, and server-verified Admin RBAC grants"
+            layer = "Cross-Device Cloud Sync (Firestore + E2E Vault)",
+            cipherSuite = "Client-Side UID-Bound AES-256-GCM + Google Cloud AES-256 SSE + OIDC JWT",
+            keyManagement = "HKDF-SHA256 UID-derived 256-bit Cloud Vault keys + CredentialManager Google Sign-In + Firestore Zero-Trust Rules",
+            protectionGuarantee = "Profiles, preferences & bookmarks encrypted before cloud upload; strict per-UID rules isolation"
         )
     )
+
+    private val isRobolectricRuntime: Boolean
+        get() = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+
+    @Volatile
+    private var robolectricTestAesKey: SecretKey? = null
 
     fun checkCapability(context: Context): BiometricCapability {
         val manager = BiometricManager.from(context)
@@ -234,32 +240,59 @@ object BiometricSecurityManager {
         }
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-
-        val keyGenerator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            KEYSTORE_PROVIDER
-        )
-        val builder = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-
+    /**
+     * Encrypts sensitive ingestion payloads and settings at rest using AES-256-GCM bound
+     * to Additional Authenticated Data ([aad]) so ciphertext cannot be transplanted across records.
+     */
+    fun encryptWithAad(plainText: String, aad: String): String {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                builder.setIsStrongBoxBacked(true)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            if (aad.isNotEmpty()) {
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
             }
-            keyGenerator.init(builder.build())
-            keyGenerator.generateKey()
-        } catch (_: Exception) {
-            // Graceful fallback to hardware TEE when dedicated StrongBox HSM is not present
-            val teeSpec = KeyGenParameterSpec.Builder(
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + ciphertext.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+            "GCM2:" + Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e(SEC_TAG, "AAD encryption failed", e)
+            ""
+        }
+    }
+
+    fun decryptWithAad(encoded: String, aad: String): String {
+        if (encoded.isBlank()) return ""
+        return try {
+            val raw = encoded.removePrefix("GCM2:")
+            val combined = Base64.decode(raw, Base64.NO_WRAP)
+            if (combined.size <= 12) return ""
+            val iv = combined.copyOfRange(0, 12)
+            val ciphertext = combined.copyOfRange(12, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
+            if (aad.isNotEmpty()) {
+                cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+            }
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.e(SEC_TAG, "AAD decryption failed", e)
+            ""
+        }
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        return try {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+            val keyGenerator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES,
+                KEYSTORE_PROVIDER
+            )
+            val builder = KeyGenParameterSpec.Builder(
                 KEY_ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
@@ -267,9 +300,41 @@ object BiometricSecurityManager {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
                 .setRandomizedEncryptionRequired(true)
-                .build()
-            keyGenerator.init(teeSpec)
-            keyGenerator.generateKey()
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    builder.setIsStrongBoxBacked(true)
+                }
+                keyGenerator.init(builder.build())
+                keyGenerator.generateKey()
+            } catch (_: Exception) {
+                // Graceful fallback to hardware TEE when dedicated StrongBox HSM is not present
+                val teeSpec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                keyGenerator.init(teeSpec)
+                keyGenerator.generateKey()
+            }
+        } catch (e: Exception) {
+            if (isRobolectricRuntime) {
+                getOrCreateRobolectricAesKey()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun getOrCreateRobolectricAesKey(): SecretKey {
+        return robolectricTestAesKey ?: synchronized(this) {
+            robolectricTestAesKey ?: KeyGenerator.getInstance("AES").apply {
+                init(256)
+            }.generateKey().also { robolectricTestAesKey = it }
         }
     }
 

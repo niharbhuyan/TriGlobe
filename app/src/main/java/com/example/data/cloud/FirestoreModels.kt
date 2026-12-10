@@ -25,6 +25,7 @@ data class UserProfile(
     val quietHoursStart: Long = 22L,
     val quietHoursEnd: Long = 7L,
     val watchlistKeywordsCsv: String? = null,
+    val encryptedVaultBlob: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -48,6 +49,7 @@ data class CloudBookmark(
     val personalNote: String? = null,
     val aiConciseSummary: String? = null,
     val readOffline: Boolean = false,
+    val encryptedVaultBlob: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -64,6 +66,7 @@ data class SavedLocation(
     val latitude: Double = 40.7128,
     val longitude: Double = -74.0060,
     val displayOrder: Long = 0L,
+    val encryptedVaultBlob: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

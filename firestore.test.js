@@ -536,3 +536,133 @@ test("ArticlePolls: atomic batch/transaction voting, vote switching, tamper resi
   await assertFails(aliceDb.collection("article_polls").doc(pollId).delete());
 });
 
+test("Encrypted Cloud Vault: encryptedVaultBlob allowed within size caps and rejected when oversized or invalid type", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // 1. UserProfile with E2E encryptedVaultBlob succeeds on create & update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Encrypted Profile",
+      preferredCountry: "US",
+      languageCode: "en",
+      themeMode: "DARK",
+      biometricLockEnabled: true,
+      severeWeatherAlerts: true,
+      breakingNewsAlerts: true,
+      dataSaverMode: false,
+      temperatureUnit: "C",
+      quietHoursStart: 22,
+      quietHoursEnd: 7,
+      encryptedVaultBlob: "CGCM1:ZmFrZS1lbmNyeXB0ZWQtdmF1bHQtcGF5bG9hZA==",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      encryptedVaultBlob: "CGCM1:dXBkYXRlZC1lbmNyeXB0ZWQtdmF1bHQ=",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Oversized profile vault blob (>8000) and non-string fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      encryptedVaultBlob: "CGCM1:" + "A".repeat(8001),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      encryptedVaultBlob: 12345,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 2. Encrypted CloudBookmark succeeds within 32000 bytes, rejects oversized
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bookmarks")
+      .doc("bm_enc_1")
+      .set({
+        userId: ALICE_UID,
+        articleId: "bm_enc_1",
+        title: "Encrypted Story (US)",
+        summary: "AES-256-GCM Encrypted Offline Vault",
+        category: "World",
+        countryCode: "US",
+        sourceName: "Encrypted Vault",
+        readOffline: false,
+        encryptedVaultBlob: "CGCM1:ZW5jcnlwdGVkLWJvb2ttYXJrLWRhdGE=",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("bookmarks")
+      .doc("bm_enc_too_big")
+      .set({
+        userId: ALICE_UID,
+        articleId: "bm_enc_too_big",
+        title: "Encrypted Story (US)",
+        summary: "AES-256-GCM Encrypted Offline Vault",
+        category: "World",
+        countryCode: "US",
+        sourceName: "Encrypted Vault",
+        encryptedVaultBlob: "CGCM1:" + "B".repeat(32001),
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // 3. Encrypted SavedLocation succeeds within 4000 bytes, rejects oversized
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("saved_locations")
+      .doc("loc_us")
+      .set({
+        userId: ALICE_UID,
+        countryCode: "US",
+        countryName: "United States",
+        cityName: "Washington, D.C.",
+        zoneId: "America/New_York",
+        latitude: 38.9072,
+        longitude: -77.0369,
+        displayOrder: 0,
+        encryptedVaultBlob: "CGCM1:ZW5jcnlwdGVkLWxvY2F0aW9u",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("saved_locations")
+      .doc("loc_big")
+      .set({
+        userId: ALICE_UID,
+        countryCode: "US",
+        countryName: "United States",
+        cityName: "Washington, D.C.",
+        zoneId: "America/New_York",
+        latitude: 38.9072,
+        longitude: -77.0369,
+        displayOrder: 0,
+        encryptedVaultBlob: "CGCM1:" + "C".repeat(4001),
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+});
+
+

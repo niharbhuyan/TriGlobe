@@ -62,9 +62,10 @@ service cloud.firestore {
              data.temperatureUnit in ['C', 'F'] &&
              (!('quietHoursStart' in data) || data.quietHoursStart == null || (data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23)) &&
              (!('quietHoursEnd' in data) || data.quietHoursEnd == null || (data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23)) &&
-             (!('watchlistKeywordsCsv' in data) || data.watchlistKeywordsCsv == null || (data.watchlistKeywordsCsv is string && data.watchlistKeywordsCsv.size() <= 500)) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+              (!('watchlistKeywordsCsv' in data) || data.watchlistKeywordsCsv == null || (data.watchlistKeywordsCsv is string && data.watchlistKeywordsCsv.size() <= 500)) &&
+              (!('encryptedVaultBlob' in data) || data.encryptedVaultBlob == null || (data.encryptedVaultBlob is string && data.encryptedVaultBlob.size() <= 8000)) &&
+              isValidTimestamp(data.createdAt) &&
+              isValidTimestamp(data.updatedAt);
     }
 
     function isValidCloudBookmark(data, userId) {
@@ -83,6 +84,7 @@ service cloud.firestore {
              (!('personalNote' in data) || data.personalNote == null || (data.personalNote is string && data.personalNote.size() <= 2000)) &&
              (!('aiConciseSummary' in data) || data.aiConciseSummary == null || (data.aiConciseSummary is string && data.aiConciseSummary.size() <= 4000)) &&
              (!('readOffline' in data) || data.readOffline == null || data.readOffline is bool) &&
+             (!('encryptedVaultBlob' in data) || data.encryptedVaultBlob == null || (data.encryptedVaultBlob is string && data.encryptedVaultBlob.size() <= 32000)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -96,6 +98,7 @@ service cloud.firestore {
              data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
              data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
              data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000 &&
+             (!('encryptedVaultBlob' in data) || data.encryptedVaultBlob == null || (data.encryptedVaultBlob is string && data.encryptedVaultBlob.size() <= 4000)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -249,7 +252,7 @@ service cloud.firestore {
                          'languageCode', 'themeMode', 'biometricLockEnabled', 'severeWeatherAlerts',
                          'breakingNewsAlerts', 'dataSaverMode', 'temperatureUnit',
                          'quietHoursStart', 'quietHoursEnd', 'watchlistKeywordsCsv',
-                         'createdAt', 'updatedAt'
+                         'encryptedVaultBlob', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming(), userId);
 
@@ -266,7 +269,8 @@ service cloud.firestore {
                              'displayName', 'email', 'preferredCountry', 'preferredState',
                              'languageCode', 'themeMode', 'biometricLockEnabled', 'severeWeatherAlerts',
                              'breakingNewsAlerts', 'dataSaverMode', 'temperatureUnit',
-                             'quietHoursStart', 'quietHoursEnd', 'watchlistKeywordsCsv', 'updatedAt'
+                             'quietHoursStart', 'quietHoursEnd', 'watchlistKeywordsCsv',
+                             'encryptedVaultBlob', 'updatedAt'
                            ])
                          )
                        );
@@ -290,7 +294,8 @@ service cloud.firestore {
                            'userId', 'articleId', 'title', 'summary', 'offlineBody',
                            'category', 'countryCode', 'sourceName', 'imageUrl',
                            'videoUrl', 'sourceUrl', 'tags', 'personalNote',
-                           'aiConciseSummary', 'readOffline', 'createdAt', 'updatedAt'
+                           'aiConciseSummary', 'readOffline', 'encryptedVaultBlob',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          isValidCloudBookmark(incoming(), userId);
 
@@ -307,7 +312,8 @@ service cloud.firestore {
                              isOwner(userId) &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'title', 'summary', 'offlineBody', 'category', 'tags',
-                               'personalNote', 'aiConciseSummary', 'readOffline', 'updatedAt'
+                               'personalNote', 'aiConciseSummary', 'readOffline',
+                               'encryptedVaultBlob', 'updatedAt'
                              ])
                            )
                          );
@@ -330,7 +336,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'countryCode', 'countryName', 'cityName', 'zoneId',
-                           'latitude', 'longitude', 'displayOrder', 'createdAt', 'updatedAt'
+                           'latitude', 'longitude', 'displayOrder', 'encryptedVaultBlob',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          isValidSavedLocation(incoming(), userId);
 
@@ -347,7 +354,7 @@ service cloud.firestore {
                            (
                              isOwner(userId) &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
-                               'cityName', 'displayOrder', 'updatedAt'
+                               'cityName', 'displayOrder', 'encryptedVaultBlob', 'updatedAt'
                              ])
                            )
                          );

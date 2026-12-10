@@ -87,3 +87,33 @@ interface ApiIngestionDao {
     @Query("DELETE FROM api_ingestion_logs")
     suspend fun clearAllLogs(): Int
 }
+
+/**
+ * Room DAO for TriGlobe's AES-256-GCM encrypted offline API ingestion vault.
+ * Every ingested News, Weather, Clock, and Radar payload is sealed with Additional
+ * Authenticated Data (AAD) and a SHA-256 integrity digest immediately upon receipt.
+ */
+@Dao
+interface EncryptedIngestionDao {
+
+    @Query("SELECT COUNT(*) FROM encrypted_ingestion_vault")
+    fun observeVaultCount(): Flow<Int>
+
+    @Query("SELECT * FROM encrypted_ingestion_vault ORDER BY ingestedAtMillis DESC")
+    fun observeAllEntries(): Flow<List<EncryptedIngestionVaultEntity>>
+
+    @Query("SELECT * FROM encrypted_ingestion_vault WHERE domainCategory = :category ORDER BY ingestedAtMillis DESC")
+    fun observeEntriesByCategory(category: String): Flow<List<EncryptedIngestionVaultEntity>>
+
+    @Query("SELECT * FROM encrypted_ingestion_vault WHERE vaultKey = :vaultKey LIMIT 1")
+    suspend fun getByKeySync(vaultKey: String): EncryptedIngestionVaultEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEntry(entry: EncryptedIngestionVaultEntity)
+
+    @Query("DELETE FROM encrypted_ingestion_vault WHERE ingestedAtMillis < :cutoffMillis")
+    suspend fun pruneOlderThan(cutoffMillis: Long): Int
+
+    @Query("DELETE FROM encrypted_ingestion_vault")
+    suspend fun clearAll(): Int
+}

@@ -56,7 +56,7 @@ object MultiApiIngestionArchitectureCatalog {
             domainCategory = "NEWS",
             protocolAndFormat = "HTTPS TLS 1.3 • XML/RSS 2.0 • Automatic Failover",
             authAndQuotaModel = "Localized multi-source RSS aggregation + headline deduplication",
-            normalizedRoomTable = "cached_articles (Room v7)",
+            normalizedRoomTable = "cached_articles + encrypted_ingestion_vault (Room v8)",
             cacheTtlMinutes = 10,
             autoSyncCadence = "5m Wi-Fi / 12m Cellular foreground + 30m WorkManager",
             deduplicationKey = "Normalized 48-char title fingerprint + SHA-256"
@@ -67,7 +67,7 @@ object MultiApiIngestionArchitectureCatalog {
             domainCategory = "WEATHER",
             protocolAndFormat = "HTTPS TLS 1.3 • JSON REST • Automatic Failover",
             authAndQuotaModel = "Coordinate-keyed global telemetry • Adaptive 3–6 zones",
-            normalizedRoomTable = "weather_cache (Room v7)",
+            normalizedRoomTable = "weather_cache + encrypted_ingestion_vault (Room v8)",
             cacheTtlMinutes = 15,
             autoSyncCadence = "15m SWR TTL + Immediate Offline→Online Reconciler",
             deduplicationKey = "PrimaryKey(countryCode) with fetchedAtMillis watermark"
@@ -107,13 +107,13 @@ object MultiApiIngestionArchitectureCatalog {
         ),
         ApiConnectorSchemaSpec(
             id = "world_clock_offline_tz",
-            providerName = "IANA TzDB + Interactive World Clock Map",
+            providerName = "TimeAPI.io / WorldTimeAPI + IANA TzDB",
             domainCategory = "CLOCKS",
-            protocolAndFormat = "Deterministic Offline Room SQLite + Optional Firestore Mirror",
-            authAndQuotaModel = "Zero network required • Instant 1s Compose ticker",
-            normalizedRoomTable = "world_clock_cities (Room v7)",
-            cacheTtlMinutes = 0,
-            autoSyncCadence = "Immediate Room write + Firestore cloud mirror when signed in",
+            protocolAndFormat = "HTTPS TLS 1.3 • JSON REST + Encrypted Room Vault",
+            authAndQuotaModel = "Authoritative drift calibration + instant 1s Compose ticker",
+            normalizedRoomTable = "world_clock_cities + encrypted_ingestion_vault (Room v8)",
+            cacheTtlMinutes = 30,
+            autoSyncCadence = "Immediate AES-256-GCM Vault write + Firestore E2E mirror",
             deduplicationKey = "PrimaryKey(zoneId) with displayOrder & customLabel"
         )
     )
@@ -126,16 +126,16 @@ object MultiApiIngestionArchitectureCatalog {
             evictionAndRetentionPolicy = "Auto-disposed 5s after backgrounding; re-hydrated instantly from L2 Room"
         ),
         OfflineCacheTierSpec(
-            tierLabel = "L2 • Room SQLite v7 Single Source of Truth",
-            engine = "6 Relational Tables (cached_articles, weather_cache, world_clock_cities, daily_news_digests, decision_evaluations, api_ingestion_logs)",
-            strategy = "Stale-While-Revalidate (SWR): serves cached data immediately, triggers non-blocking API delta merge via @Transaction",
-            evictionAndRetentionPolicy = "News TTL 10m / Weather TTL 15m; 24h ephemeral pruning strictly preserves bookmarked articles, notes, AI briefs & pinned world clocks"
+            tierLabel = "L2 • Room SQLite v8 + Encrypted Ingestion Vault",
+            engine = "7 Relational Tables (incl. encrypted_ingestion_vault AES-256-GCM+AAD, cached_articles, weather_cache, world_clock_cities)",
+            strategy = "Stale-While-Revalidate (SWR): serves cached data immediately while encrypting every incoming News, Weather & Clock payload upon receipt",
+            evictionAndRetentionPolicy = "News TTL 10m / Weather TTL 15m; 24h ephemeral pruning preserves bookmarked articles, notes, AI briefs & pinned clocks"
         ),
         OfflineCacheTierSpec(
-            tierLabel = "L3 • Media Vault & Encrypted Keystore Store",
-            engine = "Coil 75 MB Disk Cache + Jetpack DataStore + Android Keystore AES-256-GCM",
-            strategy = "Adaptive prefetch (Wi-Fi: 6 lead images, Cellular: 2, Data Saver: 0) + hardware-encrypted personal travel journals",
-            evictionAndRetentionPolicy = "LRU 75 MB image eviction; AES-256-GCM encrypted records persist until explicit user deletion"
+            tierLabel = "L3 • Media Vault, Encrypted DataStore & Cross-Device Cloud Sync",
+            engine = "Coil 75 MB Cache + AES-256-GCM Settings Envelope + CloudVaultCrypto HKDF-SHA256",
+            strategy = "Adaptive prefetch (Wi-Fi: 6 images, Cellular: 2, Data Saver: 0) + UID-bound E2E encrypted Firestore profile/bookmark sync",
+            evictionAndRetentionPolicy = "LRU 75 MB image eviction; encrypted vault & cloud records persist until explicit user deletion"
         )
     )
 

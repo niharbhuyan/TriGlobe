@@ -141,6 +141,24 @@ data class ApiIngestionLogEntity(
     val ingestedAtMillis: Long
 )
 
+@Entity(
+    tableName = "encrypted_ingestion_vault",
+    indices = [Index("domainCategory"), Index("ingestedAtMillis")]
+)
+data class EncryptedIngestionVaultEntity(
+    @PrimaryKey val vaultKey: String,
+    val domainCategory: String, // WEATHER, NEWS, CLOCK, RADAR
+    val regionCode: String,
+    val providerName: String,
+    val cipherAlgorithm: String = "AES-256-GCM+AAD",
+    val encryptedPayload: String,
+    val payloadSha256: String,
+    val plaintextBytes: Int,
+    val ttlSeconds: Int,
+    val ingestedAtMillis: Long,
+    val triggerSource: String
+)
+
 data class CountryInfo(
     val code: String,
     val name: String,
@@ -153,26 +171,66 @@ data class CountryInfo(
 )
 
 object CountryCatalog {
+    const val MY_FEED_CATEGORY = "My Feed"
+
     val countries: List<CountryInfo>
         get() = GlobalWorldDirectory.allCountries
 
     val categories: List<String> = listOf(
         "All",
         "World",
+        "Politics",
         "Tech",
-        "Science",
         "Environment",
+        "Finance",
+        "Science",
         "Business",
         "Weather",
         "Health",
         "Sports"
     )
 
+    val customizableFeedCategories: List<String>
+        get() = categories.filter { !it.equals("All", ignoreCase = true) }
+
+    fun displayLabel(category: String): String = when {
+        category.equals("Tech", ignoreCase = true) -> "Technology"
+        else -> category
+    }
+
+    fun normalizeCategoryKey(category: String): String {
+        val trimmed = category.trim()
+        return when {
+            trimmed.equals("Technology", ignoreCase = true) -> "Tech"
+            else -> customizableFeedCategories.firstOrNull { it.equals(trimmed, ignoreCase = true) } ?: trimmed
+        }
+    }
+
+    fun parsePreferredCategoriesCsv(csv: String): List<String> {
+        if (csv.isBlank()) return emptyList()
+        val allowed = customizableFeedCategories
+        return csv.split(",")
+            .map { normalizeCategoryKey(it) }
+            .filter { token -> allowed.any { it.equals(token, ignoreCase = true) } }
+            .distinctBy { it.lowercase() }
+    }
+
     fun categoryMatches(articleCategory: String, selectedCategory: String): Boolean {
         if (selectedCategory.equals("All", ignoreCase = true)) return true
         if (articleCategory.equals(selectedCategory, ignoreCase = true)) return true
         if (selectedCategory.equals("Tech", ignoreCase = true) &&
             articleCategory.equals("Technology", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (selectedCategory.equals("Technology", ignoreCase = true) &&
+            articleCategory.equals("Tech", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (selectedCategory.equals("Finance", ignoreCase = true) &&
+            (articleCategory.equals("Markets", ignoreCase = true) ||
+                articleCategory.equals("Economy", ignoreCase = true))
         ) {
             return true
         }

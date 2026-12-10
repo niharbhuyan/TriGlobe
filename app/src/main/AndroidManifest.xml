@@ -61,6 +61,8 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.example.widget.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.example.widget.ACTION_TOGGLE_FORMAT" />
+                <action android:name="com.example.widget.ACTION_CYCLE_ZONES" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

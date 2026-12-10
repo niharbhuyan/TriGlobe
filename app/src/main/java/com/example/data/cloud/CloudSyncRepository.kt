@@ -7,6 +7,7 @@ import com.example.data.local.CountryInfo
 import com.example.data.local.UserSettingsState
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
+import com.example.security.CloudVaultCrypto
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -57,6 +58,65 @@ class CloudSyncRepository(
         return cleaned.ifBlank { "doc_${System.currentTimeMillis()}" }
     }
 
+    private fun hydrateDecryptedProfile(userId: String, profile: UserProfile): UserProfile {
+        val blob = profile.encryptedVaultBlob
+        if (blob.isNullOrBlank()) return profile
+        val decrypted = CloudVaultCrypto.decryptUserSettingsEnvelope(userId, blob) ?: return profile
+        return profile.copy(
+            displayName = decrypted.displayName,
+            email = decrypted.email,
+            preferredCountry = decrypted.preferredCountry,
+            preferredState = decrypted.preferredState,
+            languageCode = decrypted.languageCode,
+            themeMode = decrypted.themeMode,
+            biometricLockEnabled = decrypted.biometricLockEnabled,
+            severeWeatherAlerts = decrypted.severeWeatherAlerts,
+            breakingNewsAlerts = decrypted.breakingNewsAlerts,
+            dataSaverMode = decrypted.dataSaverMode,
+            temperatureUnit = decrypted.temperatureUnit,
+            quietHoursStart = decrypted.quietHoursStart.toLong(),
+            quietHoursEnd = decrypted.quietHoursEnd.toLong(),
+            watchlistKeywordsCsv = decrypted.watchlistKeywordsCsv
+        )
+    }
+
+    private fun hydrateDecryptedBookmark(userId: String, docId: String, bm: CloudBookmark): CloudBookmark {
+        val blob = bm.encryptedVaultBlob
+        if (blob.isNullOrBlank()) return bm
+        val effectiveDocId = docId.ifBlank { bm.articleId }
+        val decrypted = CloudVaultCrypto.decryptBookmarkEnvelope(userId, effectiveDocId, blob) ?: return bm
+        return bm.copy(
+            title = decrypted.title,
+            summary = decrypted.summary,
+            offlineBody = decrypted.offlineBody,
+            category = decrypted.category,
+            countryCode = decrypted.countryCode,
+            sourceName = decrypted.sourceName,
+            imageUrl = decrypted.imageUrl,
+            videoUrl = decrypted.videoUrl,
+            sourceUrl = decrypted.sourceUrl,
+            tags = decrypted.tags,
+            personalNote = decrypted.personalNote,
+            aiConciseSummary = decrypted.aiConciseSummary,
+            readOffline = decrypted.readOffline
+        )
+    }
+
+    private fun hydrateDecryptedLocation(userId: String, docId: String, loc: SavedLocation): SavedLocation {
+        val blob = loc.encryptedVaultBlob
+        if (blob.isNullOrBlank()) return loc
+        val decrypted = CloudVaultCrypto.decryptLocationEnvelope(userId, docId, blob) ?: return loc
+        return loc.copy(
+            countryCode = decrypted.countryCode,
+            countryName = decrypted.countryName,
+            cityName = decrypted.cityName,
+            zoneId = decrypted.zoneId,
+            latitude = decrypted.latitude,
+            longitude = decrypted.longitude,
+            displayOrder = decrypted.displayOrder.toLong()
+        )
+    }
+
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {
         val firestore = db
         if (userId.isBlank() || firestore == null) {
@@ -72,7 +132,7 @@ class CloudSyncRepository(
                         snapshot.toObject(
                             UserProfile::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
+                        )?.let { hydrateDecryptedProfile(userId, it) }
                     } else null
                 }
                 .catch { error ->
@@ -100,7 +160,7 @@ class CloudSyncRepository(
                 snap.toObject(
                     UserProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
+                )?.let { hydrateDecryptedProfile(uid, it) }
             } else {
                 null
             }
@@ -140,13 +200,25 @@ class CloudSyncRepository(
             } ?: "C"
             val safeWatchlist = settings.watchlistKeywordsCsv.trim().take(500)
 
+            val encryptedBlob = CloudVaultCrypto.encryptUserSettingsEnvelope(
+                userId = uid,
+                settings = settings.copy(
+                    preferredCountry = safeCountry,
+                    preferredState = safeState,
+                    languageCode = safeLang,
+                    themeMode = safeTheme,
+                    temperatureUnit = safeUnit,
+                    watchlistKeywordsCsv = safeWatchlist
+                ),
+                displayName = safeName,
+                email = safeEmail
+            ).take(8000)
+
             if (!existingSnap.exists()) {
                 val createMap = mapOf(
                     "userId" to uid,
-                    "displayName" to safeName,
-                    "email" to safeEmail,
+                    "displayName" to "Encrypted Profile",
                     "preferredCountry" to safeCountry,
-                    "preferredState" to safeState,
                     "languageCode" to safeLang,
                     "themeMode" to safeTheme,
                     "biometricLockEnabled" to settings.biometricLockEnabled,
@@ -156,17 +228,17 @@ class CloudSyncRepository(
                     "temperatureUnit" to safeUnit,
                     "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
                     "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
-                    "watchlistKeywordsCsv" to safeWatchlist,
+                    "encryptedVaultBlob" to encryptedBlob,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
                 docRef.set(createMap).await()
             } else {
                 val updateMap = mapOf(
-                    "displayName" to safeName,
-                    "email" to safeEmail,
+                    "displayName" to "Encrypted Profile",
+                    "email" to FieldValue.delete(),
                     "preferredCountry" to safeCountry,
-                    "preferredState" to safeState,
+                    "preferredState" to FieldValue.delete(),
                     "languageCode" to safeLang,
                     "themeMode" to safeTheme,
                     "biometricLockEnabled" to settings.biometricLockEnabled,
@@ -176,9 +248,10 @@ class CloudSyncRepository(
                     "temperatureUnit" to safeUnit,
                     "quietHoursStart" to settings.quietHoursStart.coerceIn(0, 23),
                     "quietHoursEnd" to settings.quietHoursEnd.coerceIn(0, 23),
-                    "watchlistKeywordsCsv" to safeWatchlist,
+                    "watchlistKeywordsCsv" to FieldValue.delete(),
+                    "encryptedVaultBlob" to encryptedBlob,
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
                 docRef.update(updateMap).await()
             }
             Result.success(Unit)
@@ -202,10 +275,12 @@ class CloudSyncRepository(
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
-                        CloudBookmark::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            CloudBookmark::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.let { hydrateDecryptedBookmark(userId, doc.id, it) }
+                    }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -231,42 +306,41 @@ class CloudSyncRepository(
                 .collection("bookmarks").document(docId)
             val existing = docRef.get().await()
 
-            val safeTags = article.tagList().take(10)
-            val safeNote = article.personalNote.trim().take(2000).takeIf { it.isNotBlank() }
-            val safeAiSummary = article.aiConciseSummary.trim().take(4000).takeIf { it.isNotBlank() }
+            val safeCountry = article.countryCode.uppercase(Locale.US).take(2).padEnd(2, 'U')
+            val safeCat = article.category.trim().ifBlank { "World" }.take(60)
+            val encryptedBlob = CloudVaultCrypto.encryptBookmarkEnvelope(
+                userId = uid,
+                docId = docId,
+                article = article
+            )
             if (!existing.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
                     "articleId" to docId,
-                    "title" to article.title.trim().ifBlank { "Untitled Story" }.take(300),
-                    "summary" to article.summary.trim().ifBlank { article.title }.take(2000),
-                    "offlineBody" to article.offlineBody.take(25000).takeIf { it.isNotBlank() },
-                    "category" to article.category.trim().ifBlank { "World" }.take(60),
-                    "countryCode" to article.countryCode.uppercase(Locale.US).take(2).padEnd(2, 'U'),
-                    "sourceName" to article.sourceName.trim().ifBlank { "Global Desk" }.take(120),
-                    "imageUrl" to article.imageUrl?.take(1000)?.takeIf { it.isNotBlank() },
-                    "videoUrl" to article.videoUrl?.take(1000)?.takeIf { it.isNotBlank() },
-                    "sourceUrl" to article.sourceUrl?.take(1000)?.takeIf { it.isNotBlank() },
-                    "tags" to safeTags,
-                    "personalNote" to safeNote,
-                    "aiConciseSummary" to safeAiSummary,
+                    "title" to "Encrypted Story ($safeCountry)",
+                    "summary" to "AES-256-GCM Encrypted Offline Vault",
+                    "category" to safeCat,
+                    "countryCode" to safeCountry,
+                    "sourceName" to "Encrypted Vault",
                     "readOffline" to article.isReadOffline,
+                    "encryptedVaultBlob" to encryptedBlob,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
                 docRef.set(payload).await()
             } else {
                 val updatePayload = mapOf(
-                    "title" to article.title.trim().ifBlank { "Untitled Story" }.take(300),
-                    "summary" to article.summary.trim().ifBlank { article.title }.take(2000),
-                    "offlineBody" to article.offlineBody.take(25000).takeIf { it.isNotBlank() },
-                    "category" to article.category.trim().ifBlank { "World" }.take(60),
-                    "tags" to safeTags,
-                    "personalNote" to safeNote,
-                    "aiConciseSummary" to safeAiSummary,
+                    "title" to "Encrypted Story ($safeCountry)",
+                    "summary" to "AES-256-GCM Encrypted Offline Vault",
+                    "offlineBody" to FieldValue.delete(),
+                    "category" to safeCat,
+                    "tags" to FieldValue.delete(),
+                    "personalNote" to FieldValue.delete(),
+                    "aiConciseSummary" to FieldValue.delete(),
                     "readOffline" to article.isReadOffline,
+                    "encryptedVaultBlob" to encryptedBlob,
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
                 docRef.update(updatePayload).await()
             }
             Result.success(Unit)
@@ -309,10 +383,12 @@ class CloudSyncRepository(
                 .orderBy("displayOrder", Query.Direction.ASCENDING)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
-                        SavedLocation::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            SavedLocation::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.let { hydrateDecryptedLocation(userId, doc.id, it) }
+                    }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -337,6 +413,13 @@ class CloudSyncRepository(
             val docRef = requireDb().collection("users").document(uid)
                 .collection("saved_locations").document(docId)
             val existing = docRef.get().await()
+            val safeOrder = order.coerceIn(0, 1000)
+            val encryptedBlob = CloudVaultCrypto.encryptLocationEnvelope(
+                userId = uid,
+                docId = docId,
+                country = country,
+                order = safeOrder
+            ).take(4000)
             if (!existing.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
@@ -346,7 +429,8 @@ class CloudSyncRepository(
                     "zoneId" to country.zoneId.take(64),
                     "latitude" to country.latitude,
                     "longitude" to country.longitude,
-                    "displayOrder" to order.coerceIn(0, 1000),
+                    "displayOrder" to safeOrder,
+                    "encryptedVaultBlob" to encryptedBlob,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -355,7 +439,8 @@ class CloudSyncRepository(
                 docRef.update(
                     mapOf(
                         "cityName" to country.capitalCity.take(80),
-                        "displayOrder" to order.coerceIn(0, 1000),
+                        "displayOrder" to safeOrder,
+                        "encryptedVaultBlob" to encryptedBlob,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -500,10 +585,15 @@ class CloudSyncRepository(
                 .snapshots()
                 .map { snapshot ->
                     snapshot.documents.map { doc ->
+                        val grantedBy = doc.getString("grantedBy").orEmpty()
                         AdminRoleRecord(
                             uid = doc.id,
-                            grantedByUid = doc.getString("grantedByUid").orEmpty(),
-                            grantedByEmail = doc.getString("grantedByEmail").orEmpty()
+                            grantedByUid = doc.getString("grantedByUid").orEmpty().ifBlank {
+                                grantedBy.substringBefore(":").ifBlank { grantedBy }
+                            },
+                            grantedByEmail = doc.getString("grantedByEmail").orEmpty().ifBlank {
+                                grantedBy.substringAfter(":", grantedBy)
+                            }
                         )
                     }
                 }
@@ -529,10 +619,10 @@ class CloudSyncRepository(
             require(Regex("^[a-zA-Z0-9_\\-]{4,128}$").matches(cleanUid)) {
                 "Enter a valid Firebase user UID (4–128 alphanumeric characters)."
             }
+            val actorEmail = auth?.currentUser?.email?.trim().orEmpty().ifBlank { "admin" }
             val payload = mapOf(
-                "grantedByUid" to actorUid,
-                "grantedByEmail" to (auth?.currentUser?.email ?: "admin"),
-                "grantedAt" to FieldValue.serverTimestamp()
+                "grantedBy" to "$actorUid:$actorEmail".take(160),
+                "createdAt" to FieldValue.serverTimestamp()
             )
             requireDb().collection("admins").document(cleanUid).set(payload).await()
             Result.success(Unit)

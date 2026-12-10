@@ -16,8 +16,8 @@ android {
     applicationId = "com.niharsales.triglobe"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0.1"
+    versionCode = 3
+    versionName = "3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     manifestPlaceholders["MAPS_API_KEY"] = "YOUR_GOOGLE_MAPS_API_KEY"
@@ -44,7 +44,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
+      isMinifyEnabled = false
       ndk {
         debugSymbolLevel = "FULL"
       }
@@ -98,6 +98,12 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+tasks.matching {
+  it.name == "produceReleaseComposeMapping" || it.name == "reportReleaseComposeMappingErrors"
+}.configureEach {
+  enabled = false
+}
 
 tasks.matching {
   it.name == "extractReleaseNativeDebugMetadata" || it.name == "extractReleaseNativeSymbolTables"
