@@ -233,7 +233,7 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     assertEquals("https://niharbhuyan.github.io", com.example.ads.AdMobConfig.DEVELOPER_WEBSITE_URL)
-    assertEquals("https://niharbhuyan.github.io/privacy-policy.html", com.example.ads.AdMobConfig.PRIVACY_POLICY_URL)
+    assertEquals("https://sites.google.com/view/triglobe-privacy-policy/home", com.example.ads.AdMobConfig.PRIVACY_POLICY_URL)
     assertFalse(com.example.ads.AdMobConfig.PRIVACY_POLICY_URL.contains("ais-dev"))
     assertFalse(com.example.ads.AdMobConfig.PRIVACY_POLICY_URL.contains("run.app"))
     assertEquals("https://niharbhuyan.github.io/app-ads.txt", com.example.ads.AdMobConfig.APP_ADS_TXT_URL)

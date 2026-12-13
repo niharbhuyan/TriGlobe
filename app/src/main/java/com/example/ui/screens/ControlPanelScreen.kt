@@ -978,7 +978,7 @@ fun ControlPanelScreen(
                         Column {
                             Text("Privacy Policy & Play Compliance", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Package: com.niharsales.triglobe • v1.0 • ${uhdProfile.physicalResolutionLabel}",
+                                text = "Package: ${com.example.BuildConfig.APPLICATION_ID} • v${com.example.BuildConfig.VERSION_NAME} • ${uhdProfile.physicalResolutionLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
