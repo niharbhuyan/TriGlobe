@@ -9,11 +9,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -138,6 +140,7 @@ fun SecureAuthModuleCard(
     onToggleMfaProtectSync: (Boolean) -> Unit,
     onGrantAdminRole: (String) -> Unit = {},
     onRevokeAdminRole: (String) -> Unit = {},
+    onLockSessionNow: () -> Unit = {},
     onSyncCloudVaultNow: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -275,7 +278,11 @@ fun SecureAuthModuleCard(
                     )
                     SecurityStatusPill(
                         icon = Icons.Filled.Fingerprint,
-                        label = "Biometric Class 3",
+                        label = if (authState.biometricModalitiesLabel == "Unavailable") {
+                            "Biometric Class 3"
+                        } else {
+                            authState.biometricModalitiesLabel
+                        },
                         tint = MeridianEmeraldAccent
                     )
                     SecurityStatusPill(
@@ -599,9 +606,9 @@ fun SecureAuthModuleCard(
                                     text = when (authState.biometricCapability) {
                                         BiometricCapability.AVAILABLE_STRONG_OR_CREDENTIAL ->
                                             if (authState.biometricLoginRecord.enabled) {
-                                                "Hardware Keystore bound • Session ${if (authState.biometricSessionVerified) "Verified" else "Locked"}"
+                                                "${authState.biometricModalitiesLabel} bound • Session ${if (authState.biometricSessionVerified) "Verified" else "Locked"}"
                                             } else {
-                                                "Biometric sensor ready for Class 3 Strong CryptoObject binding"
+                                                "${authState.biometricModalitiesLabel} ready for Class 3 CryptoObject binding"
                                             }
                                         BiometricCapability.NOT_ENROLLED ->
                                             "Enroll fingerprint, face, or screen lock in Android Settings"
@@ -630,6 +637,18 @@ fun SecureAuthModuleCard(
                                     Spacer(Modifier.width(6.dp))
                                     Text(if (authState.biometricSessionVerified) "Re-Verify" else "Unlock Now")
                                 }
+                                if (authState.biometricSessionVerified || authState.mfaStepUpVerified) {
+                                    OutlinedButton(
+                                        onClick = onLockSessionNow,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("lock_security_session_button")
+                                    ) {
+                                        Icon(Icons.Filled.Lock, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Lock")
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = onDisableBiometricLogin,
                                     modifier = Modifier
@@ -642,13 +661,25 @@ fun SecureAuthModuleCard(
                                 FilledTonalButton(
                                     onClick = { onEnableBiometricLogin(fragmentActivity) },
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .weight(1f)
                                         .minimumInteractiveComponentSize()
                                         .testTag("enable_biometric_login_button")
                                 ) {
                                     Icon(Icons.Filled.Fingerprint, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Enable Biometric Login")
+                                    Text("Enable ${authState.biometricModalitiesLabel}")
+                                }
+                                if (authState.biometricSessionVerified || authState.mfaStepUpVerified) {
+                                    OutlinedButton(
+                                        onClick = onLockSessionNow,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("lock_security_session_button")
+                                    ) {
+                                        Icon(Icons.Filled.Lock, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Lock")
+                                    }
                                 }
                             }
                         }
@@ -711,6 +742,23 @@ fun SecureAuthModuleCard(
                                 onCheckedChange = onToggleMfaProtectSync,
                                 modifier = Modifier.testTag("mfa_protect_sync_switch")
                             )
+                        }
+
+                        if (authState.mfaProtectProfileAndSync && !authState.hasAnyEnrolledMfa) {
+                            Surface(
+                                color = MeridianGoldAccent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mfa_no_factor_warning")
+                            ) {
+                                Text(
+                                    text = "Enroll an Authenticator App (TOTP) or SMS factor below to enforce full multi-factor verification.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MeridianGoldAccent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
                         }
 
                         // Enrolled Factors List
@@ -1376,3 +1424,140 @@ fun SecureAuthReauthDialog(
         }
     )
 }
+
+/**
+ * Reusable Biometric (Fingerprint & Face Unlock) + MFA TOTP Gate for protected destinations
+ * such as Control Panel, Saved Offline Vault, and App Settings when Biometric Lock is active.
+ */
+@Composable
+fun BiometricAndMfaLockGateCard(
+    title: String,
+    subtitle: String,
+    authState: SecureAuthUiState,
+    onVerifyBiometrics: (FragmentActivity?) -> Unit,
+    onVerifyStepUpTotp: (String) -> Unit,
+    localErrorMessage: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    var totpCode by remember { mutableStateOf("") }
+    val hasHardwareTotp = authState.enrolledFactors.any { !it.isFirebaseServerBacked }
+    val displayError = localErrorMessage?.takeIf { it.isNotBlank() } ?: authState.errorMessage
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("biometric_mfa_lock_gate_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TriGlobeLogoBadge(size = 64.dp, cornerRadius = 16.dp)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Fingerprint,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = authState.biometricModalitiesLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                if (!displayError.isNullOrBlank()) {
+                    Text(
+                        text = displayError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Button(
+                    onClick = { onVerifyBiometrics(activity) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("biometric_unlock_button")
+                ) {
+                    Icon(Icons.Filled.Lock, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.biometric_unlock_button))
+                }
+
+                if (hasHardwareTotp) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    Text(
+                        text = "Or unlock with 6-digit MFA Authenticator Code",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = totpCode,
+                            onValueChange = { totpCode = AuthInputValidator.sanitizeOtpCode(it) },
+                            label = { Text("6-Digit MFA Code") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("lock_gate_totp_input")
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                onVerifyStepUpTotp(totpCode)
+                                totpCode = ""
+                            },
+                            enabled = totpCode.length == 6 && !authState.isMfaLockedOut(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("lock_gate_totp_verify_button")
+                        ) {
+                            Text("Verify")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

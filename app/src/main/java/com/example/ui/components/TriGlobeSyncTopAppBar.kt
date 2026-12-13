@@ -317,6 +317,13 @@ fun TopBarSyncStatusBadge(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (syncSnapshot.pendingMutationsCount > 0) {
+                            Text(
+                                text = "${syncSnapshot.pendingMutationsCount} change(s) queued offline for sync",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeridianGoldAccent
+                            )
+                        }
                         if (syncSnapshot.conditional304Hits > 0) {
                             val savedKb = (syncSnapshot.estimatedBytesSaved / 1024L).coerceAtLeast(1L)
                             Text(

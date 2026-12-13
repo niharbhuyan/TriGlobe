@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.example.data.ai.GeminiNewsWeatherRepository
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
@@ -316,6 +317,63 @@ class WeatherRadarMapsTest {
         composeTestRule.onNodeWithText("Severe Typhoon Cell Warning", substring = true)
             .performScrollTo()
             .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("weather_radar_storm_track_summary")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("+6h Forecast Cone", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Toggle Storm Tracks off and back on
+        composeTestRule.onNodeWithTag("weather_radar_layer_row")
+            .performScrollTo()
+            .performScrollToNode(hasTestTag("radar_storm_tracks_toggle"))
+        composeTestRule.onNodeWithTag("radar_storm_tracks_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("radar_storm_tracks_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("weather_radar_storm_track_summary")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `deriveStormTracks computes past eye and projected waypoints with closed forecast cone`() {
+        val jp = CountryCatalog.byCode("JP")
+        val stormWeather = WeatherCacheEntity(
+            countryCode = "JP",
+            cityName = "Tokyo",
+            latitude = jp.latitude,
+            longitude = jp.longitude,
+            tempCelsius = 24.0,
+            feelsLikeCelsius = 25.0,
+            weatherCode = 95,
+            conditionLabel = "Severe Thunderstorm",
+            humidityPct = 92,
+            windKph = 76.0,
+            uvIndex = 2.0,
+            severeAlertTitle = "Typhoon Gale Warning",
+            severeAlertSeverity = "CRITICAL",
+            hourlyTempsCsv = "24,23,22",
+            fetchedAtMillis = 1_765_000_000_000L
+        )
+        val markers = WeatherRadarRemoteSource.deriveStormAlertMarkers(
+            activeCountry = jp,
+            activeWeather = stormWeather,
+            pinnedClocks = emptyList(),
+            allWeather = listOf(stormWeather)
+        )
+        val tracks = WeatherRadarRemoteSource.deriveStormTracks(markers)
+        assertTrue(tracks.isNotEmpty())
+        val jpTrack = tracks.first { it.countryCode == "JP" }
+        assertEquals(StormSeverity.CRITICAL, jpTrack.severity)
+        assertEquals(6, jpTrack.waypoints.size)
+        assertEquals(3, jpTrack.pastWaypoints.size)
+        assertEquals(4, jpTrack.forecastWaypoints.size)
+        assertEquals("Eye", jpTrack.waypoints.first { it.hoursOffset == 0 }.label)
+        assertTrue(jpTrack.forecastConePolygon.size >= 7)
+        assertTrue(jpTrack.translationSpeedKph in 18.0..56.0)
+        assertTrue(jpTrack.compassHeading.isNotBlank())
     }
 
     @Test

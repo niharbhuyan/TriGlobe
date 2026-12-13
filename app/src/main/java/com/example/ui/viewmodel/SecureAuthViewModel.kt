@@ -53,6 +53,7 @@ class SecureAuthViewModel(
     private val _uiState = MutableStateFlow(
         SecureAuthUiState(
             biometricCapability = BiometricSecurityManager.checkCapability(appContext),
+            biometricModalitiesLabel = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel,
             firebaseProjectId = authManager.getFirebaseProjectId()
         )
     )
@@ -115,6 +116,7 @@ class SecureAuthViewModel(
                 isSignedIn = user != null,
                 enrolledFactors = combinedFactors,
                 biometricCapability = BiometricSecurityManager.checkCapability(appContext),
+                biometricModalitiesLabel = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel,
                 biometricLoginRecord = vault.biometricRecord,
                 biometricSessionVerified = if (userChanged) false else prev.biometricSessionVerified,
                 mfaStepUpVerified = if (userChanged) false else prev.mfaStepUpVerified,
@@ -139,12 +141,30 @@ class SecureAuthViewModel(
     }
 
     /**
+     * Immediately locks the active biometric & MFA step-up session on user request.
+     */
+    fun lockSessionNow() {
+        pendingProtectedAction = null
+        _uiState.update {
+            it.copy(
+                biometricSessionVerified = false,
+                mfaStepUpVerified = false,
+                showStepUpPrompt = false,
+                pendingProtectedActionLabel = null,
+                errorMessage = null,
+                infoMessage = "Security session locked. Verify biometrics or MFA to unlock."
+            )
+        }
+    }
+
+    /**
      * Automatically re-checks device biometric enrollment capability, enforces idle session
      * auto-lock if backgrounded beyond the timeout, and silently reloads Firebase Auth
      * email verification & MFA factors whenever the app resumes.
      */
     fun refreshOnResume(nowMillis: Long = System.currentTimeMillis()) {
         val latestCapability = BiometricSecurityManager.checkCapability(appContext)
+        val latestModalities = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel
         val idleTimeoutMs = _uiState.value.sessionAutoLockMinutes.coerceAtLeast(1) * 60_000L
         val shouldAutoLock = backgroundedAtMillis > 0L && (nowMillis - backgroundedAtMillis) >= idleTimeoutMs
         if (shouldAutoLock) {
@@ -153,6 +173,7 @@ class SecureAuthViewModel(
         _uiState.update { state ->
             state.copy(
                 biometricCapability = latestCapability,
+                biometricModalitiesLabel = latestModalities,
                 biometricSessionVerified = if (shouldAutoLock) false else state.biometricSessionVerified,
                 mfaStepUpVerified = if (shouldAutoLock) false else state.mfaStepUpVerified,
                 lastAutoRefreshedMillis = nowMillis,

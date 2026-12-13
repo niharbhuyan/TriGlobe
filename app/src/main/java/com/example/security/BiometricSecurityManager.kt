@@ -1,8 +1,10 @@
 package com.example.security
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
@@ -25,6 +27,24 @@ enum class BiometricCapability {
     AVAILABLE_STRONG_OR_CREDENTIAL,
     NOT_ENROLLED,
     UNAVAILABLE
+}
+
+data class BiometricModalityInfo(
+    val hasFingerprintHardware: Boolean = false,
+    val hasFaceHardware: Boolean = false,
+    val strongBiometricReady: Boolean = false,
+    val weakOrFaceBiometricReady: Boolean = false,
+    val deviceCredentialReady: Boolean = false
+) {
+    val modalityLabel: String
+        get() = when {
+            hasFingerprintHardware && hasFaceHardware -> "Fingerprint & Face Unlock"
+            hasFaceHardware -> "Face Unlock"
+            hasFingerprintHardware -> "Fingerprint Unlock"
+            weakOrFaceBiometricReady || strongBiometricReady -> "Biometric Sensor"
+            deviceCredentialReady -> "Device PIN / Pattern / Password"
+            else -> "Unavailable"
+        }
 }
 
 data class EncryptionProtocolSpec(
@@ -50,10 +70,10 @@ object BiometricSecurityManager {
             protectionGuarantee = "Encrypts incoming News, Weather & Clock snapshots immediately on receipt, plus settings, MFA secrets & journals"
         ),
         EncryptionProtocolSpec(
-            layer = "Biometric Hardware Binding (Class 3 Strong)",
-            cipherSuite = "BiometricPrompt + CryptoObject (AES-256-GCM Cipher) + Device Credential fallback",
+            layer = "Biometric Hardware Binding (Class 3 Strong + Face Unlock)",
+            cipherSuite = "BiometricPrompt (Fingerprint, Face & Credential) + CryptoObject (AES-256-GCM)",
             keyManagement = "KeyGenParameterSpec with setUserAuthenticationRequired & setInvalidatedByBiometricEnrollment(true)",
-            protectionGuarantee = "Cryptographic operations unlock only after hardware-verified biometric assertion (AAL2/AAL3)"
+            protectionGuarantee = "Cryptographic operations unlock only after verified fingerprint/face biometric assertion (AAL2/AAL3)"
         ),
         EncryptionProtocolSpec(
             layer = "Cross-Device Cloud Sync (Firestore + E2E Vault)",
@@ -69,6 +89,34 @@ object BiometricSecurityManager {
     @Volatile
     private var robolectricTestAesKey: SecretKey? = null
 
+    fun detectBiometricModalities(context: Context): BiometricModalityInfo {
+        val pm = context.packageManager
+        val hasFingerprint = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        val hasFace = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pm.hasSystemFeature(PackageManager.FEATURE_FACE)
+        } else {
+            false
+        }
+        val manager = BiometricManager.from(context)
+        val strongReady = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+        val weakReady = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+        val credReady = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        } else {
+            strongReady || weakReady
+        }
+        return BiometricModalityInfo(
+            hasFingerprintHardware = hasFingerprint,
+            hasFaceHardware = hasFace,
+            strongBiometricReady = strongReady,
+            weakOrFaceBiometricReady = weakReady,
+            deviceCredentialReady = credReady
+        )
+    }
+
     fun checkCapability(context: Context): BiometricCapability {
         val manager = BiometricManager.from(context)
         val authenticators = allowedAuthenticators()
@@ -79,14 +127,13 @@ object BiometricSecurityManager {
         }
     }
 
+    /**
+     * Allows Class 3 Strong Biometrics (fingerprint / 3D face), Class 2 Biometrics (face unlock),
+     * and Device PIN/Pattern/Password fallback for reliable unlock across all Android hardware.
+     */
     private fun allowedAuthenticators(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        } else {
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        }
+        return BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 
     /**
@@ -159,7 +206,13 @@ object BiometricSecurityManager {
         val cryptoObject = if (strongAvailable) {
             runCatching {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
+                try {
+                    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
+                } catch (_: KeyPermanentlyInvalidatedException) {
+                    // Biometric enrollment changed on device: recreate key and bind again cleanly
+                    deleteBiometricBoundKey()
+                    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
+                }
                 BiometricPrompt.CryptoObject(cipher)
             }.getOrNull()
         } else {
@@ -335,6 +388,15 @@ object BiometricSecurityManager {
             robolectricTestAesKey ?: KeyGenerator.getInstance("AES").apply {
                 init(256)
             }.generateKey().also { robolectricTestAesKey = it }
+        }
+    }
+
+    private fun deleteBiometricBoundKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (keyStore.containsAlias(BIOMETRIC_CRYPTO_KEY_ALIAS)) {
+                keyStore.deleteEntry(BIOMETRIC_CRYPTO_KEY_ALIAS)
+            }
         }
     }
 

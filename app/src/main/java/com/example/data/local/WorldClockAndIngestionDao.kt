@@ -117,3 +117,59 @@ interface EncryptedIngestionDao {
     @Query("DELETE FROM encrypted_ingestion_vault")
     suspend fun clearAll(): Int
 }
+
+/**
+ * Durable Room outbox DAO storing pending bookmark, world clock, and profile mutations
+ * made offline or during flaky network conditions so data stays consistent across retries and restarts.
+ */
+@Dao
+interface PendingSyncDao {
+
+    @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE ownerUid = :uid OR ownerUid = ''")
+    fun observePendingCount(uid: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_operations")
+    fun observeAllPendingCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM pending_sync_operations
+        WHERE (ownerUid = :uid OR ownerUid = '') AND nextAttemptAtMillis <= :nowMillis
+        ORDER BY updatedAtMillis ASC
+        """
+    )
+    suspend fun getDueOperationsSync(uid: String, nowMillis: Long): List<PendingSyncOperationEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_sync_operations
+        WHERE (ownerUid = :uid OR ownerUid = '')
+        ORDER BY updatedAtMillis ASC
+        """
+    )
+    suspend fun getAllOperationsForUserSync(uid: String): List<PendingSyncOperationEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_sync_operations
+        WHERE (ownerUid = :uid OR ownerUid = '') AND entityType = :entityType
+        ORDER BY updatedAtMillis ASC
+        """
+    )
+    suspend fun getOperationsForTypeSync(uid: String, entityType: String): List<PendingSyncOperationEntity>
+
+    @Query("SELECT * FROM pending_sync_operations WHERE opKey = :opKey LIMIT 1")
+    suspend fun getOperationByKeySync(opKey: String): PendingSyncOperationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOperation(operation: PendingSyncOperationEntity)
+
+    @Query("DELETE FROM pending_sync_operations WHERE opKey = :opKey")
+    suspend fun deleteOperation(opKey: String)
+
+    @Query("DELETE FROM pending_sync_operations WHERE ownerUid = :uid")
+    suspend fun deleteOperationsForUser(uid: String): Int
+
+    @Query("DELETE FROM pending_sync_operations")
+    suspend fun clearAll(): Int
+}

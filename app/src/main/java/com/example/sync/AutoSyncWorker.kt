@@ -314,40 +314,100 @@ class AutoSyncWorker(
                     )
                 }
                 val radarEndMs = System.currentTimeMillis()
+                // Auto-evaluate active storm tracks and dispatch severe storm-track approach notifications
+                val syncedWeatherRows = dao.observeAllWeather().first()
+                val activeWeatherRow = syncedWeatherRows.firstOrNull {
+                    it.countryCode.equals(primaryCountry.code, ignoreCase = true)
+                }
+                val stormMarkers = com.example.data.remote.WeatherRadarRemoteSource.deriveStormAlertMarkers(
+                    activeCountry = primaryCountry,
+                    activeWeather = activeWeatherRow,
+                    pinnedClocks = pinnedClockEntities,
+                    allWeather = syncedWeatherRows
+                )
+                val activeTracks = com.example.data.remote.WeatherRadarRemoteSource.deriveStormTracks(stormMarkers)
+                val criticalTrack = activeTracks.firstOrNull {
+                    it.severity == com.example.data.remote.StormSeverity.CRITICAL &&
+                        (it.countryCode.equals(primaryCountry.code, ignoreCase = true) ||
+                            pinnedClockEntities.any { clock -> clock.countryCode.equals(it.countryCode, ignoreCase = true) })
+                }
+                if (criticalTrack != null) {
+                    AlertNotificationManager.postSevereWeatherAlert(
+                        context = applicationContext,
+                        settings = settings,
+                        title = "Storm Track Alert • ${criticalTrack.cityName}",
+                        body = String.format(
+                            Locale.US,
+                            "%s moving %s (%d°) at %.0f km/h (peak winds %.0f km/h, +6h forecast cone active).",
+                            criticalTrack.stormTitle,
+                            criticalTrack.compassHeading,
+                            criticalTrack.headingDegrees,
+                            criticalTrack.translationSpeedKph,
+                            criticalTrack.peakWindKph
+                        ),
+                        bypassQuietHours = true
+                    )
+                }
                 apiIngestionDao.insertLog(
                     com.example.data.local.ApiIngestionLogEntity(
                         id = "wm_radar_${primaryCountry.code}_$radarEndMs",
-                        providerName = "RainViewer Weather Radar API",
+                        providerName = "RainViewer Weather Radar & Storm Track API",
                         apiCategory = "WEATHER",
                         regionCode = primaryCountry.code,
                         status = if (radarSnapshot.isLive) "SUCCESS" else "CACHE_HIT",
-                        recordsIngested = radarSnapshot.radarFrames.size + radarSnapshot.satelliteFrames.size,
+                        recordsIngested = radarSnapshot.radarFrames.size + radarSnapshot.satelliteFrames.size + activeTracks.size,
                         latencyMs = (radarEndMs - radarStartMs).coerceAtLeast(1L),
                         cacheTtlSeconds = 600,
                         triggerSource = "AUTO_WORKMANAGER",
                         checksumSha256 = com.example.data.local.MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
-                            "radar:${radarSnapshot.radarFrames.size}:${radarSnapshot.satelliteFrames.size}:$radarEndMs"
+                            "radar:${radarSnapshot.radarFrames.size}:${radarSnapshot.satelliteFrames.size}:${activeTracks.size}:$radarEndMs"
                         ),
                         ingestedAtMillis = radarEndMs
                     )
                 )
             }
 
-            // 3f. Cross-device E2E encrypted Cloud Sync (Profile + Bookmarks + World Clocks) when signed in
+            // 3f. Cross-device E2E encrypted Cloud Sync (Outbox Replay + Profile + Bookmarks + World Clocks) when signed in
             runCatching {
                 val firebaseUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
                 if (firebaseUser != null) {
                     val cloudSyncRepo = com.example.data.cloud.CloudSyncRepository(applicationContext)
+                    val outboxManager = OfflineSyncOutboxManager(
+                        pendingSyncDao = db.pendingSyncDao(),
+                        cloudSync = cloudSyncRepo,
+                        meridianDao = dao,
+                        worldClockDao = db.worldClockDao()
+                    )
+                    outboxManager.flushPendingOperations(
+                        ownerUid = firebaseUser.uid,
+                        settingsProvider = { prefsRepo.settingsFlow.first() },
+                        isOnline = true,
+                        forceDue = false
+                    )
+                    val pendingBookmarkDeletes = outboxManager.getPendingDeleteEntityIds(
+                        ownerUid = firebaseUser.uid,
+                        entityType = OfflineSyncOutboxManager.TYPE_BOOKMARK
+                    )
+                    val pendingClockDeletes = outboxManager.getPendingDeleteEntityIds(
+                        ownerUid = firebaseUser.uid,
+                        entityType = OfflineSyncOutboxManager.TYPE_CLOCK
+                    )
                     cloudSyncRepo.ensureAndSyncProfile(settings)
-                    dao.observeBookmarkedArticles().first().take(15).forEach { bookmarked ->
-                        cloudSyncRepo.saveBookmark(bookmarked)
-                    }
-                    pinnedClockEntities.take(10).forEachIndexed { idx, clock ->
-                        cloudSyncRepo.saveLocation(
-                            country = CountryCatalog.byCode(clock.countryCode),
-                            order = clock.displayOrder.takeIf { it >= 0 } ?: idx
-                        )
-                    }
+                    dao.observeBookmarkedArticles().first()
+                        .filter { it.id !in pendingBookmarkDeletes }
+                        .take(15)
+                        .forEach { bookmarked ->
+                            cloudSyncRepo.saveBookmark(bookmarked)
+                        }
+                    pinnedClockEntities
+                        .filter { it.countryCode.uppercase() !in pendingClockDeletes }
+                        .take(10)
+                        .forEachIndexed { idx, clock ->
+                            cloudSyncRepo.saveLocation(
+                                country = CountryCatalog.byCode(clock.countryCode),
+                                order = clock.displayOrder.takeIf { it >= 0 } ?: idx
+                            )
+                        }
                 }
             }
 

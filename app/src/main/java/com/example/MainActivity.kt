@@ -291,6 +291,11 @@ private fun MeridianMainShell(
     )
     val secureAuthState by secureAuthVm.uiState.collectAsStateWithLifecycle()
 
+    LaunchedEffect(secureAuthState.biometricSessionVerified, secureAuthState.mfaStepUpVerified) {
+        controlVm.markBiometricUnlocked(secureAuthState.biometricSessionVerified)
+        controlVm.markTotpStepUpVerified(secureAuthState.mfaStepUpVerified)
+    }
+
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         secureAuthVm.refreshOnResume()
     }
@@ -461,6 +466,28 @@ private fun MeridianMainShell(
             navController.navigate(ROUTE_SETTINGS) {
                 launchSingleTop = true
             }
+        }
+    }
+
+    val updateProtectedSetting: ((com.example.data.local.UserSettingsState) -> com.example.data.local.UserSettingsState) -> Unit = { transform ->
+        val proposed = transform(settings)
+        val turningOffBiometricLock = settings.biometricLockEnabled && !proposed.biometricLockEnabled
+        val requiresStepUp = currentUser != null &&
+            secureAuthState.mfaProtectProfileAndSync &&
+            !secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
+        if (turningOffBiometricLock || requiresStepUp) {
+            secureAuthVm.runProtectedProfileOrSyncAction(
+                actionLabel = if (turningOffBiometricLock) {
+                    "Disable Biometric Security Lock"
+                } else {
+                    "Update Protected Profile Preferences"
+                },
+                biometricLockEnabled = settings.biometricLockEnabled
+            ) {
+                controlVm.updateSetting(transform)
+            }
+        } else {
+            controlVm.updateSetting(transform)
         }
     }
 
@@ -751,9 +778,29 @@ private fun MeridianMainShell(
                     }
 
                     composable(ROUTE_SAVED) {
-                        SavedOfflineScreen(
-                            bookmarks = bookmarks,
-                            copy = copy,
+                        val isVaultUnlocked = !settings.biometricLockEnabled ||
+                            secureAuthState.biometricSessionVerified ||
+                            secureAuthState.mfaStepUpVerified
+                        if (!isVaultUnlocked) {
+                            com.example.ui.components.BiometricAndMfaLockGateCard(
+                                title = "Saved Offline Vault Locked",
+                                subtitle = "Verify your ${secureAuthState.biometricModalitiesLabel} or MFA authenticator code to access saved stories and offline notes.",
+                                authState = secureAuthState,
+                                onVerifyBiometrics = { act ->
+                                    secureAuthVm.authenticateWithBiometrics(act) {
+                                        controlVm.markBiometricUnlocked(true)
+                                    }
+                                },
+                                onVerifyStepUpTotp = { code ->
+                                    secureAuthVm.verifyStepUpTotpCode(code) {
+                                        controlVm.markTotpStepUpVerified(true)
+                                    }
+                                }
+                            )
+                        } else {
+                            SavedOfflineScreen(
+                                bookmarks = bookmarks,
+                                copy = copy,
                             dataSaverMode = settings.dataSaverMode,
                             isOnline = isOnline,
                             languageCode = settings.languageCode,
@@ -812,13 +859,14 @@ private fun MeridianMainShell(
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
                                 controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
-                                navController.navigate(ROUTE_PULSE) {
-                                    popUpTo(navController.graph.startDestinationId) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+                                    navController.navigate(ROUTE_PULSE) {
+                                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
 
                     composable(ROUTE_AI_LAB) {
@@ -918,8 +966,8 @@ private fun MeridianMainShell(
                             rbacRole = rbacRole,
                             adminRecords = adminRecords,
                             adminMonitoredUsers = adminMonitoredUsers,
-                            biometricUnlocked = biometricUnlocked || secureAuthState.biometricSessionVerified,
-                            totpStepUpVerified = totpStepUpVerified || secureAuthState.mfaStepUpVerified,
+                            biometricUnlocked = secureAuthState.biometricSessionVerified,
+                            totpStepUpVerified = secureAuthState.mfaStepUpVerified,
                             statusBanner = statusBanner,
                             analyticsSummary = analyticsSummary,
                             bookmarks = bookmarks,
@@ -936,7 +984,7 @@ private fun MeridianMainShell(
                                 secureAuthVm.markBiometricSessionVerified(unlocked)
                             },
                             onTotpStepUpVerified = controlVm::markTotpStepUpVerified,
-                            onUpdateSetting = controlVm::updateSetting,
+                            onUpdateSetting = updateProtectedSetting,
                             onSyncNow = {
                                 dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
                                 controlVm.triggerBackgroundSyncNow()
@@ -1017,24 +1065,46 @@ private fun MeridianMainShell(
                                 ) {
                                     controlVm.revokeAdminRole(targetUid)
                                 }
-                            }
+                            },
+                            onLockSessionNow = secureAuthVm::lockSessionNow
                         )
                     }
 
                     composable(ROUTE_SETTINGS) {
-                        SettingsScreen(
-                            settings = settings,
-                            sqlDatabaseStats = sqlDatabaseStats,
-                            bookmarkedCount = bookmarks.size,
-                            isClearingCache = isClearingCache,
-                            lastCacheClearMessage = lastCacheClearMessage,
-                            onUpdateSetting = controlVm::updateSetting,
-                            onTestNotification = controlVm::sendTestSevereWeatherNotification,
-                            onClearRoomCache = { includeBookmarks ->
-                                controlVm.clearRoomDatabaseCache(includeBookmarks = includeBookmarks)
-                            },
-                            onNavigateBack = { navController.popBackStack() }
-                        )
+                        val isSettingsUnlocked = !settings.biometricLockEnabled ||
+                            secureAuthState.biometricSessionVerified ||
+                            secureAuthState.mfaStepUpVerified
+                        if (!isSettingsUnlocked) {
+                            com.example.ui.components.BiometricAndMfaLockGateCard(
+                                title = "Settings & Vault Locked",
+                                subtitle = "Verify your ${secureAuthState.biometricModalitiesLabel} or MFA authenticator code to edit security settings or manage cached data.",
+                                authState = secureAuthState,
+                                onVerifyBiometrics = { act ->
+                                    secureAuthVm.authenticateWithBiometrics(act) {
+                                        controlVm.markBiometricUnlocked(true)
+                                    }
+                                },
+                                onVerifyStepUpTotp = { code ->
+                                    secureAuthVm.verifyStepUpTotpCode(code) {
+                                        controlVm.markTotpStepUpVerified(true)
+                                    }
+                                }
+                            )
+                        } else {
+                            SettingsScreen(
+                                settings = settings,
+                                sqlDatabaseStats = sqlDatabaseStats,
+                                bookmarkedCount = bookmarks.size,
+                                isClearingCache = isClearingCache,
+                                lastCacheClearMessage = lastCacheClearMessage,
+                                onUpdateSetting = updateProtectedSetting,
+                                onTestNotification = controlVm::sendTestSevereWeatherNotification,
+                                onClearRoomCache = { includeBookmarks ->
+                                    controlVm.clearRoomDatabaseCache(includeBookmarks = includeBookmarks)
+                                },
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
                     }
                 }
             }

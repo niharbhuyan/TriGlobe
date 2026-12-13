@@ -135,8 +135,17 @@ class DashboardViewModel(
     private val pollRepo: ArticlePollRepository = ArticlePollRepository(appContext),
     private val clockApi: WorldClockRemoteSource = WorldClockRemoteSource(appContext.applicationContext),
     private val encryptedIngestionDao: com.example.data.local.EncryptedIngestionDao =
-        MeridianDatabase.getInstance(appContext).encryptedIngestionDao()
+        MeridianDatabase.getInstance(appContext).encryptedIngestionDao(),
+    private val pendingSyncDao: com.example.data.local.PendingSyncDao =
+        MeridianDatabase.getInstance(appContext).pendingSyncDao()
 ) : ViewModel() {
+
+    private val outboxManager = com.example.sync.OfflineSyncOutboxManager(
+        pendingSyncDao = pendingSyncDao,
+        cloudSync = cloudSync,
+        meridianDao = dao,
+        worldClockDao = MeridianDatabase.getInstance(appContext).worldClockDao()
+    )
 
     private val ingestionEngine = AutomatedDataIngestionEngine(
         appContext = appContext.applicationContext,
@@ -319,6 +328,7 @@ class DashboardViewModel(
 
     init {
         seedDefaultClocksIfNeeded()
+        observePendingOutboxCount()
         observeConnectivityAndReconcile()
         startAdaptiveForegroundSyncLoop()
         startAutoArticleBulletSummarizer()
@@ -366,6 +376,16 @@ class DashboardViewModel(
         }
     }
 
+    private fun observePendingOutboxCount() {
+        viewModelScope.launch {
+            outboxManager.observePendingCount(currentUserId).collect { pendingCount ->
+                _syncSnapshot.update { current ->
+                    current.copy(pendingMutationsCount = pendingCount)
+                }
+            }
+        }
+    }
+
     /**
      * Tracks connectivity transitions in real time: switches cleanly to Offline Room SSOT mode
      * when disconnected and triggers automatic conflict-free reconciliation on reconnect.
@@ -384,7 +404,8 @@ class DashboardViewModel(
                         )
                     }
                 } else {
-                    val needsReconnectSync = wasOffline || _syncSnapshot.value.pendingOfflineRefresh
+                    val hasQueuedMutations = _syncSnapshot.value.pendingMutationsCount > 0
+                    val needsReconnectSync = wasOffline || _syncSnapshot.value.pendingOfflineRefresh || hasQueuedMutations
                     wasOffline = false
                     _syncSnapshot.update {
                         it.copy(
@@ -397,6 +418,9 @@ class DashboardViewModel(
                         )
                     }
                     if (needsReconnectSync) {
+                        if (isSignedIn) {
+                            reconcileOfflineCacheToCloud()
+                        }
                         refreshCurrentCountry(
                             settings = lastActiveSettings,
                             isReconnectReconciliation = true,
@@ -468,11 +492,24 @@ class DashboardViewModel(
                 }
                 .collect { cloudItems ->
                     val now = System.currentTimeMillis()
+                    val pendingDeletes = outboxManager.getPendingDeleteEntityIds(
+                        ownerUid = currentUserId,
+                        entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK
+                    )
+                    val pendingUpserts = outboxManager.getPendingUpsertEntityIds(
+                        ownerUid = currentUserId,
+                        entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK
+                    )
                     val localById = dao.getBookmarkedArticlesSync().associateBy { it.id }
                     val incomingCloudIds = mutableSetOf<String>()
-                    val entities = cloudItems.map { bm ->
-                        CoilCacheProvider.prefetchForOffline(appContext, bm.imageUrl)
+                    val entities = cloudItems.mapNotNull { bm ->
                         val resolvedId = bm.articleId.ifBlank { bm.id }
+                        if (resolvedId in pendingDeletes) {
+                            // Tombstone locally queued: never resurrect an offline deletion
+                            dao.setBookmarkFlag(resolvedId, false, 0L)
+                            return@mapNotNull null
+                        }
+                        CoilCacheProvider.prefetchForOffline(appContext, bm.imageUrl)
                         incomingCloudIds.add(resolvedId)
                         val local = localById[resolvedId]
                         val remoteBody = bm.offlineBody?.takeIf { it.isNotBlank() } ?: bm.summary
@@ -508,7 +545,7 @@ class DashboardViewModel(
                     }
                     if (hasCompletedInitialBookmarkPush) {
                         val removedFromCloud = synchronized(knownCloudBookmarkIds) {
-                            knownCloudBookmarkIds.filter { it !in incomingCloudIds }
+                            knownCloudBookmarkIds.filter { it !in incomingCloudIds && it !in pendingUpserts }
                         }
                         removedFromCloud.forEach { removedId ->
                             dao.setBookmarkFlag(removedId, false, 0L)
@@ -523,8 +560,8 @@ class DashboardViewModel(
     }
 
     /**
-     * Pushes locally cached bookmarks (including offline bodies, personal notes, read state,
-     * and Gemini summaries) and pinned world clock locations up to Firestore when signed in.
+     * Pushes locally queued offline mutations (including bookmark deletes/tombstones, personal notes,
+     * read state, pinned clocks, and encrypted preferences) and reconciles remaining vault records to Firestore.
      */
     fun reconcileOfflineCacheToCloud(onComplete: ((String) -> Unit)? = null) {
         if (!isSignedIn) {
@@ -534,8 +571,27 @@ class DashboardViewModel(
         viewModelScope.launch {
             var syncedBookmarks = 0
             var syncedLocations = 0
+            var replayedQueued = 0
             try {
+                val flushRes = outboxManager.flushPendingOperations(
+                    ownerUid = currentUserId,
+                    settingsProvider = { prefsRepo?.settingsFlow?.first() ?: lastActiveSettings },
+                    isOnline = connectivityState.value.isOnline,
+                    forceDue = true
+                )
+                replayedQueued = flushRes.succeededCount
+
+                val pendingBookmarkDeletes = outboxManager.getPendingDeleteEntityIds(
+                    ownerUid = currentUserId,
+                    entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK
+                )
+                val pendingClockDeletes = outboxManager.getPendingDeleteEntityIds(
+                    ownerUid = currentUserId,
+                    entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK
+                )
+
                 val localBookmarks = dao.getBookmarkedArticlesSync()
+                    .filter { it.id !in pendingBookmarkDeletes }
                 localBookmarks.forEach { article ->
                     if (cloudSync.saveBookmark(article).isSuccess) {
                         knownCloudBookmarkIds.add(article.id)
@@ -543,6 +599,7 @@ class DashboardViewModel(
                     }
                 }
                 val localClocks = dao.observePinnedClocks().first()
+                    .filter { it.countryCode.uppercase() !in pendingClockDeletes }
                 localClocks.forEachIndexed { idx, clock ->
                     val countryInfo = CountryCatalog.byCode(clock.countryCode).copy(
                         capitalCity = clock.cityName,
@@ -554,7 +611,11 @@ class DashboardViewModel(
                         syncedLocations++
                     }
                 }
-                val summary = "Synced $syncedBookmarks offline stories & $syncedLocations world clocks to your Google account."
+                val summary = if (replayedQueued > 0) {
+                    "Reconciled $replayedQueued queued offline changes • $syncedBookmarks stories & $syncedLocations world clocks synced."
+                } else {
+                    "Synced $syncedBookmarks offline stories & $syncedLocations world clocks to your Google account."
+                }
                 _filterState.update { it.copy(syncStatusMessage = summary) }
                 onComplete?.invoke(summary)
             } catch (e: CancellationException) {
@@ -579,9 +640,16 @@ class DashboardViewModel(
                     Log.w(DASH_TAG, "Saved locations stream warning", firestoreError ?: error)
                 }
                 .collect { cloudLocations ->
-                    if (cloudLocations.isNotEmpty()) {
+                    val pendingClockDeletes = outboxManager.getPendingDeleteEntityIds(
+                        ownerUid = currentUserId,
+                        entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK
+                    )
+                    val filteredLocations = cloudLocations.filter {
+                        it.countryCode.uppercase() !in pendingClockDeletes
+                    }
+                    if (filteredLocations.isNotEmpty()) {
                         dao.upsertClocks(
-                            cloudLocations.map { loc ->
+                            filteredLocations.map { loc ->
                                 WorldClockEntity(
                                     zoneId = loc.zoneId,
                                     countryCode = loc.countryCode,
@@ -1017,27 +1085,62 @@ class DashboardViewModel(
             )
             // Upsert the full article payload so offlineBody & metadata are guaranteed saved locally in Room
             dao.upsertArticle(updated)
+            val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${article.id}"
             if (nextBookmarked) {
                 CoilCacheProvider.prefetchForOffline(appContext, updated.imageUrl)
-                _filterState.update {
-                    it.copy(syncStatusMessage = "Saved offline: ${article.title.take(42)}")
-                }
                 if (isSignedIn) {
-                    cloudSync.saveBookmark(updated)
-                    cloudSync.logAnalyticsEvent(
-                        eventType = "BOOKMARK_SAVED",
-                        category = article.category,
-                        countryCode = article.countryCode,
-                        durationSeconds = 5,
-                        detailLabel = article.title.take(120)
-                    )
+                    outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id, now)
+                    val synced = if (connectivityState.value.isOnline) {
+                        cloudSync.saveBookmark(updated).isSuccess
+                    } else false
+                    if (synced) {
+                        outboxManager.clearOperation(opKey)
+                        knownCloudBookmarkIds.add(updated.id)
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "BOOKMARK_SAVED",
+                            category = article.category,
+                            countryCode = article.countryCode,
+                            durationSeconds = 5,
+                            detailLabel = article.title.take(120)
+                        )
+                    }
+                    _filterState.update {
+                        it.copy(
+                            syncStatusMessage = if (synced) {
+                                "Saved offline & synced: ${article.title.take(36)}"
+                            } else {
+                                "Saved offline • queued for cloud sync: ${article.title.take(32)}"
+                            }
+                        )
+                    }
+                } else {
+                    _filterState.update {
+                        it.copy(syncStatusMessage = "Saved offline: ${article.title.take(42)}")
+                    }
                 }
             } else {
-                _filterState.update {
-                    it.copy(syncStatusMessage = "Removed from local Offline Vault.")
-                }
                 if (isSignedIn) {
-                    cloudSync.removeBookmark(article.id)
+                    outboxManager.enqueueBookmarkDelete(currentUserId, article.id, now)
+                    val deletedRemote = if (connectivityState.value.isOnline) {
+                        cloudSync.removeBookmark(article.id).isSuccess
+                    } else false
+                    if (deletedRemote) {
+                        outboxManager.clearOperation(opKey)
+                        knownCloudBookmarkIds.remove(article.id)
+                    }
+                    _filterState.update {
+                        it.copy(
+                            syncStatusMessage = if (deletedRemote) {
+                                "Removed from Offline Vault & cloud."
+                            } else {
+                                "Removed locally • deletion queued for sync."
+                            }
+                        )
+                    }
+                } else {
+                    _filterState.update {
+                        it.copy(syncStatusMessage = "Removed from local Offline Vault.")
+                    }
                 }
             }
         }
@@ -1048,7 +1151,10 @@ class DashboardViewModel(
             dao.setArticleReadStatus(articleId, isRead)
             if (isSignedIn) {
                 dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
-                    cloudSync.saveBookmark(updated)
+                    outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id)
+                    if (connectivityState.value.isOnline && cloudSync.saveBookmark(updated).isSuccess) {
+                        outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${updated.id}")
+                    }
                 }
             }
         }
@@ -1059,7 +1165,10 @@ class DashboardViewModel(
             dao.updateArticlePersonalNote(articleId, note.trim().take(500))
             if (isSignedIn) {
                 dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
-                    cloudSync.saveBookmark(updated)
+                    outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id)
+                    if (connectivityState.value.isOnline && cloudSync.saveBookmark(updated).isSuccess) {
+                        outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${updated.id}")
+                    }
                 }
             }
         }
@@ -1092,7 +1201,13 @@ class DashboardViewModel(
                 .map { it.id }
             dao.clearReadBookmarks()
             if (isSignedIn) {
-                readIds.forEach { id -> cloudSync.removeBookmark(id) }
+                readIds.forEach { id ->
+                    outboxManager.enqueueBookmarkDelete(currentUserId, id)
+                    if (connectivityState.value.isOnline && cloudSync.removeBookmark(id).isSuccess) {
+                        outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:$id")
+                        knownCloudBookmarkIds.remove(id)
+                    }
+                }
             }
             _filterState.update {
                 it.copy(syncStatusMessage = "Cleared ${readIds.size} read bookmarks from Offline Vault.")
@@ -1115,15 +1230,22 @@ class DashboardViewModel(
 
     fun togglePinClock(country: CountryInfo, currentlyPinned: Boolean) {
         viewModelScope.launch {
+            val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK}:${country.code.uppercase()}"
             if (currentlyPinned) {
                 worldClockRepo.removeTimeZone(country.zoneId)
                 if (isSignedIn) {
-                    cloudSync.removeLocation(country.code)
+                    outboxManager.enqueueClockDelete(currentUserId, country.code, country.zoneId)
+                    if (connectivityState.value.isOnline && cloudSync.removeLocation(country.code).isSuccess) {
+                        outboxManager.clearOperation(opKey)
+                    }
                 }
             } else {
                 val saved = worldClockRepo.addOrPinTimeZone(country)
                 if (isSignedIn) {
-                    cloudSync.saveLocation(country, saved.displayOrder)
+                    outboxManager.enqueueClockUpsert(currentUserId, country.code, country.zoneId)
+                    if (connectivityState.value.isOnline && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
+                        outboxManager.clearOperation(opKey)
+                    }
                 }
             }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
@@ -1134,7 +1256,11 @@ class DashboardViewModel(
         viewModelScope.launch {
             val saved = worldClockRepo.addOrPinTimeZone(country, customLabel)
             if (isSignedIn) {
-                cloudSync.saveLocation(country, saved.displayOrder)
+                val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK}:${country.code.uppercase()}"
+                outboxManager.enqueueClockUpsert(currentUserId, country.code, country.zoneId)
+                if (connectivityState.value.isOnline && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
+                    outboxManager.clearOperation(opKey)
+                }
             }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }
@@ -1144,7 +1270,11 @@ class DashboardViewModel(
         viewModelScope.launch {
             worldClockRepo.removeTimeZone(zoneId)
             if (isSignedIn) {
-                cloudSync.removeLocation(countryCode)
+                val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK}:${countryCode.uppercase()}"
+                outboxManager.enqueueClockDelete(currentUserId, countryCode, zoneId)
+                if (connectivityState.value.isOnline && cloudSync.removeLocation(countryCode).isSuccess) {
+                    outboxManager.clearOperation(opKey)
+                }
             }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }

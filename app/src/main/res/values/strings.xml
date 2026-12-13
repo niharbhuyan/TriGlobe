@@ -86,13 +86,14 @@
     <string name="auth_forgot_password">Forgot password?</string>
     <string name="auth_biometric_section_title">Biometric Login &amp; Hardware Binding</string>
     <string name="auth_mfa_section_title">Multi-Factor Authentication (MFA)</string>
-    <string name="weather_radar_map_title">Google Maps Weather Radar &amp; Storm Alerts</string>
-    <string name="weather_radar_refresh_desc">Refresh live Doppler radar and storm alerts</string>
+    <string name="weather_radar_map_title">Google Maps Weather Radar &amp; Storm Tracks</string>
+    <string name="weather_radar_refresh_desc">Refresh live Doppler radar, precipitation, and storm tracks</string>
     <string name="weather_radar_google_maps_live">Live Google Map</string>
     <string name="weather_radar_google_maps_key_needed">Google Map (Key Needed)</string>
     <string name="weather_radar_4k_canvas">4K Radar Globe</string>
-    <string name="weather_radar_storm_markers_header">ACTIVE STORM &amp; REGIONAL RADAR MARKERS</string>
-    <string name="weather_radar_24h_scrubber_title">24-Hour Precipitation Movement</string>
+    <string name="weather_radar_storm_tracks_label">Storm Tracks</string>
+    <string name="weather_radar_storm_markers_header">ACTIVE STORM TRACKS &amp; REGIONAL RADAR MARKERS</string>
+    <string name="weather_radar_24h_scrubber_title">24-Hour Precipitation &amp; Storm Track Movement</string>
     <string name="weather_radar_step_back_desc">Step backward 30 minutes</string>
     <string name="weather_radar_step_forward_desc">Step forward 30 minutes</string>
     <string name="weather_radar_speed_desc">Change radar animation playback speed</string>
@@ -110,4 +111,13 @@
     <string name="news_customize_preset_core">Core Brief</string>
     <string name="news_customize_select_all">All Topics</string>
     <string name="news_customize_save">Save My Feed</string>
+    <string name="play_admob_app_ads_label">AdMob Authorized Sellers (app-ads.txt): %1$s</string>
+    <string name="play_view_app_ads_txt_button">View AdMob app-ads.txt</string>
+    <string name="play_privacy_policy_url_label">Public Privacy Policy URL: %1$s</string>
+    <string name="play_read_privacy_in_app_button">Read Privacy Policy</string>
+    <string name="play_open_privacy_web_button">Open Online Privacy Policy</string>
+    <string name="play_privacy_dialog_title">TriGlobe Privacy Policy</string>
+    <string name="play_privacy_dialog_close">Close</string>
+    <string name="settings_privacy_heading">Privacy Policy &amp; Data Safety</string>
+    <string name="settings_privacy_subtitle">Review how TriGlobe handles account sync, offline caching, biometrics, and ads</string>
 </resources>

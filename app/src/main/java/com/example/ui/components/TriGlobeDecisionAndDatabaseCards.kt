@@ -55,6 +55,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,8 +87,11 @@ import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.SqlDatabaseStats
 import com.example.util.WorldClockFormatter
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.MapsInitializer
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.Dash
+import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLng as GmsLatLng
 import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
@@ -96,9 +100,12 @@ import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polygon
+import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.maps.android.compose.rememberTileOverlayState
+import kotlinx.coroutines.delay
 import kotlin.math.hypot
 
 /**
@@ -481,9 +488,18 @@ fun InteractiveGoogleMapsPlatformCard(
                 ?: WeatherRadarRemoteSource.buildFallbackManifest()
         )
     }
-    LaunchedEffect(hasConfiguredMapsKey, isRobolectric) {
+    LaunchedEffect(hasConfiguredMapsKey, isRobolectric, showWeatherRadarLayer) {
         if (!isRobolectric) {
+            if (hasConfiguredMapsKey) {
+                runCatching {
+                    MapsInitializer.initialize(context.applicationContext, MapsInitializer.Renderer.LATEST) {}
+                }
+            }
             radarManifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+            while (showWeatherRadarLayer) {
+                delay(60_000L)
+                radarManifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+            }
         }
     }
 
@@ -496,6 +512,13 @@ fun InteractiveGoogleMapsPlatformCard(
         )
     }
     val stormByCode = remember(stormMarkers) { stormMarkers.associateBy { it.countryCode } }
+    val stormTracks = remember(stormMarkers, showWeatherRadarLayer) {
+        if (showWeatherRadarLayer) {
+            WeatherRadarRemoteSource.deriveStormTracks(stormMarkers)
+        } else {
+            emptyList()
+        }
+    }
 
     val mapPins = remember(activeCountry.code, pinnedClocks) {
         val codes = LinkedHashSet<String>()
@@ -661,13 +684,51 @@ fun InteractiveGoogleMapsPlatformCard(
                             mapToolbarEnabled = true
                         )
                     ) {
-                        if (radarTileProvider != null) {
-                            TileOverlay(
-                                tileProvider = radarTileProvider,
-                                state = tileOverlayState,
-                                transparency = 0.28f,
-                                zIndex = 1f
-                            )
+                        if (radarTileProvider != null && latestRadarFrame != null) {
+                            key(radarManifest.host, latestRadarFrame.path) {
+                                TileOverlay(
+                                    tileProvider = radarTileProvider,
+                                    state = tileOverlayState,
+                                    transparency = 0.28f,
+                                    zIndex = 1f
+                                )
+                            }
+                        }
+
+                        if (showWeatherRadarLayer) {
+                            stormTracks.forEach { track ->
+                                val trackColor = when (track.severity) {
+                                    StormSeverity.CRITICAL -> Color(0xFFEF4444)
+                                    StormSeverity.ADVISORY -> Color(0xFFF59E0B)
+                                    StormSeverity.NORMAL -> TriGlobeSkyCyan
+                                }
+                                if (track.forecastConePolygon.size >= 3) {
+                                    Polygon(
+                                        points = track.forecastConePolygon.map { (lat, lon) -> GmsLatLng(lat, lon) },
+                                        fillColor = trackColor.copy(alpha = 0.16f),
+                                        strokeColor = trackColor.copy(alpha = 0.60f),
+                                        strokeWidth = 2f,
+                                        zIndex = 1.5f
+                                    )
+                                }
+                                if (track.pastWaypoints.size >= 2) {
+                                    Polyline(
+                                        points = track.pastWaypoints.map { GmsLatLng(it.latitude, it.longitude) },
+                                        color = trackColor.copy(alpha = 0.90f),
+                                        width = 5f,
+                                        zIndex = 1.8f
+                                    )
+                                }
+                                if (track.forecastWaypoints.size >= 2) {
+                                    Polyline(
+                                        points = track.forecastWaypoints.map { GmsLatLng(it.latitude, it.longitude) },
+                                        color = trackColor,
+                                        width = 5f,
+                                        pattern = listOf(Dash(20f), Gap(12f)),
+                                        zIndex = 1.85f
+                                    )
+                                }
+                            }
                         }
 
                         mapPins.forEach { pin ->

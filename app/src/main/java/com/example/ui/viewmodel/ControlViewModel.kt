@@ -56,6 +56,16 @@ class ControlViewModel(
     private val currentUserId: String
 ) : ViewModel() {
 
+    private val outboxManager by lazy {
+        val db = MeridianDatabase.getInstance(appContext.applicationContext)
+        com.example.sync.OfflineSyncOutboxManager(
+            pendingSyncDao = db.pendingSyncDao(),
+            cloudSync = cloudSync,
+            meridianDao = db.meridianDao(),
+            worldClockDao = db.worldClockDao()
+        )
+    }
+
     private val isSignedIn: Boolean
         get() = currentUserId.isNotBlank()
 
@@ -151,11 +161,23 @@ class ControlViewModel(
     private fun syncInitialProfileFromCloud() {
         viewModelScope.launch {
             val local = prefsRepo.settingsFlow.first()
-            val existingRemote = cloudSync.fetchProfileOnce(currentUserId).getOrNull()
-            if (existingRemote != null) {
-                applyRemoteProfile(existingRemote)
+            val pendingProfiles = outboxManager.getPendingUpsertEntityIds(
+                ownerUid = currentUserId,
+                entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE
+            )
+            if (pendingProfiles.isNotEmpty()) {
+                // Local offline profile edits take precedence: push queued changes first
+                if (cloudSync.ensureAndSyncProfile(local).isSuccess) {
+                    outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
+                    prefsRepo.recordLastSync()
+                }
             } else {
-                cloudSync.ensureAndSyncProfile(local)
+                val existingRemote = cloudSync.fetchProfileOnce(currentUserId).getOrNull()
+                if (existingRemote != null) {
+                    applyRemoteProfile(existingRemote)
+                } else {
+                    cloudSync.ensureAndSyncProfile(local)
+                }
             }
 
             cloudSync.observeProfile(currentUserId)
@@ -168,7 +190,13 @@ class ControlViewModel(
                 }
                 .collect { remoteProfile ->
                     if (remoteProfile != null) {
-                        applyRemoteProfile(remoteProfile)
+                        val hasPendingLocalEdit = outboxManager.getPendingUpsertEntityIds(
+                            ownerUid = currentUserId,
+                            entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE
+                        ).isNotEmpty()
+                        if (!hasPendingLocalEdit) {
+                            applyRemoteProfile(remoteProfile)
+                        }
                     }
                 }
         }
@@ -209,12 +237,14 @@ class ControlViewModel(
         }
         viewModelScope.launch {
             val current = prefsRepo.settingsFlow.first()
+            outboxManager.enqueueProfileSync(currentUserId)
             val res = cloudSync.ensureAndSyncProfile(current)
             if (res.isSuccess) {
+                outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
                 prefsRepo.recordLastSync()
                 _statusBanner.value = "Personal preferences & offline vault synced to Google account."
             } else {
-                _statusBanner.value = "Saved locally — cloud sync will retry automatically when online."
+                _statusBanner.value = "Saved locally — queued for automatic sync when online."
             }
             onResult?.invoke(res.isSuccess)
         }
@@ -385,11 +415,13 @@ class ControlViewModel(
             )
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
             if (isSignedIn) {
+                outboxManager.enqueueProfileSync(currentUserId)
                 val syncResult = cloudSync.ensureAndSyncProfile(updated)
-                _statusBanner.value = if (syncResult.isSuccess) {
-                    "Preferences encrypted & synced to cloud."
+                if (syncResult.isSuccess) {
+                    outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
+                    _statusBanner.value = "Preferences encrypted & synced to cloud."
                 } else {
-                    "Saved locally — will sync when online."
+                    _statusBanner.value = "Saved locally — queued to sync when online."
                 }
             } else {
                 _statusBanner.value = "Saved locally. Sign in with Google to sync across devices."

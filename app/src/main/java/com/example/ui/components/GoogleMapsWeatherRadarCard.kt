@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Thunderstorm
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -54,6 +57,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +72,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.CountryInfo
@@ -87,6 +94,7 @@ import com.example.data.remote.RadarLayerType
 import com.example.data.remote.RadarTimeHorizon
 import com.example.data.remote.StormAlertMarker
 import com.example.data.remote.StormSeverity
+import com.example.data.remote.StormTrackPath
 import com.example.data.remote.WeatherRadarRemoteSource
 import com.example.data.remote.WindVectorStreamline
 import com.example.ui.theme.MeridianDeepNavy
@@ -94,8 +102,11 @@ import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.util.WorldClockFormatter
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.MapsInitializer
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.Dash
+import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLng
 import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
@@ -104,6 +115,7 @@ import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polygon
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.TileOverlay
 import com.google.maps.android.compose.rememberCameraPositionState
@@ -160,18 +172,16 @@ fun GoogleMapsWeatherRadarCard(
     var isRefreshingRadar by remember { mutableStateOf(false) }
     var autoUpdateRadarEnabled by remember { mutableStateOf(true) }
     var showWindOverlay by remember { mutableStateOf(true) }
+    var showStormTracks by remember { mutableStateOf(true) }
+    val hasLocationPermission = remember(context) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
 
-    LaunchedEffect(isOnline, isRobolectric, autoUpdateRadarEnabled) {
-        if (isOnline && !isRobolectric) {
-            isRefreshingRadar = true
-            manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
-            isRefreshingRadar = false
-            while (autoUpdateRadarEnabled && isOnline) {
-                delay(60_000L)
-                isRefreshingRadar = true
-                manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
-                onRefreshWeather()
-                isRefreshingRadar = false
+    LaunchedEffect(hasConfiguredMapsKey, isRobolectric) {
+        if (hasConfiguredMapsKey && !isRobolectric) {
+            runCatching {
+                MapsInitializer.initialize(context.applicationContext, MapsInitializer.Renderer.LATEST) {}
             }
         }
     }
@@ -182,7 +192,27 @@ fun GoogleMapsWeatherRadarCard(
     var selectedHorizon by remember { mutableStateOf(RadarTimeHorizon.PAST_24_HOURS) }
     var radarOpacity by remember { mutableFloatStateOf(0.76f) }
     var isPlaying by remember { mutableStateOf(false) }
+    var hasAutoStartedPlayback by remember { mutableStateOf(false) }
     var playbackSpeedIndex by remember { mutableIntStateOf(0) } // 0 = 1x, 1 = 2x, 2 = 4x
+
+    LaunchedEffect(isOnline, isRobolectric, autoUpdateRadarEnabled) {
+        if (isOnline && !isRobolectric) {
+            isRefreshingRadar = true
+            manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+            isRefreshingRadar = false
+            if (!hasAutoStartedPlayback) {
+                hasAutoStartedPlayback = true
+                isPlaying = true
+            }
+            while (autoUpdateRadarEnabled && isOnline) {
+                delay(60_000L)
+                isRefreshingRadar = true
+                manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                onRefreshWeather()
+                isRefreshingRadar = false
+            }
+        }
+    }
 
     val speedOptions = remember { listOf(1 to 620L, 2 to 320L, 4 to 170L) }
     val (speedMultiplier, frameDelayMs) = speedOptions[playbackSpeedIndex % speedOptions.size]
@@ -257,10 +287,22 @@ fun GoogleMapsWeatherRadarCard(
         }
     }
 
+    val stormTracks = remember(stormMarkers, activeStep, showStormTracks) {
+        if (showStormTracks) {
+            WeatherRadarRemoteSource.deriveStormTracks(stormMarkers, activeStep)
+        } else {
+            emptyList()
+        }
+    }
+
     var focusedMarkerCode by remember(activeCountry.code) { mutableStateOf(activeCountry.code) }
     val focusedMarker = remember(stormMarkers, focusedMarkerCode) {
         stormMarkers.firstOrNull { it.countryCode.equals(focusedMarkerCode, ignoreCase = true) }
             ?: stormMarkers.firstOrNull()
+    }
+    val focusedStormTrack = remember(stormTracks, focusedMarkerCode) {
+        stormTracks.firstOrNull { it.countryCode.equals(focusedMarkerCode, ignoreCase = true) }
+            ?: stormTracks.firstOrNull()
     }
     val severeCount = remember(stormMarkers) { stormMarkers.count { it.isSevere } }
     val criticalCount = remember(stormMarkers) { stormMarkers.count { it.severity == StormSeverity.CRITICAL } }
@@ -425,6 +467,16 @@ fun GoogleMapsWeatherRadarCard(
 
                 item {
                     FilterChip(
+                        selected = showStormTracks,
+                        onClick = { showStormTracks = !showStormTracks },
+                        leadingIcon = { Icon(Icons.Filled.Timeline, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(stringResource(R.string.weather_radar_storm_tracks_label)) },
+                        modifier = Modifier.testTag("radar_storm_tracks_toggle")
+                    )
+                }
+
+                item {
+                    FilterChip(
                         selected = showWindOverlay || selectedLayer == RadarLayerType.WIND_PATTERNS,
                         onClick = { showWindOverlay = !showWindOverlay },
                         leadingIcon = { Icon(Icons.Filled.Air, contentDescription = null, modifier = Modifier.size(15.dp)) },
@@ -542,20 +594,26 @@ fun GoogleMapsWeatherRadarCard(
                     GoogleMap(
                         modifier = Modifier.fillMaxSize(),
                         cameraPositionState = cameraPositionState,
-                        properties = MapProperties(mapType = selectedMapType),
+                        properties = MapProperties(
+                            mapType = selectedMapType,
+                            isMyLocationEnabled = hasLocationPermission
+                        ),
                         uiSettings = MapUiSettings(
                             zoomControlsEnabled = true,
                             compassEnabled = true,
+                            myLocationButtonEnabled = hasLocationPermission,
                             mapToolbarEnabled = false
                         )
                     ) {
                         if (tileProvider != null) {
-                            TileOverlay(
-                                tileProvider = tileProvider,
-                                state = tileOverlayState,
-                                transparency = (1f - radarOpacity).coerceIn(0.05f, 0.85f),
-                                zIndex = 1f
-                            )
+                            key(manifest.host, activeStep?.tilePath, selectedLayer) {
+                                TileOverlay(
+                                    tileProvider = tileProvider,
+                                    state = tileOverlayState,
+                                    transparency = (1f - radarOpacity).coerceIn(0.05f, 0.85f),
+                                    zIndex = 1f
+                                )
+                            }
                         }
 
                         // Animated 24-hour precipitation progression cells synced to the scrubber
@@ -574,6 +632,56 @@ fun GoogleMapsWeatherRadarCard(
                                 strokeWidth = 2f,
                                 zIndex = 1.5f
                             )
+                        }
+
+                        // Real-Time Storm Track Past Paths, Projected Forecast Cones & Waypoints
+                        stormTracks.forEach { track ->
+                            val trackColor = when (track.severity) {
+                                StormSeverity.CRITICAL -> Color(0xFFEF4444)
+                                StormSeverity.ADVISORY -> Color(0xFFF59E0B)
+                                StormSeverity.NORMAL -> TriGlobeSkyCyan
+                            }
+                            if (track.forecastConePolygon.size >= 3) {
+                                Polygon(
+                                    points = track.forecastConePolygon.map { (lat, lon) -> LatLng(lat, lon) },
+                                    fillColor = trackColor.copy(alpha = (0.18f * radarOpacity).coerceIn(0.08f, 0.28f)),
+                                    strokeColor = trackColor.copy(alpha = 0.65f),
+                                    strokeWidth = 2.5f,
+                                    zIndex = 1.6f
+                                )
+                            }
+                            if (track.pastWaypoints.size >= 2) {
+                                Polyline(
+                                    points = track.pastWaypoints.map { LatLng(it.latitude, it.longitude) },
+                                    color = trackColor.copy(alpha = 0.92f),
+                                    width = 6f,
+                                    zIndex = 1.9f
+                                )
+                            }
+                            if (track.forecastWaypoints.size >= 2) {
+                                Polyline(
+                                    points = track.forecastWaypoints.map { LatLng(it.latitude, it.longitude) },
+                                    color = trackColor,
+                                    width = 6f,
+                                    pattern = listOf(Dash(22f), Gap(12f)),
+                                    zIndex = 1.95f
+                                )
+                            }
+                            track.waypoints.filter { it.hoursOffset != 0 }.forEach { wp ->
+                                Circle(
+                                    center = LatLng(wp.latitude, wp.longitude),
+                                    radius = if (wp.isForecast) 18_000.0 else 13_000.0,
+                                    fillColor = if (wp.isForecast) Color.White.copy(alpha = 0.9f) else trackColor.copy(alpha = 0.9f),
+                                    strokeColor = trackColor,
+                                    strokeWidth = 2.5f,
+                                    clickable = true,
+                                    onClick = {
+                                        focusedMarkerCode = track.countryCode
+                                        onSelectCountry(track.countryCode)
+                                    },
+                                    zIndex = 2.1f
+                                )
+                            }
                         }
 
                         // Animated Wind Streamline & Directional Arrowhead Overlays on Google Maps
@@ -659,13 +767,22 @@ fun GoogleMapsWeatherRadarCard(
                             .align(Alignment.TopStart)
                             .padding(10.dp)
                     )
+
+                    RadarPrecipitationAndTrackLegend(
+                        showStormTracks = showStormTracks,
+                        trackCount = stormTracks.size,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                    )
                 }
             } else {
-                // Interactive 4K Doppler Radar & 24h Animated Precipitation + Wind Pattern Canvas (Offline & Pre-API-Key Mode)
+                // Interactive 4K Doppler Radar & 24h Animated Precipitation + Storm Track Canvas (Offline & Pre-API-Key Mode)
                 InteractiveRadarFallbackCanvas(
                     markers = stormMarkers,
                     precipitationCells = animatedPrecipitationCells,
                     windStreamlines = windStreamlines,
+                    stormTracks = stormTracks,
                     focusedMarkerCode = focusedMarkerCode,
                     selectedLayer = selectedLayer,
                     stepIndex = safeStepIndex,
@@ -722,10 +839,11 @@ fun GoogleMapsWeatherRadarCard(
                 )
             }
 
-            // Focused Storm Alert Inspector
+            // Focused Storm Alert & Track Inspector
             if (focusedMarker != null) {
                 FocusedStormMarkerCard(
                     marker = focusedMarker,
+                    stormTrack = focusedStormTrack,
                     tempUnit = tempUnit,
                     isActiveCountry = focusedMarker.countryCode.equals(activeCountry.code, ignoreCase = true),
                     onFocusRegion = { onSelectCountry(focusedMarker.countryCode) }
@@ -1098,10 +1216,63 @@ private fun RadarOverlayLegendBadge(
 }
 
 @Composable
+private fun RadarPrecipitationAndTrackLegend(
+    showStormTracks: Boolean,
+    trackCount: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xCC091224),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.testTag("weather_radar_dbz_legend")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val bands = listOf(
+                "Light" to Color(0xFF38BDF8),
+                "Mod" to Color(0xFF22C55E),
+                "Heavy" to Color(0xFFF59E0B),
+                "Storm" to Color(0xFFEF4444)
+            )
+            bands.forEach { (label, color) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+            }
+            if (showStormTracks && trackCount > 0) {
+                Text(
+                    text = "• $trackCount Track${if (trackCount == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFCA5A5),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun InteractiveRadarFallbackCanvas(
     markers: List<StormAlertMarker>,
     precipitationCells: List<AnimatedPrecipitationCell>,
     windStreamlines: List<WindVectorStreamline>,
+    stormTracks: List<StormTrackPath>,
     focusedMarkerCode: String,
     selectedLayer: RadarLayerType,
     stepIndex: Int,
@@ -1238,6 +1409,87 @@ private fun InteractiveRadarFallbackCanvas(
                 }
             }
 
+            // Storm Track Forecast Cones, Past Trajectories & Projected Track Waypoints
+            val forecastDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+            stormTracks.forEach { track ->
+                val trackColor = when (track.severity) {
+                    StormSeverity.CRITICAL -> Color(0xFFEF4444)
+                    StormSeverity.ADVISORY -> Color(0xFFF59E0B)
+                    StormSeverity.NORMAL -> TriGlobeSkyCyan
+                }
+                if (track.forecastConePolygon.size >= 3) {
+                    val coneXs = track.forecastConePolygon.map { (_, lon) ->
+                        (((lon + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    }
+                    if ((coneXs.maxOrNull() ?: 0f) - (coneXs.minOrNull() ?: 0f) < w * 0.45f) {
+                        val conePath = Path().apply {
+                            track.forecastConePolygon.forEachIndexed { idx, (lat, lon) ->
+                                val px = (((lon + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                                val py = (((90.0 - lat) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                                if (idx == 0) moveTo(px, py) else lineTo(px, py)
+                            }
+                            close()
+                        }
+                        drawPath(
+                            path = conePath,
+                            color = trackColor.copy(alpha = 0.20f)
+                        )
+                        drawPath(
+                            path = conePath,
+                            color = trackColor.copy(alpha = 0.60f),
+                            style = Stroke(width = 1.4f)
+                        )
+                    }
+                }
+
+                track.pastWaypoints.zipWithNext().forEach { (a, b) ->
+                    val ax = (((a.longitude + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    val ay = (((90.0 - a.latitude) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                    val bx = (((b.longitude + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    val by = (((90.0 - b.latitude) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                    if (kotlin.math.abs(bx - ax) < w * 0.45f) {
+                        drawLine(
+                            color = trackColor.copy(alpha = 0.92f),
+                            start = Offset(ax, ay),
+                            end = Offset(bx, by),
+                            strokeWidth = 2.6f
+                        )
+                    }
+                }
+
+                track.forecastWaypoints.zipWithNext().forEach { (a, b) ->
+                    val ax = (((a.longitude + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    val ay = (((90.0 - a.latitude) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                    val bx = (((b.longitude + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    val by = (((90.0 - b.latitude) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                    if (kotlin.math.abs(bx - ax) < w * 0.45f) {
+                        drawLine(
+                            color = trackColor.copy(alpha = 0.95f),
+                            start = Offset(ax, ay),
+                            end = Offset(bx, by),
+                            strokeWidth = 2.6f,
+                            pathEffect = forecastDash
+                        )
+                    }
+                }
+
+                track.waypoints.filter { it.hoursOffset != 0 }.forEach { wp ->
+                    val wx = (((wp.longitude + 180.0) / 360.0).toFloat() * w).coerceIn(4f, w - 4f)
+                    val wy = (((90.0 - wp.latitude) / 180.0).toFloat() * h).coerceIn(4f, h - 4f)
+                    drawCircle(
+                        color = if (wp.isForecast) Color.White else trackColor,
+                        radius = if (wp.isForecast) 4f else 3.2f,
+                        center = Offset(wx, wy)
+                    )
+                    drawCircle(
+                        color = trackColor,
+                        radius = if (wp.isForecast) 4f else 3.2f,
+                        center = Offset(wx, wy),
+                        style = Stroke(width = 1.4f)
+                    )
+                }
+            }
+
             // Radar sweep beam centered on focused marker
             val focused = markers.firstOrNull { it.countryCode.equals(focusedMarkerCode, ignoreCase = true) }
             if (focused != null) {
@@ -1336,6 +1588,7 @@ private fun InteractiveRadarFallbackCanvas(
 @Composable
 private fun FocusedStormMarkerCard(
     marker: StormAlertMarker,
+    stormTrack: StormTrackPath?,
     tempUnit: String,
     isActiveCountry: Boolean,
     onFocusRegion: () -> Unit
@@ -1358,81 +1611,133 @@ private fun FocusedStormMarkerCard(
             )
             .testTag("weather_radar_focused_alert_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = "${marker.flagEmoji} ${marker.cityName}, ${marker.countryName}",
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(8.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = marker.severity.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            text = "${marker.flagEmoji} ${marker.cityName}, ${marker.countryName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = marker.severity.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+
+                    Text(
+                        text = marker.alertTitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
+                            String.format(
+                                Locale.US,
+                                "%s • Wind %.0f km/h • Humidity %d%% • Radius %.0f km",
+                                WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit),
+                                marker.windKph,
+                                marker.humidityPct,
+                                marker.radiusMeters / 1000.0
+                            )
+                        } else {
+                            String.format(
+                                Locale.US,
+                                "LAT %.2f, LON %.2f • Tap Focus Region to fetch live weather",
+                                marker.latitude,
+                                marker.longitude
+                            )
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                Text(
-                    text = marker.alertTitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
-                        String.format(
-                            Locale.US,
-                            "%s • Wind %.0f km/h • Humidity %d%% • Radius %.0f km",
-                            WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit),
-                            marker.windKph,
-                            marker.humidityPct,
-                            marker.radiusMeters / 1000.0
-                        )
-                    } else {
-                        String.format(
-                            Locale.US,
-                            "LAT %.2f, LON %.2f • Tap Focus Region to fetch live weather",
-                            marker.latitude,
-                            marker.longitude
-                        )
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!isActiveCountry) {
+                    Spacer(Modifier.width(8.dp))
+                    AssistChip(
+                        onClick = onFocusRegion,
+                        label = { Text("Focus") },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("weather_radar_focus_region_button")
+                    )
+                }
             }
 
-            if (!isActiveCountry) {
-                Spacer(Modifier.width(8.dp))
-                AssistChip(
-                    onClick = onFocusRegion,
-                    label = { Text("Focus") },
+            if (stormTrack != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("weather_radar_focus_region_button")
-                )
+                        .fillMaxWidth()
+                        .testTag("weather_radar_storm_track_summary")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Storm Track: Moving %s (%d°) at %.0f km/h • +6h Forecast Cone",
+                                stormTrack.compassHeading,
+                                stormTrack.headingDegrees,
+                                stormTrack.translationSpeedKph
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeColor
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(stormTrack.waypoints, key = { it.hoursOffset }) { wp ->
+                                Surface(
+                                    color = if (wp.hoursOffset == 0) {
+                                        badgeColor.copy(alpha = 0.18f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${wp.label}: ${wp.windKph.roundToInt()} km/h",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

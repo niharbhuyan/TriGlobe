@@ -52,7 +52,8 @@ data class RealtimeSyncSnapshot(
     val clockProviderName: String = "Device Clock",
     val clockLastSyncedMillis: Long = 0L,
     val conditional304Hits: Int = 0,
-    val estimatedBytesSaved: Long = 0L
+    val estimatedBytesSaved: Long = 0L,
+    val pendingMutationsCount: Int = 0
 )
 
 /**

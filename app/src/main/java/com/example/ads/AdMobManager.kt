@@ -34,7 +34,12 @@ private const val ADS_TAG = "TriGlobeAdMob"
  * the publisher account from invalid-traffic policy violations.
  */
 object AdMobConfig {
+    const val DEVELOPER_WEBSITE_URL = "https://niharbhuyan.github.io"
+    const val PRIVACY_POLICY_URL = "https://niharbhuyan.github.io/privacy-policy.html"
+    const val PRIVACY_CONTACT_EMAIL = "niharbhuyan@gmail.com"
+    const val APP_ADS_TXT_URL = "https://niharbhuyan.github.io/app-ads.txt"
     const val APP_ADS_TXT_LINE = "google.com, pub-4880243637225183, DIRECT, f08c47fec0942fa0"
+    const val PUBLISHER_ID = "pub-4880243637225183"
     const val APP_ID = "ca-app-pub-4880243637225183~3607182751"
 
     // Production Ad Unit IDs

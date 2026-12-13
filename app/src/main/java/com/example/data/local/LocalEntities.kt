@@ -159,6 +159,28 @@ data class EncryptedIngestionVaultEntity(
     val triggerSource: String
 )
 
+@Entity(
+    tableName = "pending_sync_operations",
+    indices = [
+        Index("ownerUid"),
+        Index("entityType"),
+        Index("nextAttemptAtMillis")
+    ]
+)
+data class PendingSyncOperationEntity(
+    @PrimaryKey val opKey: String,
+    val ownerUid: String,
+    val entityType: String, // "BOOKMARK", "CLOCK", "PROFILE"
+    val operationType: String, // "UPSERT", "DELETE"
+    val entityId: String,
+    val payloadJson: String = "",
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+    val retryCount: Int = 0,
+    val nextAttemptAtMillis: Long = 0L,
+    val lastError: String = ""
+)
+
 data class CountryInfo(
     val code: String,
     val name: String,

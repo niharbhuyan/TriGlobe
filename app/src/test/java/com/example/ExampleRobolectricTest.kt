@@ -222,7 +222,26 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("control_panel_list")
       .performScrollToNode(hasTestTag("play_compliance_privacy_card"))
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("read_privacy_policy_in_app_button").assertExists()
     composeTestRule.onNodeWithTag("open_privacy_policy_button").assertExists()
+    composeTestRule.onNodeWithTag("open_app_ads_txt_button").assertExists()
+
+    composeTestRule.onNodeWithTag("read_privacy_policy_in_app_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("in_app_privacy_policy_dialog").assertExists()
+    composeTestRule.onNodeWithTag("privacy_dialog_close_button").performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("https://niharbhuyan.github.io", com.example.ads.AdMobConfig.DEVELOPER_WEBSITE_URL)
+    assertEquals("https://niharbhuyan.github.io/privacy-policy.html", com.example.ads.AdMobConfig.PRIVACY_POLICY_URL)
+    assertFalse(com.example.ads.AdMobConfig.PRIVACY_POLICY_URL.contains("ais-dev"))
+    assertFalse(com.example.ads.AdMobConfig.PRIVACY_POLICY_URL.contains("run.app"))
+    assertEquals("https://niharbhuyan.github.io/app-ads.txt", com.example.ads.AdMobConfig.APP_ADS_TXT_URL)
+    assertEquals("pub-4880243637225183", com.example.ads.AdMobConfig.PUBLISHER_ID)
+    assertEquals(
+      "google.com, pub-4880243637225183, DIRECT, f08c47fec0942fa0",
+      com.example.ads.AdMobConfig.APP_ADS_TXT_LINE
+    )
   }
 
   @Test

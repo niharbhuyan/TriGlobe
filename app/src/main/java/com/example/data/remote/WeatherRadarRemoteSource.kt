@@ -97,6 +97,37 @@ data class WindVectorStreamline(
     val isGaleOrJetStream: Boolean
 )
 
+data class StormTrackWaypoint(
+    val hoursOffset: Int,
+    val label: String,
+    val latitude: Double,
+    val longitude: Double,
+    val uncertaintyRadiusMeters: Double,
+    val windKph: Double,
+    val isForecast: Boolean
+)
+
+data class StormTrackPath(
+    val id: String,
+    val countryCode: String,
+    val cityName: String,
+    val flagEmoji: String,
+    val severity: StormSeverity,
+    val stormTitle: String,
+    val headingDegrees: Int,
+    val compassHeading: String,
+    val translationSpeedKph: Double,
+    val peakWindKph: Double,
+    val waypoints: List<StormTrackWaypoint>,
+    val forecastConePolygon: List<Pair<Double, Double>>
+) {
+    val pastWaypoints: List<StormTrackWaypoint>
+        get() = waypoints.filter { it.hoursOffset <= 0 }
+
+    val forecastWaypoints: List<StormTrackWaypoint>
+        get() = waypoints.filter { it.hoursOffset >= 0 }
+}
+
 data class RadarManifestSnapshot(
     val host: String,
     val radarFrames: List<RadarFrameSpec>,
@@ -285,7 +316,7 @@ object WeatherRadarRemoteSource {
 
         RadarManifestSnapshot(
             host = safeHost,
-            radarFrames = radarFrames.takeLast(12),
+            radarFrames = radarFrames.takeLast(16),
             satelliteFrames = satFrames.takeLast(8),
             fetchedAtMillis = nowMillis,
             isLive = true
@@ -652,6 +683,147 @@ object WeatherRadarRemoteSource {
             }
         }
         return streamlines
+    }
+
+    /**
+     * Derives past (-6h, -3h), current (Eye), and projected (+2h, +4h, +6h) storm tracks
+     * along with a forecast uncertainty cone polygon for Google Maps `Polyline` / `Polygon`
+     * overlays and the 4K radar globe canvas.
+     */
+    fun deriveStormTracks(
+        markers: List<StormAlertMarker>,
+        step: PrecipitationTimelineStep? = null
+    ): List<StormTrackPath> {
+        if (markers.isEmpty()) return emptyList()
+        val severeAndActive = markers.filterIndexed { idx, marker ->
+            marker.isSevere || idx == 0
+        }.ifEmpty { markers.take(2) }.take(6)
+
+        val hourOffsets = listOf(-6, -3, 0, 2, 4, 6)
+        val phaseShift = (step?.hoursOffset ?: 0.0) * 0.12
+
+        return severeAndActive.mapIndexed { idx, marker ->
+            val codeVariation = ((marker.countryCode.hashCode() and 0xFF) % 19) - 9
+            val baseHeadingDeg = when {
+                abs(marker.latitude) < 28.0 ->
+                    if (marker.latitude >= 0.0) 292.0 + codeVariation else 252.0 + codeVariation
+                abs(marker.latitude) < 62.0 ->
+                    if (marker.latitude >= 0.0) 68.0 + codeVariation else 112.0 + codeVariation
+                else -> 255.0 + codeVariation
+            }
+            val normalizedHeadingDeg = ((baseHeadingDeg.roundToInt() % 360) + 360) % 360
+            val headingRad = Math.toRadians(normalizedHeadingDeg.toDouble())
+            val compass = compassFromBearing(normalizedHeadingDeg)
+
+            val translationSpeedKph = if (marker.hasLiveTelemetry && marker.windKph > 1.0) {
+                (marker.windKph * 0.58).coerceIn(18.0, 56.0)
+            } else {
+                when (marker.severity) {
+                    StormSeverity.CRITICAL -> 42.0
+                    StormSeverity.ADVISORY -> 30.0
+                    StormSeverity.NORMAL -> 22.0
+                }
+            }
+            val peakWindKph = if (marker.hasLiveTelemetry && marker.windKph > 1.0) {
+                marker.windKph
+            } else {
+                when (marker.severity) {
+                    StormSeverity.CRITICAL -> 78.0
+                    StormSeverity.ADVISORY -> 46.0
+                    StormSeverity.NORMAL -> 26.0
+                }
+            }
+
+            val cosLat = cos(Math.toRadians(marker.latitude)).coerceAtLeast(0.25)
+            val degLatPerHour = (cos(headingRad) * translationSpeedKph) / 111.32
+            val degLonPerHour = (sin(headingRad) * translationSpeedKph) / (111.32 * cosLat)
+
+            val eyeLat = (marker.latitude + (step?.advectionLatDeltaDeg ?: 0.0) * 0.18).coerceIn(-79.0, 79.0)
+            val eyeLon = wrapLongitude(marker.longitude + (step?.advectionLonDeltaDeg ?: 0.0) * 0.18)
+
+            val waypoints = hourOffsets.map { hrs ->
+                val curveOffset = if (hrs == 0) 0.0 else sin((hrs * 0.28) + phaseShift + idx) * 0.22
+                val lat = (eyeLat + (degLatPerHour * hrs) + curveOffset).coerceIn(-80.0, 80.0)
+                val lon = wrapLongitude(eyeLon + (degLonPerHour * hrs))
+                val uncertainty = when (hrs) {
+                    -6 -> 22_000.0
+                    -3 -> 26_000.0
+                    0 -> marker.radiusMeters.coerceAtLeast(32_000.0)
+                    2 -> (marker.radiusMeters * 1.25).coerceAtLeast(52_000.0)
+                    4 -> (marker.radiusMeters * 1.60).coerceAtLeast(82_000.0)
+                    else -> (marker.radiusMeters * 1.95).coerceAtLeast(115_000.0)
+                }
+                val wpWind = when {
+                    hrs < 0 -> (peakWindKph * 0.88).coerceAtLeast(12.0)
+                    hrs == 0 -> peakWindKph
+                    hrs == 2 -> (peakWindKph * 1.05).coerceAtMost(145.0)
+                    hrs == 4 -> (peakWindKph * 0.96).coerceAtLeast(15.0)
+                    else -> (peakWindKph * 0.86).coerceAtLeast(14.0)
+                }
+                val label = when {
+                    hrs == 0 -> "Eye"
+                    hrs > 0 -> "+${hrs}h"
+                    else -> "${hrs}h"
+                }
+                StormTrackWaypoint(
+                    hoursOffset = hrs,
+                    label = label,
+                    latitude = lat,
+                    longitude = lon,
+                    uncertaintyRadiusMeters = uncertainty,
+                    windKph = wpWind,
+                    isForecast = hrs > 0
+                )
+            }
+
+            // Build forecast cone polygon from 0h -> +6h using perpendicular normal offsets
+            val forecastWps = waypoints.filter { it.hoursOffset >= 0 }
+            val perpLeftRad = headingRad - (Math.PI / 2.0)
+            val perpRightRad = headingRad + (Math.PI / 2.0)
+            val leftEdge = mutableListOf<Pair<Double, Double>>()
+            val rightEdge = mutableListOf<Pair<Double, Double>>()
+            forecastWps.forEach { wp ->
+                val wpCosLat = cos(Math.toRadians(wp.latitude)).coerceAtLeast(0.25)
+                val latRadiusDeg = wp.uncertaintyRadiusMeters / 111_320.0
+                val lonRadiusDeg = wp.uncertaintyRadiusMeters / (111_320.0 * wpCosLat)
+                leftEdge.add(
+                    (wp.latitude + cos(perpLeftRad) * latRadiusDeg).coerceIn(-81.0, 81.0) to
+                        wrapLongitude(wp.longitude + sin(perpLeftRad) * lonRadiusDeg)
+                )
+                rightEdge.add(
+                    (wp.latitude + cos(perpRightRad) * latRadiusDeg).coerceIn(-81.0, 81.0) to
+                        wrapLongitude(wp.longitude + sin(perpRightRad) * lonRadiusDeg)
+                )
+            }
+            val tipWp = forecastWps.lastOrNull()
+            val tipPoint = if (tipWp != null) {
+                val tipCosLat = cos(Math.toRadians(tipWp.latitude)).coerceAtLeast(0.25)
+                val tipLatRad = tipWp.uncertaintyRadiusMeters / 111_320.0
+                val tipLonRad = tipWp.uncertaintyRadiusMeters / (111_320.0 * tipCosLat)
+                listOf(
+                    (tipWp.latitude + cos(headingRad) * tipLatRad).coerceIn(-81.0, 81.0) to
+                        wrapLongitude(tipWp.longitude + sin(headingRad) * tipLonRad)
+                )
+            } else {
+                emptyList()
+            }
+            val conePolygon = leftEdge + tipPoint + rightEdge.reversed()
+
+            StormTrackPath(
+                id = "track_${marker.countryCode}_$idx",
+                countryCode = marker.countryCode,
+                cityName = marker.cityName,
+                flagEmoji = marker.flagEmoji,
+                severity = marker.severity,
+                stormTitle = marker.alertTitle,
+                headingDegrees = normalizedHeadingDeg,
+                compassHeading = compass,
+                translationSpeedKph = translationSpeedKph,
+                peakWindKph = peakWindKph,
+                waypoints = waypoints,
+                forecastConePolygon = conePolygon
+            )
+        }
     }
 
     fun format24HourScrubberLabel(

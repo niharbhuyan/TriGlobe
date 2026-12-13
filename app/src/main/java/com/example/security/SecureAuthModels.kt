@@ -180,6 +180,7 @@ data class SecureAuthUiState(
     val totpEnrollmentDraft: TotpEnrollmentDraft? = null,
     val smsEnrollmentVerificationId: String? = null,
     val biometricCapability: BiometricCapability = BiometricCapability.UNAVAILABLE,
+    val biometricModalitiesLabel: String = "Fingerprint & Face Unlock",
     val biometricLoginRecord: BiometricLoginRecord = BiometricLoginRecord(),
     val biometricSessionVerified: Boolean = false,
     val mfaStepUpVerified: Boolean = false,

@@ -158,11 +158,13 @@ fun ControlPanelScreen(
     onUnenrollMfaFactor: (com.example.security.EnrolledMfaFactorSummary) -> Unit = {},
     onToggleMfaProtectSync: (Boolean) -> Unit = {},
     onGrantAdminRole: (String) -> Unit = {},
-    onRevokeAdminRole: (String) -> Unit = {}
+    onRevokeAdminRole: (String) -> Unit = {},
+    onLockSessionNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     var biometricError by remember { mutableStateOf<String?>(null) }
+    var showInAppPrivacyDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -172,72 +174,31 @@ fun ControlPanelScreen(
         }
     }
 
-    // Biometric lock gate when user has enabled biometric protection
-    if (settings.biometricLockEnabled && !biometricUnlocked) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    com.example.ui.components.TriGlobeLogoBadge(size = 64.dp, cornerRadius = 16.dp)
-                    Text(
-                        text = stringResource(R.string.biometric_unlock_title),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = stringResource(R.string.biometric_unlock_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (!biometricError.isNullOrBlank()) {
-                        Text(
-                            text = biometricError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            if (activity != null) {
-                                BiometricSecurityManager.authenticate(
-                                    activity = activity,
-                                    title = "Verify TriGlobe Security",
-                                    subtitle = "Authenticate to access secure settings, encryption & analytics",
-                                    onSuccess = {
-                                        biometricError = null
-                                        onBiometricUnlocked(true)
-                                    },
-                                    onFailure = { err -> biometricError = err }
-                                )
-                            } else {
-                                onBiometricUnlocked(true)
-                            }
+    // Biometric & MFA lock gate when user has enabled biometric protection
+    if (settings.biometricLockEnabled && !(biometricUnlocked || totpStepUpVerified)) {
+        com.example.ui.components.BiometricAndMfaLockGateCard(
+            title = stringResource(R.string.biometric_unlock_title),
+            subtitle = stringResource(R.string.biometric_unlock_subtitle),
+            authState = secureAuthState,
+            localErrorMessage = biometricError,
+            onVerifyBiometrics = { act ->
+                if (act != null) {
+                    BiometricSecurityManager.authenticateWithCryptoObject(
+                        activity = act,
+                        title = "Verify TriGlobe Security",
+                        subtitle = "Authenticate with ${secureAuthState.biometricModalitiesLabel} to access secure settings & offline vault",
+                        onSuccess = {
+                            biometricError = null
+                            onBiometricUnlocked(true)
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .testTag("biometric_unlock_button")
-                    ) {
-                        Icon(Icons.Filled.Lock, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.biometric_unlock_button))
-                    }
+                        onFailure = { err -> biometricError = err }
+                    )
+                } else {
+                    onBiometricUnlocked(true)
                 }
-            }
-        }
+            },
+            onVerifyStepUpTotp = onVerifyStepUpTotp
+        )
         return
     }
 
@@ -396,6 +357,7 @@ fun ControlPanelScreen(
                 onToggleMfaProtectSync = onToggleMfaProtectSync,
                 onGrantAdminRole = onGrantAdminRole,
                 onRevokeAdminRole = onRevokeAdminRole,
+                onLockSessionNow = onLockSessionNow,
                 onSyncCloudVaultNow = onSyncCloudVaultNow,
                 onSignOut = onSignOut
             )
@@ -954,20 +916,20 @@ fun ControlPanelScreen(
 
                     SettingToggleRow(
                         title = "Biometric Security Lock",
-                        subtitle = "Require fingerprint, face, or PIN to open this Control Panel (AES-256 Keystore active)",
+                        subtitle = "Require ${secureAuthState.biometricModalitiesLabel} or PIN to open Control Panel, Saved Vault & Settings",
                         checked = settings.biometricLockEnabled,
                         testTag = "toggle_biometric_lock",
                         onCheckedChange = { enabled ->
                             if (enabled && activity != null) {
-                                BiometricSecurityManager.authenticate(
+                                BiometricSecurityManager.authenticateWithCryptoObject(
                                     activity = activity,
                                     title = "Enable Biometric Lock",
-                                    subtitle = "Confirm identity to protect Control Panel & exports",
+                                    subtitle = "Confirm identity to protect Control Panel, Saved Vault & exports",
                                     onSuccess = {
                                         onBiometricUnlocked(true)
                                         onUpdateSetting { it.copy(biometricLockEnabled = true) }
                                     },
-                                    onFailure = { /* Keep toggle unchanged */ }
+                                    onFailure = { err -> biometricError = err }
                                 )
                             } else {
                                 onUpdateSetting { it.copy(biometricLockEnabled = enabled) }
@@ -1027,12 +989,32 @@ fun ControlPanelScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        text = stringResource(
+                            R.string.play_privacy_policy_url_label,
+                            com.example.ads.AdMobConfig.PRIVACY_POLICY_URL
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FilledTonalButton(
+                        onClick = { showInAppPrivacyDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("read_privacy_policy_in_app_button")
+                    ) {
+                        Icon(Icons.Filled.Policy, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.play_read_privacy_in_app_button))
+                    }
                     OutlinedButton(
                         onClick = {
                             runCatching {
                                 val intent = Intent(
                                     Intent.ACTION_VIEW,
-                                    "https://ais-dev-ipkt2x2wldee3dt7qk55fw-613265325843.asia-east1.run.app/privacy-policy.html".toUri()
+                                    com.example.ads.AdMobConfig.PRIVACY_POLICY_URL.toUri()
                                 )
                                 context.startActivity(intent)
                             }
@@ -1045,7 +1027,35 @@ fun ControlPanelScreen(
                     ) {
                         Icon(Icons.Filled.Policy, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("View Privacy Policy")
+                        Text(stringResource(R.string.play_open_privacy_web_button))
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.play_admob_app_ads_label,
+                            com.example.ads.AdMobConfig.APP_ADS_TXT_URL
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    com.example.ads.AdMobConfig.APP_ADS_TXT_URL.toUri()
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_app_ads_txt_button")
+                    ) {
+                        Icon(Icons.Filled.Security, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.play_view_app_ads_txt_button))
                     }
                 }
             }
@@ -1085,6 +1095,11 @@ fun ControlPanelScreen(
                     )
                 }
             }
+        }
+        if (showInAppPrivacyDialog) {
+            com.example.ui.components.InAppPrivacyPolicyDialog(
+                onDismiss = { showInAppPrivacyDialog = false }
+            )
         }
     }
 }
