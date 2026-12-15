@@ -78,6 +78,8 @@ class AiStudioViewModel(
 ) : ViewModel() {
 
     private var chatSession: Chat? = null
+    private val currentFirebaseUser
+        get() = runCatching { Firebase.auth.currentUser }.getOrNull()
 
     private val _chatMessages = MutableStateFlow<List<ChatMessageItem>>(
         listOf(
@@ -212,7 +214,7 @@ class AiStudioViewModel(
                         }
                     }
                 }
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AI_QUERY",
                         category = "AI Lab",
@@ -272,7 +274,7 @@ class AiStudioViewModel(
             )
             res.onSuccess { text ->
                 _audioTranscriptionState.value = AiTextUiState.Success(text)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AUDIO_TRANSCRIBE",
                         category = "Voice",
@@ -298,6 +300,8 @@ class AiStudioViewModel(
                     val bytes = context.contentResolver.openInputStream(videoUri)?.use { it.readBytes() }
                         ?: return@withContext Result.failure(IllegalStateException("Unable to read selected video."))
                     Result.success(bytes to mime)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -314,7 +318,7 @@ class AiStudioViewModel(
             val analysisRes = geminiRepo.analyzeVideoBytes(bytes, mime, question)
             analysisRes.onSuccess { text ->
                 _videoAnalysisState.value = AiTextUiState.Success(text)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "VIDEO_ANALYSIS",
                         category = "Video",
@@ -353,7 +357,7 @@ class AiStudioViewModel(
             val res = geminiRepo.generateEditorialImage(cleanPrompt, ratio, resOption)
             res.onSuccess { bitmap ->
                 _imageGenState.value = ImageGenUiState.Success(bitmap, ratio, resOption)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "IMAGE_GEN",
                         category = "Visuals",
@@ -388,7 +392,7 @@ class AiStudioViewModel(
             )
             res.onSuccess { translated ->
                 _interpreterState.value = com.example.ui.components.InterpreterUiState.Success(translated)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "VOICE_INTERPRETER",
                         category = "Interpreter",
@@ -430,7 +434,7 @@ class AiStudioViewModel(
             )
             res.onSuccess { scan ->
                 _photoScanState.value = PhotoScanUiState.Success(scan, bitmap)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AI_QUERY",
                         category = "Vision Scan",
@@ -503,7 +507,7 @@ class AiStudioViewModel(
                         .saveItinerary(itinerary)
                 }
                 _itineraryGenState.value = ItineraryGenUiState.Success(itinerary)
-                if (Firebase.auth.currentUser != null) {
+                if (currentFirebaseUser != null) {
                     cloudSync.logAnalyticsEvent(
                         eventType = "AI_QUERY",
                         category = "Itinerary",

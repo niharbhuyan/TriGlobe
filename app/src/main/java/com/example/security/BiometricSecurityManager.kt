@@ -29,6 +29,27 @@ enum class BiometricCapability {
     UNAVAILABLE
 }
 
+enum class BiometricAuthMode(val label: String, val subtitle: String) {
+    AUTO_FINGERPRINT_AND_FACE(
+        label = "Fingerprint + Face",
+        subtitle = "Allows both fingerprint & facial recognition with device PIN fallback"
+    ),
+    FACE_UNLOCK_PREFERRED(
+        label = "Face Unlock",
+        subtitle = "Unified prompt supporting facial recognition & device credential fallback"
+    ),
+    FINGERPRINT_STRONG_CRYPTO(
+        label = "Strong Hardware Key",
+        subtitle = "Class 3 Strong biometric bound directly to AndroidKeyStore CryptoObject"
+    );
+
+    companion object {
+        fun fromStoredName(raw: String?): BiometricAuthMode {
+            return entries.firstOrNull { it.name == raw } ?: AUTO_FINGERPRINT_AND_FACE
+        }
+    }
+}
+
 data class BiometricModalityInfo(
     val hasFingerprintHardware: Boolean = false,
     val hasFaceHardware: Boolean = false,
@@ -36,6 +57,15 @@ data class BiometricModalityInfo(
     val weakOrFaceBiometricReady: Boolean = false,
     val deviceCredentialReady: Boolean = false
 ) {
+    val supportsFingerprintAndFace: Boolean
+        get() = strongBiometricReady || weakOrFaceBiometricReady
+
+    val canUseStrongCrypto: Boolean
+        get() = strongBiometricReady
+
+    val canUseFaceOrWeak: Boolean
+        get() = weakOrFaceBiometricReady
+
     val modalityLabel: String
         get() = when {
             hasFingerprintHardware && hasFaceHardware -> "Fingerprint & Face Unlock"
@@ -45,6 +75,22 @@ data class BiometricModalityInfo(
             deviceCredentialReady -> "Device PIN / Pattern / Password"
             else -> "Unavailable"
         }
+
+    val readinessSummary: String
+        get() = buildList {
+            if (hasFingerprintHardware) {
+                add(if (strongBiometricReady) "Fingerprint (Class 3 Ready)" else "Fingerprint Hardware")
+            }
+            if (hasFaceHardware) {
+                add(if (weakOrFaceBiometricReady) "Face Unlock (Ready)" else "Face Hardware")
+            }
+            if (isEmpty() && (weakOrFaceBiometricReady || strongBiometricReady)) {
+                add("Biometric Sensor Ready")
+            }
+            if (deviceCredentialReady) {
+                add("Device Lock Fallback")
+            }
+        }.ifEmpty { listOf("No Biometric Lock Enrolled") }.joinToString(" • ")
 }
 
 data class EncryptionProtocolSpec(
@@ -170,7 +216,7 @@ object BiometricSecurityManager {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
-                    onFailure(errString.toString())
+                    onFailure(formatBiometricError(errorCode, errString))
                 }
 
                 override fun onAuthenticationFailed() {
@@ -183,23 +229,38 @@ object BiometricSecurityManager {
         val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setConfirmationRequired(false)
             .setAllowedAuthenticators(allowedAuthenticators())
 
         prompt.authenticate(promptInfoBuilder.build())
     }
 
     /**
-     * Hardware-bound CryptoObject authentication for Class 3 Strong Biometrics.
-     * Falls back cleanly to standard Biometric + Device Credential prompt when Strong Biometrics
-     * or CryptoObject hardware backing is unavailable on the device.
+     * Authenticates using Fingerprint and/or Facial Recognition according to [authMode].
+     * - [BiometricAuthMode.FINGERPRINT_STRONG_CRYPTO] binds Class 3 Strong Biometrics to an AndroidKeyStore
+     *   AES-256-GCM CryptoObject (falling back to unified prompt only if Class 3 hardware isn't enrolled).
+     * - [BiometricAuthMode.AUTO_FINGERPRINT_AND_FACE] and [BiometricAuthMode.FACE_UNLOCK_PREFERRED]
+     *   use BIOMETRIC_WEAK | DEVICE_CREDENTIAL so dual-sensor Android phones expose both Fingerprint and Face Unlock.
      */
     fun authenticateWithCryptoObject(
         activity: FragmentActivity,
         title: String,
         subtitle: String,
+        authMode: BiometricAuthMode = BiometricAuthMode.AUTO_FINGERPRINT_AND_FACE,
         onSuccess: (Cipher?) -> Unit,
         onFailure: (String) -> Unit
     ) {
+        if (authMode != BiometricAuthMode.FINGERPRINT_STRONG_CRYPTO) {
+            authenticate(
+                activity = activity,
+                title = title,
+                subtitle = subtitle,
+                onSuccess = { onSuccess(null) },
+                onFailure = onFailure
+            )
+            return
+        }
+
         val manager = BiometricManager.from(activity)
         val strongAvailable = manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
@@ -209,7 +270,7 @@ object BiometricSecurityManager {
                 try {
                     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
                 } catch (_: KeyPermanentlyInvalidatedException) {
-                    // Biometric enrollment changed on device: recreate key and bind again cleanly
+                    // Biometric enrollment changed on device: recreate key cleanly
                     deleteBiometricBoundKey()
                     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricBoundKey())
                 }
@@ -242,7 +303,7 @@ object BiometricSecurityManager {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
-                    onFailure(errString.toString())
+                    onFailure(formatBiometricError(errorCode, errString))
                 }
             }
         )
@@ -255,6 +316,19 @@ object BiometricSecurityManager {
             .build()
 
         prompt.authenticate(promptInfo, cryptoObject)
+    }
+
+    private fun formatBiometricError(errorCode: Int, errString: CharSequence): String {
+        return when (errorCode) {
+            BiometricPrompt.ERROR_USER_CANCELED,
+            BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+            BiometricPrompt.ERROR_CANCELED -> "Biometric verification cancelled."
+            BiometricPrompt.ERROR_LOCKOUT -> "Too many biometric attempts. Wait 30 seconds or use device lock."
+            BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> "Biometric sensor locked until device PIN/Pattern/Password is entered."
+            BiometricPrompt.ERROR_NO_BIOMETRICS,
+            BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL -> "No fingerprint, face, or screen lock is enrolled on this device."
+            else -> errString.toString().ifBlank { "Biometric authentication could not complete." }
+        }
     }
 
     /**

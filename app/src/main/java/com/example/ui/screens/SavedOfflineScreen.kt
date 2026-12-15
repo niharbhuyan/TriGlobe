@@ -128,7 +128,12 @@ fun SavedOfflineScreen(
     pinnedClocks: List<WorldClockEntity> = emptyList(),
     itineraryGenState: com.example.ui.viewmodel.ItineraryGenUiState = com.example.ui.viewmodel.ItineraryGenUiState.Idle,
     onGenerateItinerary: (Int, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
-    onSelectCountry: (String) -> Unit = {}
+    onSelectCountry: (String) -> Unit = {},
+    offlineCacheDiagnostics: com.example.ui.viewmodel.OfflineCacheDiagnostics = com.example.ui.viewmodel.OfflineCacheDiagnostics(),
+    pendingSyncCount: Int = 0,
+    encryptedVaultCount: Int = 0,
+    weatherCacheCount: Int = 0,
+    onDownloadFullOfflinePack: ((String) -> Unit) -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -309,7 +314,16 @@ fun SavedOfflineScreen(
                             includeNotes = false
                         )
                     },
-                    onRequestClearRead = { confirmClearReadDialog = true }
+                    onRequestClearRead = { confirmClearReadDialog = true },
+                    offlineCacheDiagnostics = offlineCacheDiagnostics,
+                    pendingSyncCount = pendingSyncCount,
+                    encryptedVaultCount = encryptedVaultCount,
+                    weatherCacheCount = weatherCacheCount,
+                    onDownloadFullOfflinePack = {
+                        onDownloadFullOfflinePack { message ->
+                            cacheFeedbackMessage = message
+                        }
+                    }
                 )
             }
 
@@ -588,6 +602,7 @@ fun SavedOfflineScreen(
                             dataSaverMode = dataSaverMode,
                             isCurrentlySpeaking = isSpeakingThis,
                             inlineSummaryState = inlineArticleSummaries[article.id],
+                            isOnline = isOnline,
                             onOpenArticle = {
                                 onClearArticleAi()
                                 readingArticle = article
@@ -633,6 +648,7 @@ fun SavedOfflineScreen(
                                         dataSaverMode = dataSaverMode,
                                         isCurrentlySpeaking = isSpeakingThis,
                                         inlineSummaryState = inlineArticleSummaries[article.id],
+                                        isOnline = isOnline,
                                         onOpenArticle = {
                                             onClearArticleAi()
                                             readingArticle = article
@@ -713,6 +729,7 @@ fun SavedOfflineScreen(
             article = active,
             aiState = articleAiState,
             dataSaverMode = dataSaverMode,
+            isOnline = isOnline,
             onDismiss = {
                 readingArticle = null
                 onClearArticleAi()

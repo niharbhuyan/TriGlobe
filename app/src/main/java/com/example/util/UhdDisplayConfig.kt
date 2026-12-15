@@ -172,6 +172,8 @@ fun UhdZoomableImageDialog(
     subtitle: String?,
     bitmap: Bitmap? = null,
     imageModel: Any? = null,
+    isOnline: Boolean = true,
+    dataSaverMode: Boolean = false,
     onExportPng: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -224,8 +226,20 @@ fun UhdZoomableImageDialog(
                             modifier = imgModifier
                         )
                     } else if (imageModel != null) {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        val resolvedModel = if (imageModel is String) {
+                            com.example.data.remote.CoilCacheProvider.buildOfflineAwareImageRequest(
+                                context = context,
+                                imageUrl = imageModel,
+                                isOnline = isOnline,
+                                dataSaverMode = dataSaverMode,
+                                originalSize = true
+                            )
+                        } else {
+                            imageModel
+                        }
                         AsyncImage(
-                            model = imageModel,
+                            model = resolvedModel,
                             contentDescription = title,
                             contentScale = ContentScale.Fit,
                             filterQuality = FilterQuality.High,

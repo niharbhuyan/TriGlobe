@@ -111,6 +111,8 @@ class SecureAuthModuleTest {
             displayName = "Pixel Authenticator"
         )
         vault.setMfaProtectProfileAndSync(true)
+        vault.setBiometricAuthMode(com.example.security.BiometricAuthMode.FACE_UNLOCK_PREFERRED)
+        vault.setSessionAutoLockMinutes(0)
 
         val snapshot = vault.vaultFlow.first()
         assertTrue(snapshot.biometricRecord.enabled)
@@ -119,6 +121,12 @@ class SecureAuthModuleTest {
         assertTrue(snapshot.hardwareTotpEnrolled)
         assertEquals("Pixel Authenticator", snapshot.hardwareTotpDisplayName)
         assertTrue(snapshot.mfaProtectProfileAndSync)
+        assertEquals(com.example.security.BiometricAuthMode.FACE_UNLOCK_PREFERRED, snapshot.biometricAuthMode)
+        assertEquals(0, snapshot.sessionAutoLockMinutes)
+
+        // Restore vault mode & auto-lock defaults
+        vault.setBiometricAuthMode(com.example.security.BiometricAuthMode.AUTO_FINGERPRINT_AND_FACE)
+        vault.setSessionAutoLockMinutes(5)
 
         // Owner UID matches -> secret readable; mismatched UID -> denied
         assertEquals(secret, vault.readDecryptedTotpSecret("uid_secure_123"))

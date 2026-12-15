@@ -47,6 +47,8 @@ interface WorldNewsDao {
         WHERE countryCode = :countryCode
           AND (title LIKE '%' || :query || '%'
                OR summary LIKE '%' || :query || '%'
+               OR offlineBody LIKE '%' || :query || '%'
+               OR personalNote LIKE '%' || :query || '%'
                OR tagsCsv LIKE '%' || :query || '%'
                OR sourceName LIKE '%' || :query || '%')
         ORDER BY breaking DESC, publishedAtMillis DESC

@@ -1,15 +1,18 @@
 package com.example.data.local
 
+import com.example.sync.EncryptedIngestionVaultHelper
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import java.util.Locale
 
 /**
- * Offline-first Room repository abstracting [WorldNewsDao] and [WeatherCacheDao]
- * from ViewModels and UI composables. Provides reactive Flow streams, stale-while-revalidate
- * TTL checks, state-preserving merges, and local persistence of Gemini summaries and weather insights.
+ * Offline-first Room repository abstracting [WorldNewsDao], [WeatherCacheDao], and optional
+ * AES-256-GCM [EncryptedIngestionDao] cold-recovery fallback from ViewModels and UI composables.
  */
 class OfflineNewsWeatherRepository(
     private val worldNewsDao: WorldNewsDao,
-    private val weatherCacheDao: WeatherCacheDao
+    private val weatherCacheDao: WeatherCacheDao,
+    private val encryptedIngestionDao: EncryptedIngestionDao? = null
 ) {
     fun observeWorldNews(countryCode: String): Flow<List<CachedArticleEntity>> =
         worldNewsDao.observeArticlesByCountry(countryCode)
@@ -44,6 +47,23 @@ class OfflineNewsWeatherRepository(
 
     suspend fun getWeatherSync(countryCode: String): WeatherCacheEntity? =
         weatherCacheDao.getWeatherSync(countryCode)
+
+    suspend fun getWeatherWithEncryptedFallback(countryCode: String): WeatherCacheEntity? {
+        weatherCacheDao.getWeatherSync(countryCode)?.let { return it }
+        val vaultDao = encryptedIngestionDao ?: return null
+        val entry = vaultDao.getByKeySync("WEATHER_${countryCode.uppercase(Locale.US)}") ?: return null
+        val decrypted = EncryptedIngestionVaultHelper.decryptWeather(entry) ?: return null
+        return weatherCacheDao.upsertWeatherPreservingInsight(decrypted)
+    }
+
+    suspend fun getArticlesWithEncryptedFallback(countryCode: String): List<CachedArticleEntity> {
+        val current = worldNewsDao.observeArticlesByCountry(countryCode).first()
+        if (current.isNotEmpty()) return current
+        val vaultDao = encryptedIngestionDao ?: return emptyList()
+        val entry = vaultDao.getByKeySync("NEWS_${countryCode.uppercase(Locale.US)}") ?: return emptyList()
+        val recovered = EncryptedIngestionVaultHelper.decryptNewsArticles(entry) ?: return emptyList()
+        return worldNewsDao.syncArticlesPreservingLocalState(recovered)
+    }
 
     suspend fun isNewsCacheStale(
         countryCode: String,

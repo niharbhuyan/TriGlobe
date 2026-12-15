@@ -12,7 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,6 +31,8 @@ private const val RADAR_PREFS_NAME = "triglobe_weather_radar_cache"
 private const val KEY_CACHED_MANIFEST_JSON = "rainviewer_manifest_json"
 private const val KEY_CACHED_MANIFEST_ENC = "rainviewer_manifest_enc_v2"
 private const val KEY_CACHED_FETCHED_AT = "rainviewer_fetched_at"
+private const val KEY_CACHED_MULTI_REGION_ENC = "openmeteo_multi_region_enc_v1"
+private const val KEY_CACHED_MULTI_REGION_FETCHED_AT = "openmeteo_multi_region_fetched_at"
 private const val RADAR_CACHE_AAD = "radar_cache_v2"
 
 enum class RadarLayerType(val displayLabel: String) {
@@ -68,13 +72,36 @@ data class PrecipitationTimelineStep(
     val advectionLatDeltaDeg: Double
 )
 
+enum class GlobalRadarRegionPreset(
+    val displayLabel: String,
+    val countryCodes: List<String>
+) {
+    SELECTED_AND_PINNED("My Regions", emptyList()),
+    GLOBAL_HUBS("Global Hubs", listOf("US", "GB", "JP", "IN", "DE", "AU", "BR", "SG")),
+    AMERICAS("Americas", listOf("US", "CA", "MX", "BR", "AR", "CO", "CL", "PE")),
+    EUROPE_AFRICA("Europe & Africa", listOf("GB", "FR", "DE", "ES", "IT", "ZA", "EG", "NG")),
+    ASIA_PACIFIC("Asia-Pacific", listOf("IN", "JP", "SG", "AU", "KR", "TH", "VN", "AE"))
+}
+
+data class LiveRegionalWindPrecipSample(
+    val countryCode: String,
+    val windKph: Double,
+    val windDirectionDeg: Int,
+    val windGustsKph: Double,
+    val precipitationMm: Double,
+    val weatherCode: Int,
+    val tempCelsius: Double,
+    val fetchedAtMillis: Long
+)
+
 data class AnimatedPrecipitationCell(
     val id: String,
     val centerLat: Double,
     val centerLon: Double,
     val radiusMeters: Double,
     val intensity: Float,
-    val isHeavy: Boolean
+    val isHeavy: Boolean,
+    val precipitationMm: Double = 0.0
 )
 
 data class WindVectorStreamline(
@@ -158,7 +185,10 @@ data class StormAlertMarker(
     val conditionLabel: String,
     val radiusMeters: Double,
     val isSevere: Boolean,
-    val hasLiveTelemetry: Boolean
+    val hasLiveTelemetry: Boolean,
+    val windDirectionDeg: Int = 240,
+    val windGustsKph: Double = 0.0,
+    val precipitationMm: Double = 0.0
 )
 
 /**
@@ -173,6 +203,7 @@ object WeatherRadarRemoteSource {
 
     const val RAINVIEWER_MANIFEST_URL = "https://api.rainviewer.com/public/weather-maps.json"
     const val ALLOWED_TILE_HOST = "https://tilecache.rainviewer.com"
+    const val OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
     private val VALID_FRAME_PATH_REGEX = Regex("^/v2/(radar|satellite)/[a-zA-Z0-9_/-]{1,80}$")
 
@@ -401,6 +432,100 @@ object WeatherRadarRemoteSource {
             }
         }
 
+    fun parseMultiRegionOpenMeteoJson(
+        jsonBody: String,
+        regions: List<CountryInfo>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Map<String, LiveRegionalWindPrecipSample> {
+        if (regions.isEmpty() || jsonBody.isBlank()) return emptyMap()
+        val parsedRoot = runCatching { JSONTokener(jsonBody.trim()).nextValue() }.getOrNull() ?: return emptyMap()
+        val items = when (parsedRoot) {
+            is JSONArray -> (0 until parsedRoot.length()).mapNotNull { parsedRoot.optJSONObject(it) }
+            is JSONObject -> listOf(parsedRoot)
+            else -> emptyList()
+        }
+        val results = LinkedHashMap<String, LiveRegionalWindPrecipSample>()
+        items.forEachIndexed { idx, obj ->
+            val region = regions.getOrNull(idx) ?: return@forEachIndexed
+            val current = obj.optJSONObject("current") ?: return@forEachIndexed
+            val windKph = current.optDouble("wind_speed_10m", 0.0).takeIf { !it.isNaN() }?.coerceAtLeast(0.0) ?: 0.0
+            val windDirRaw = current.optDouble("wind_direction_10m", 240.0).takeIf { !it.isNaN() } ?: 240.0
+            val windDir = ((windDirRaw.roundToInt() % 360) + 360) % 360
+            val windGusts = current.optDouble("wind_gusts_10m", windKph).takeIf { !it.isNaN() }?.coerceAtLeast(windKph) ?: windKph
+            val precipMm = current.optDouble("precipitation", 0.0).takeIf { !it.isNaN() }?.coerceAtLeast(0.0) ?: 0.0
+            val weatherCode = current.optInt("weather_code", 0)
+            val tempC = current.optDouble("temperature_2m", Double.NaN)
+            val codeUpper = region.code.uppercase(Locale.US)
+            results[codeUpper] = LiveRegionalWindPrecipSample(
+                countryCode = codeUpper,
+                windKph = windKph,
+                windDirectionDeg = windDir,
+                windGustsKph = windGusts,
+                precipitationMm = precipMm,
+                weatherCode = weatherCode,
+                tempCelsius = tempC,
+                fetchedAtMillis = nowMillis
+            )
+        }
+        return results
+    }
+
+    fun loadCachedLiveWindAndPrecip(
+        context: Context,
+        regions: List<CountryInfo>
+    ): Map<String, LiveRegionalWindPrecipSample> {
+        val prefs = context.applicationContext.getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
+        val fetchedAt = prefs.getLong(KEY_CACHED_MULTI_REGION_FETCHED_AT, System.currentTimeMillis())
+        val encrypted = prefs.getString(KEY_CACHED_MULTI_REGION_ENC, null) ?: return emptyMap()
+        val decrypted = BiometricSecurityManager.decryptWithAad(encrypted, RADAR_CACHE_AAD)
+        if (decrypted.isBlank()) return emptyMap()
+        return parseMultiRegionOpenMeteoJson(decrypted, regions, fetchedAt)
+    }
+
+    suspend fun fetchLiveWindAndPrecipForRegions(
+        context: Context,
+        regions: List<CountryInfo>
+    ): Map<String, LiveRegionalWindPrecipSample> = withContext(Dispatchers.IO) {
+        val distinctRegions = regions.distinctBy { it.code.uppercase(Locale.US) }.take(16)
+        if (distinctRegions.isEmpty()) return@withContext emptyMap()
+        val now = System.currentTimeMillis()
+        val lats = distinctRegions.joinToString(",") { String.format(Locale.US, "%.3f", it.latitude) }
+        val lons = distinctRegions.joinToString(",") { String.format(Locale.US, "%.3f", it.longitude) }
+        val url = "$OPEN_METEO_FORECAST_URL?latitude=$lats&longitude=$lons" +
+            "&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation" +
+            "&wind_speed_unit=kmh"
+
+        runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "TriGlobeAndroid/1.0")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Open-Meteo multi-region HTTP ${response.code}")
+                }
+                val body = response.body?.string()
+                    ?: throw IllegalStateException("Empty Open-Meteo multi-region response")
+                val parsed = parseMultiRegionOpenMeteoJson(body, distinctRegions, now)
+                if (parsed.isNotEmpty()) {
+                    val encrypted = BiometricSecurityManager.encryptWithAad(body, RADAR_CACHE_AAD)
+                    if (encrypted.isNotBlank()) {
+                        context.applicationContext
+                            .getSharedPreferences(RADAR_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(KEY_CACHED_MULTI_REGION_ENC, encrypted)
+                            .putLong(KEY_CACHED_MULTI_REGION_FETCHED_AT, now)
+                            .apply()
+                    }
+                }
+                parsed
+            }
+        }.getOrElse { err ->
+            Log.w(RADAR_TAG, "Multi-region Open-Meteo wind/precip fetch fallback: ${err.message}")
+            loadCachedLiveWindAndPrecip(context, distinctRegions)
+        }
+    }
+
     fun formatRelativeFrameLabel(
         frameTimestampSec: Long,
         nowMillis: Long,
@@ -531,13 +656,19 @@ object WeatherRadarRemoteSource {
         step: PrecipitationTimelineStep
     ): List<AnimatedPrecipitationCell> {
         val results = mutableListOf<AnimatedPrecipitationCell>()
-        markers.take(8).forEachIndexed { idx, marker ->
+        markers.take(12).forEachIndexed { idx, marker ->
+            val livePrecipBoost = when {
+                marker.precipitationMm >= 8.0 -> 0.34f
+                marker.precipitationMm >= 2.0 -> 0.22f
+                marker.precipitationMm > 0.1 -> 0.10f
+                else -> 0f
+            }
             val cellIntensity = (
                 step.relativePrecipitationIntensity * when (marker.severity) {
                     StormSeverity.CRITICAL -> 1.15f
                     StormSeverity.ADVISORY -> 0.92f
                     StormSeverity.NORMAL -> 0.62f
-                }
+                } + livePrecipBoost
             ).coerceIn(0.12f, 1.0f)
 
             val primaryLat = (marker.latitude + step.advectionLatDeltaDeg).coerceIn(-82.0, 82.0)
@@ -555,7 +686,8 @@ object WeatherRadarRemoteSource {
                     centerLon = primaryLon,
                     radiusMeters = baseRadius,
                     intensity = cellIntensity,
-                    isHeavy = cellIntensity >= 0.68f || marker.severity == StormSeverity.CRITICAL
+                    isHeavy = cellIntensity >= 0.68f || marker.precipitationMm >= 6.0 || marker.severity == StormSeverity.CRITICAL,
+                    precipitationMm = marker.precipitationMm
                 )
             )
             // Secondary trailing rainband for realistic synoptic front structure
@@ -569,7 +701,8 @@ object WeatherRadarRemoteSource {
                         centerLon = trailLon,
                         radiusMeters = baseRadius * 0.68,
                         intensity = (cellIntensity * 0.78f).coerceIn(0.10f, 0.95f),
-                        isHeavy = false
+                        isHeavy = false,
+                        precipitationMm = (marker.precipitationMm * 0.65).coerceAtLeast(0.0)
                     )
                 )
             }
@@ -606,7 +739,7 @@ object WeatherRadarRemoteSource {
         val phaseShift = (step?.hoursOffset ?: 0.0) * 0.22
         val intensityFactor = (step?.relativePrecipitationIntensity ?: 0.55f).coerceIn(0.25f, 1.15f)
 
-        markers.take(12).forEachIndexed { idx, marker ->
+        markers.take(14).forEachIndexed { idx, marker ->
             val baseSpeed = if (marker.hasLiveTelemetry && marker.windKph > 0.5) {
                 marker.windKph
             } else {
@@ -618,11 +751,17 @@ object WeatherRadarRemoteSource {
             }
             val effectiveSpeed = (baseSpeed * (0.85 + 0.30 * intensityFactor)).coerceIn(6.0, 130.0)
 
-            // Prevailing meteorological wind bearing by latitude band (Trade winds vs Westerlies)
-            val prevailingBearingRad = when {
-                abs(marker.latitude) < 28.0 -> Math.toRadians(255.0 + sin(phaseShift + idx) * 18.0) // Trade winds (E -> W)
-                abs(marker.latitude) < 62.0 -> Math.toRadians(72.0 + cos(phaseShift + idx) * 22.0)  // Mid-latitude Westerlies (W -> E)
-                else -> Math.toRadians(245.0 + sin(phaseShift) * 15.0)                               // Polar easterlies
+            // Use real Open-Meteo wind_direction_10m flow vector (meteorological FROM + 180° = movement heading)
+            // when live telemetry is present; otherwise derive prevailing planetary belt bearing.
+            val prevailingBearingRad = if (marker.hasLiveTelemetry) {
+                val flowHeadingDeg = ((marker.windDirectionDeg + 180) % 360) + sin(phaseShift + idx) * 6.0
+                Math.toRadians(flowHeadingDeg)
+            } else {
+                when {
+                    abs(marker.latitude) < 28.0 -> Math.toRadians(255.0 + sin(phaseShift + idx) * 18.0) // Trade winds (E -> W)
+                    abs(marker.latitude) < 62.0 -> Math.toRadians(72.0 + cos(phaseShift + idx) * 22.0)  // Mid-latitude Westerlies (W -> E)
+                    else -> Math.toRadians(245.0 + sin(phaseShift) * 15.0)                               // Polar easterlies
+                }
             }
 
             // Generate 2 streamlines per region (primary jet corridor + flanking synoptic flow)
@@ -854,7 +993,9 @@ object WeatherRadarRemoteSource {
         activeCountry: CountryInfo,
         activeWeather: WeatherCacheEntity?,
         pinnedClocks: List<WorldClockEntity>,
-        allWeather: List<WeatherCacheEntity>
+        allWeather: List<WeatherCacheEntity>,
+        selectedRegionCodes: Set<String> = emptySet(),
+        liveRegionalTelemetry: Map<String, LiveRegionalWindPrecipSample> = emptyMap()
     ): List<StormAlertMarker> {
         val weatherByCode = LinkedHashMap<String, WeatherCacheEntity>()
         allWeather.forEach { w -> weatherByCode[w.countryCode.uppercase(Locale.US)] = w }
@@ -864,32 +1005,51 @@ object WeatherRadarRemoteSource {
 
         val orderedCodes = LinkedHashSet<String>()
         orderedCodes.add(activeCountry.code.uppercase(Locale.US))
+        selectedRegionCodes.forEach { if (it.isNotBlank()) orderedCodes.add(it.uppercase(Locale.US)) }
         weatherByCode.keys.forEach { orderedCodes.add(it) }
         pinnedClocks.forEach { orderedCodes.add(it.countryCode.uppercase(Locale.US)) }
         listOf("US", "GB", "JP", "IN", "AU", "BR", "DE", "SG").forEach { orderedCodes.add(it) }
 
-        val markers = orderedCodes.take(16).map { code ->
+        val markers = orderedCodes.take(20).map { code ->
             val info = if (code.equals(activeCountry.code, ignoreCase = true)) {
                 activeCountry
             } else {
                 CountryCatalog.byCode(code)
             }
             val telemetry = weatherByCode[code]
-            buildMarkerForRegion(info, telemetry)
+            val liveSample = liveRegionalTelemetry[code]
+            buildMarkerForRegion(info, telemetry, liveSample)
         }
 
         return markers.sortedWith(
             compareByDescending<StormAlertMarker> { it.severity.priority }
                 .thenByDescending { it.countryCode.equals(activeCountry.code, ignoreCase = true) }
+                .thenByDescending { it.countryCode.uppercase(Locale.US) in selectedRegionCodes }
                 .thenByDescending { it.hasLiveTelemetry }
         )
     }
 
+    private fun estimatePrecipMmFromWmo(code: Int): Double = when (code) {
+        95, 96, 99 -> 11.4
+        65, 82 -> 9.2
+        63, 81, 86 -> 4.6
+        55, 61, 80, 85 -> 1.8
+        51, 53 -> 0.5
+        else -> 0.0
+    }
+
+    private fun defaultBearingForLat(latitude: Double): Int = when {
+        abs(latitude) < 28.0 -> 75  // blowing FROM E (75°) -> westward trade winds
+        abs(latitude) < 62.0 -> 252 // blowing FROM WSW (252°) -> eastward westerlies
+        else -> 65
+    }
+
     private fun buildMarkerForRegion(
         country: CountryInfo,
-        telemetry: WeatherCacheEntity?
+        telemetry: WeatherCacheEntity?,
+        liveSample: LiveRegionalWindPrecipSample? = null
     ): StormAlertMarker {
-        if (telemetry == null) {
+        if (telemetry == null && liveSample == null) {
             return StormAlertMarker(
                 countryCode = country.code,
                 countryName = country.name,
@@ -905,39 +1065,65 @@ object WeatherRadarRemoteSource {
                 conditionLabel = "Monitoring",
                 radiusMeters = 35_000.0,
                 isSevere = false,
-                hasLiveTelemetry = false
+                hasLiveTelemetry = false,
+                windDirectionDeg = defaultBearingForLat(country.latitude),
+                windGustsKph = 0.0,
+                precipitationMm = 0.0
             )
         }
 
-        val code = telemetry.weatherCode
+        val code = liveSample?.weatherCode ?: telemetry?.weatherCode ?: 0
+        val windKph = liveSample?.windKph ?: telemetry?.windKph ?: 0.0
+        val windDir = liveSample?.windDirectionDeg ?: defaultBearingForLat(country.latitude)
+        val windGusts = liveSample?.windGustsKph ?: (windKph * 1.25)
+        val precipMm = liveSample?.precipitationMm ?: estimatePrecipMmFromWmo(code)
+        val tempCelsius = when {
+            liveSample != null && !liveSample.tempCelsius.isNaN() -> liveSample.tempCelsius
+            telemetry != null -> telemetry.tempCelsius
+            else -> Double.NaN
+        }
+        val humidityPct = telemetry?.humidityPct ?: if (precipMm > 0.5) 82 else 55
+        val conditionLabel = telemetry?.conditionLabel?.takeIf { it.isNotBlank() } ?: when {
+            code in setOf(95, 96, 99) -> "Thunderstorm"
+            precipMm >= 6.0 || code in setOf(65, 82) -> "Heavy Rain"
+            precipMm >= 1.5 || code in setOf(61, 63, 80, 81) -> "Rain Showers"
+            precipMm > 0.0 -> "Light Precipitation"
+            windKph >= 40.0 -> "Windy"
+            else -> "Live Radar Telemetry"
+        }
+
         val isThunderOrExtremeWmo = code in setOf(65, 75, 82, 86, 95, 96, 99)
         val isAdvisoryWmo = code in setOf(55, 63, 66, 67, 73, 77, 81, 85)
 
         val severity = when {
-            telemetry.severeAlertSeverity.equals("CRITICAL", ignoreCase = true) ||
+            telemetry?.severeAlertSeverity.equals("CRITICAL", ignoreCase = true) ||
                 isThunderOrExtremeWmo ||
-                telemetry.windKph >= 52.0 ||
-                telemetry.tempCelsius >= 41.0 ||
-                telemetry.tempCelsius <= -15.0 -> StormSeverity.CRITICAL
+                precipMm >= 10.0 ||
+                windKph >= 52.0 ||
+                windGusts >= 72.0 ||
+                (!tempCelsius.isNaN() && (tempCelsius >= 41.0 || tempCelsius <= -15.0)) -> StormSeverity.CRITICAL
 
-            !telemetry.severeAlertTitle.isNullOrBlank() ||
+            !telemetry?.severeAlertTitle.isNullOrBlank() ||
                 isAdvisoryWmo ||
-                telemetry.windKph >= 35.0 ||
-                telemetry.tempCelsius >= 36.0 ||
-                telemetry.tempCelsius <= -5.0 -> StormSeverity.ADVISORY
+                precipMm >= 2.0 ||
+                windKph >= 35.0 ||
+                windGusts >= 50.0 ||
+                (!tempCelsius.isNaN() && (tempCelsius >= 36.0 || tempCelsius <= -5.0)) -> StormSeverity.ADVISORY
 
             else -> StormSeverity.NORMAL
         }
 
-        val computedAlertTitle = telemetry.severeAlertTitle?.takeIf { it.isNotBlank() } ?: when {
+        val computedAlertTitle = telemetry?.severeAlertTitle?.takeIf { it.isNotBlank() } ?: when {
             code in setOf(95, 96, 99) -> "Severe Thunderstorm & Lightning Cell"
-            telemetry.windKph >= 52.0 -> "High Wind & Gale Warning (${telemetry.windKph.roundToInt()} km/h)"
-            telemetry.tempCelsius >= 41.0 -> "Extreme Heat Advisory (${telemetry.tempCelsius.roundToInt()}°C)"
-            telemetry.tempCelsius <= -15.0 -> "Arctic Freeze Warning (${telemetry.tempCelsius.roundToInt()}°C)"
+            precipMm >= 10.0 -> String.format(Locale.US, "Heavy Rainfall Warning (%.1f mm/h)", precipMm)
+            windKph >= 52.0 -> "High Wind & Gale Warning (${windKph.roundToInt()} km/h ${compassFromBearing((windDir + 180) % 360)})"
+            !tempCelsius.isNaN() && tempCelsius >= 41.0 -> "Extreme Heat Advisory (${tempCelsius.roundToInt()}°C)"
+            !tempCelsius.isNaN() && tempCelsius <= -15.0 -> "Arctic Freeze Warning (${tempCelsius.roundToInt()}°C)"
             isThunderOrExtremeWmo -> "Heavy Precipitation & Flash-Flood Watch"
-            telemetry.windKph >= 35.0 -> "Strong Gust Advisory (${telemetry.windKph.roundToInt()} km/h)"
-            isAdvisoryWmo -> "Active Storm Front • ${telemetry.conditionLabel}"
-            else -> "${telemetry.conditionLabel} • Wind ${telemetry.windKph.roundToInt()} km/h"
+            precipMm >= 1.5 -> String.format(Locale.US, "Active Rain Band (%.1f mm/h) • %s", precipMm, conditionLabel)
+            windKph >= 35.0 -> "Strong Gust Advisory (${windKph.roundToInt()} km/h)"
+            isAdvisoryWmo -> "Active Storm Front • $conditionLabel"
+            else -> "$conditionLabel • Wind ${windKph.roundToInt()} km/h ${compassFromBearing((windDir + 180) % 360)}"
         }
 
         val radiusMeters = when (severity) {
@@ -949,19 +1135,22 @@ object WeatherRadarRemoteSource {
         return StormAlertMarker(
             countryCode = country.code,
             countryName = country.name,
-            cityName = telemetry.cityName.ifBlank { country.capitalCity },
+            cityName = telemetry?.cityName?.ifBlank { country.capitalCity } ?: country.capitalCity,
             flagEmoji = country.flagEmoji,
-            latitude = telemetry.latitude,
-            longitude = telemetry.longitude,
+            latitude = telemetry?.latitude ?: country.latitude,
+            longitude = telemetry?.longitude ?: country.longitude,
             severity = severity,
             alertTitle = computedAlertTitle,
-            tempCelsius = telemetry.tempCelsius,
-            windKph = telemetry.windKph,
-            humidityPct = telemetry.humidityPct,
-            conditionLabel = telemetry.conditionLabel,
+            tempCelsius = tempCelsius,
+            windKph = windKph,
+            humidityPct = humidityPct,
+            conditionLabel = conditionLabel,
             radiusMeters = radiusMeters,
             isSevere = severity != StormSeverity.NORMAL,
-            hasLiveTelemetry = true
+            hasLiveTelemetry = true,
+            windDirectionDeg = windDir,
+            windGustsKph = windGusts,
+            precipitationMm = precipMm
         )
     }
 }

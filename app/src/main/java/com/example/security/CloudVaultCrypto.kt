@@ -46,7 +46,8 @@ object CloudVaultCrypto {
         val watchlistKeywordsCsv: String,
         val fxAlertsEnabled: Boolean = true,
         val travelRemindersEnabled: Boolean = true,
-        val preferredNewsCategoriesCsv: String = ""
+        val preferredNewsCategoriesCsv: String = "",
+        val preferredDistrict: String = ""
     )
 
     data class DecryptedBookmarkEnvelope(
@@ -120,6 +121,7 @@ object CloudVaultCrypto {
             put("email", email.orEmpty())
             put("preferredCountry", settings.preferredCountry)
             put("preferredState", settings.preferredState)
+            put("preferredDistrict", settings.preferredDistrict)
             put("languageCode", settings.languageCode)
             put("themeMode", settings.themeMode)
             put("biometricLockEnabled", settings.biometricLockEnabled)
@@ -158,7 +160,8 @@ object CloudVaultCrypto {
                 watchlistKeywordsCsv = obj.optString("watchlistKeywordsCsv", ""),
                 fxAlertsEnabled = obj.optBoolean("fxAlertsEnabled", true),
                 travelRemindersEnabled = obj.optBoolean("travelRemindersEnabled", true),
-                preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", "")
+                preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", ""),
+                preferredDistrict = obj.optString("preferredDistrict", "")
             )
         }.getOrNull()
     }

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Thunderstorm
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -85,10 +86,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
 import com.example.data.remote.AnimatedPrecipitationCell
+import com.example.data.remote.GlobalRadarRegionPreset
+import com.example.data.remote.LiveRegionalWindPrecipSample
 import com.example.data.remote.PrecipitationTimelineStep
 import com.example.data.remote.RadarLayerType
 import com.example.data.remote.RadarTimeHorizon
@@ -108,6 +112,7 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.Dash
 import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
 import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
@@ -171,8 +176,41 @@ fun GoogleMapsWeatherRadarCard(
     }
     var isRefreshingRadar by remember { mutableStateOf(false) }
     var autoUpdateRadarEnabled by remember { mutableStateOf(true) }
+    var showPrecipitationOverlay by remember { mutableStateOf(true) }
     var showWindOverlay by remember { mutableStateOf(true) }
     var showStormTracks by remember { mutableStateOf(true) }
+    var selectedRegionPreset by remember { mutableStateOf(GlobalRadarRegionPreset.GLOBAL_HUBS) }
+    var selectedRegionCodes by remember {
+        mutableStateOf(
+            (listOf(activeCountry.code) +
+                pinnedClocks.map { it.countryCode } +
+                GlobalRadarRegionPreset.GLOBAL_HUBS.countryCodes)
+                .map { it.uppercase(Locale.US) }
+                .distinct()
+                .toSet()
+        )
+    }
+    LaunchedEffect(activeCountry.code) {
+        val codeUpper = activeCountry.code.uppercase(Locale.US)
+        if (codeUpper !in selectedRegionCodes) {
+            selectedRegionCodes = selectedRegionCodes + codeUpper
+        }
+    }
+
+    val selectedRegionsList = remember(selectedRegionCodes, activeCountry) {
+        val codes = (listOf(activeCountry.code.uppercase(Locale.US)) + selectedRegionCodes.toList()).distinct()
+        codes.map { code ->
+            if (code.equals(activeCountry.code, ignoreCase = true)) activeCountry else CountryCatalog.byCode(code)
+        }
+    }
+
+    var liveRegionalTelemetry by remember {
+        mutableStateOf(
+            WeatherRadarRemoteSource.loadCachedLiveWindAndPrecip(context, selectedRegionsList)
+        )
+    }
+    var fitBoundsNonce by remember { mutableIntStateOf(0) }
+
     val hasLocationPermission = remember(context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -195,19 +233,32 @@ fun GoogleMapsWeatherRadarCard(
     var hasAutoStartedPlayback by remember { mutableStateOf(false) }
     var playbackSpeedIndex by remember { mutableIntStateOf(0) } // 0 = 1x, 1 = 2x, 2 = 4x
 
-    LaunchedEffect(isOnline, isRobolectric, autoUpdateRadarEnabled) {
+    LaunchedEffect(isOnline, isRobolectric, selectedRegionsList) {
         if (isOnline && !isRobolectric) {
             isRefreshingRadar = true
             manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+            val liveMulti = WeatherRadarRemoteSource.fetchLiveWindAndPrecipForRegions(context, selectedRegionsList)
+            if (liveMulti.isNotEmpty()) {
+                liveRegionalTelemetry = liveRegionalTelemetry + liveMulti
+            }
             isRefreshingRadar = false
             if (!hasAutoStartedPlayback) {
                 hasAutoStartedPlayback = true
                 isPlaying = true
             }
+        }
+    }
+
+    LaunchedEffect(isOnline, isRobolectric, autoUpdateRadarEnabled, selectedRegionsList) {
+        if (isOnline && !isRobolectric && autoUpdateRadarEnabled) {
             while (autoUpdateRadarEnabled && isOnline) {
                 delay(60_000L)
                 isRefreshingRadar = true
                 manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                val refreshedMulti = WeatherRadarRemoteSource.fetchLiveWindAndPrecipForRegions(context, selectedRegionsList)
+                if (refreshedMulti.isNotEmpty()) {
+                    liveRegionalTelemetry = liveRegionalTelemetry + refreshedMulti
+                }
                 onRefreshWeather()
                 isRefreshingRadar = false
             }
@@ -262,17 +313,29 @@ fun GoogleMapsWeatherRadarCard(
         }
     }
 
-    val stormMarkers = remember(activeCountry, activeWeather, pinnedClocks, allWeather) {
+    val stormMarkers = remember(
+        activeCountry,
+        activeWeather,
+        pinnedClocks,
+        allWeather,
+        selectedRegionCodes,
+        liveRegionalTelemetry
+    ) {
         WeatherRadarRemoteSource.deriveStormAlertMarkers(
             activeCountry = activeCountry,
             activeWeather = activeWeather,
             pinnedClocks = pinnedClocks,
-            allWeather = allWeather
+            allWeather = allWeather,
+            selectedRegionCodes = selectedRegionCodes,
+            liveRegionalTelemetry = liveRegionalTelemetry
         )
     }
 
-    val animatedPrecipitationCells = remember(stormMarkers, activeStep, selectedLayer) {
-        if (activeStep != null && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+    val animatedPrecipitationCells = remember(stormMarkers, activeStep, selectedLayer, showPrecipitationOverlay) {
+        if (activeStep != null &&
+            showPrecipitationOverlay &&
+            selectedLayer != RadarLayerType.STORM_CELLS_ONLY
+        ) {
             WeatherRadarRemoteSource.derivePrecipitationTrackCells(stormMarkers, activeStep)
         } else {
             emptyList()
@@ -403,6 +466,10 @@ fun GoogleMapsWeatherRadarCard(
                             scope.launch {
                                 isRefreshingRadar = true
                                 manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                                val refreshedMulti = WeatherRadarRemoteSource.fetchLiveWindAndPrecipForRegions(context, selectedRegionsList)
+                                if (refreshedMulti.isNotEmpty()) {
+                                    liveRegionalTelemetry = liveRegionalTelemetry + refreshedMulti
+                                }
                                 isRefreshingRadar = false
                             }
                         }
@@ -418,6 +485,39 @@ fun GoogleMapsWeatherRadarCard(
                     )
                 }
             }
+
+            // Global Region Selector Strip (Select Presets or Multi-Select Global Regions to Overlay)
+            GlobalRegionRadarSelector(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                selectedPreset = selectedRegionPreset,
+                selectedRegionCodes = selectedRegionCodes,
+                onSelectPreset = { preset ->
+                    selectedRegionPreset = preset
+                    val presetCodes = when (preset) {
+                        GlobalRadarRegionPreset.SELECTED_AND_PINNED ->
+                            listOf(activeCountry.code) + pinnedClocks.map { it.countryCode }
+                        else -> listOf(activeCountry.code) + preset.countryCodes
+                    }
+                    selectedRegionCodes = presetCodes.map { it.uppercase(Locale.US) }.toSet()
+                    fitBoundsNonce++
+                },
+                onToggleRegionCode = { code ->
+                    val codeUpper = code.uppercase(Locale.US)
+                    val updated = if (codeUpper in selectedRegionCodes &&
+                        selectedRegionCodes.size > 1 &&
+                        !codeUpper.equals(activeCountry.code, ignoreCase = true)
+                    ) {
+                        selectedRegionCodes - codeUpper
+                    } else {
+                        selectedRegionCodes + codeUpper
+                    }
+                    selectedRegionCodes = updated
+                },
+                onFitSelectedRegions = {
+                    fitBoundsNonce++
+                }
+            )
 
             // Layer, Horizon & Map Mode Selector Row
             LazyRow(
@@ -472,6 +572,16 @@ fun GoogleMapsWeatherRadarCard(
                         leadingIcon = { Icon(Icons.Filled.Timeline, contentDescription = null, modifier = Modifier.size(15.dp)) },
                         label = { Text(stringResource(R.string.weather_radar_storm_tracks_label)) },
                         modifier = Modifier.testTag("radar_storm_tracks_toggle")
+                    )
+                }
+
+                item {
+                    FilterChip(
+                        selected = showPrecipitationOverlay && selectedLayer != RadarLayerType.STORM_CELLS_ONLY,
+                        onClick = { showPrecipitationOverlay = !showPrecipitationOverlay },
+                        leadingIcon = { Icon(Icons.Filled.WaterDrop, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text("Precip Radar") },
+                        modifier = Modifier.testTag("radar_precip_overlay_toggle")
                     )
                 }
 
@@ -562,10 +672,30 @@ fun GoogleMapsWeatherRadarCard(
                         CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
                     )
                 }
+                LaunchedEffect(fitBoundsNonce) {
+                    if (fitBoundsNonce > 0 && selectedRegionsList.size >= 2) {
+                        val boundsBuilder = LatLngBounds.Builder()
+                        selectedRegionsList.forEach { region ->
+                            boundsBuilder.include(LatLng(region.latitude, region.longitude))
+                        }
+                        runCatching {
+                            cameraPositionState.animate(
+                                CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 72)
+                            )
+                        }
+                    } else if (fitBoundsNonce > 0) {
+                        cameraPositionState.animate(
+                            CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
+                        )
+                    }
+                }
 
                 val tileOverlayState = rememberTileOverlayState()
-                val tileProvider = remember(manifest.host, activeStep?.tilePath, selectedLayer) {
-                    if (activeStep != null && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+                val tileProvider = remember(manifest.host, activeStep?.tilePath, selectedLayer, showPrecipitationOverlay) {
+                    if (activeStep != null &&
+                        showPrecipitationOverlay &&
+                        selectedLayer != RadarLayerType.STORM_CELLS_ONLY
+                    ) {
                         WeatherRadarRemoteSource.createGoogleMapsTileProvider(
                             host = manifest.host,
                             framePath = activeStep.tilePath,
@@ -575,7 +705,7 @@ fun GoogleMapsWeatherRadarCard(
                         null
                     }
                 }
-                LaunchedEffect(activeStep?.tilePath, selectedLayer) {
+                LaunchedEffect(activeStep?.tilePath, selectedLayer, showPrecipitationOverlay) {
                     runCatching { tileOverlayState.clearTileCache() }
                 }
 
@@ -770,6 +900,7 @@ fun GoogleMapsWeatherRadarCard(
 
                     RadarPrecipitationAndTrackLegend(
                         showStormTracks = showStormTracks,
+                        showWindOverlay = showWindOverlay || selectedLayer == RadarLayerType.WIND_PATTERNS,
                         trackCount = stormTracks.size,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -783,8 +914,10 @@ fun GoogleMapsWeatherRadarCard(
                     precipitationCells = animatedPrecipitationCells,
                     windStreamlines = windStreamlines,
                     stormTracks = stormTracks,
+                    selectedRegionCodes = selectedRegionCodes,
                     focusedMarkerCode = focusedMarkerCode,
                     selectedLayer = selectedLayer,
+                    showPrecipitationOverlay = showPrecipitationOverlay,
                     stepIndex = safeStepIndex,
                     totalSteps = timelineSteps.size.coerceAtLeast(1),
                     radarOpacity = radarOpacity,
@@ -797,6 +930,12 @@ fun GoogleMapsWeatherRadarCard(
                         onSelectCountry(marker.countryCode)
                     }
                 )
+                RadarPrecipitationAndTrackLegend(
+                    showStormTracks = showStormTracks,
+                    showWindOverlay = showWindOverlay || selectedLayer == RadarLayerType.WIND_PATTERNS,
+                    trackCount = stormTracks.size,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             // Real-Time Global Wind & Precipitation Telemetry Strip
@@ -804,6 +943,7 @@ fun GoogleMapsWeatherRadarCard(
                 focusedMarker = focusedMarker,
                 windStreamlines = windStreamlines,
                 activeStep = activeStep,
+                selectedRegionsCount = selectedRegionCodes.size,
                 autoUpdateEnabled = autoUpdateRadarEnabled,
                 manifestFetchedAtMillis = manifest.fetchedAtMillis
             )
@@ -1218,6 +1358,7 @@ private fun RadarOverlayLegendBadge(
 @Composable
 private fun RadarPrecipitationAndTrackLegend(
     showStormTracks: Boolean,
+    showWindOverlay: Boolean,
     trackCount: Int,
     modifier: Modifier = Modifier
 ) {
@@ -1226,42 +1367,81 @@ private fun RadarPrecipitationAndTrackLegend(
         shape = RoundedCornerShape(10.dp),
         modifier = modifier.testTag("weather_radar_dbz_legend")
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            val bands = listOf(
-                "Light" to Color(0xFF38BDF8),
-                "Mod" to Color(0xFF22C55E),
-                "Heavy" to Color(0xFFF59E0B),
-                "Storm" to Color(0xFFEF4444)
-            )
-            bands.forEach { (label, color) ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val bands = listOf(
+                    "Light" to Color(0xFF38BDF8),
+                    "Mod" to Color(0xFF22C55E),
+                    "Heavy" to Color(0xFFF59E0B),
+                    "Storm" to Color(0xFFEF4444)
+                )
+                bands.forEach { (label, color) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFE2E8F0)
+                        )
+                    }
+                }
+                if (showStormTracks && trackCount > 0) {
                     Text(
-                        text = label,
+                        text = "• $trackCount Track${if (trackCount == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFE2E8F0)
+                        color = Color(0xFFFCA5A5),
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
-            if (showStormTracks && trackCount > 0) {
-                Text(
-                    text = "• $trackCount Track${if (trackCount == 1) "" else "s"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFFCA5A5),
-                    fontWeight = FontWeight.SemiBold
-                )
+            if (showWindOverlay) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("weather_radar_wind_legend")
+                ) {
+                    Text(
+                        text = "Wind:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                    listOf(
+                        "<25 km/h" to Color(0xFF34D399),
+                        "25-41" to Color(0xFF38BDF8),
+                        "42+ Gale" to Color(0xFFF59E0B)
+                    ).forEach { (lbl, clr) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(10.dp)
+                                    .height(2.dp)
+                                    .background(clr)
+                            )
+                            Text(
+                                text = lbl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1273,8 +1453,10 @@ private fun InteractiveRadarFallbackCanvas(
     precipitationCells: List<AnimatedPrecipitationCell>,
     windStreamlines: List<WindVectorStreamline>,
     stormTracks: List<StormTrackPath>,
+    selectedRegionCodes: Set<String>,
     focusedMarkerCode: String,
     selectedLayer: RadarLayerType,
+    showPrecipitationOverlay: Boolean,
     stepIndex: Int,
     totalSteps: Int,
     radarOpacity: Float,
@@ -1294,7 +1476,7 @@ private fun InteractiveRadarFallbackCanvas(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(230.dp)
+            .height(240.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(
                 Brush.verticalGradient(
@@ -1326,6 +1508,37 @@ private fun InteractiveRadarFallbackCanvas(
             val w = size.width
             val h = size.height
 
+            fun toX(lon: Double): Float = (((lon + 180.0) / 360.0).toFloat() * w)
+            fun toY(lat: Double): Float = (((90.0 - lat) / 180.0).toFloat() * h)
+
+            // Stylized Continental Landmass Polygons for Immediate Geographic Readability
+            val continents = listOf(
+                // North America
+                listOf(70.0 to -165.0, 71.0 to -95.0, 58.0 to -60.0, 44.0 to -66.0, 26.0 to -80.0, 15.0 to -85.0, 18.0 to -104.0, 33.0 to -118.0, 56.0 to -135.0),
+                // South America
+                listOf(11.0 to -75.0, 5.0 to -52.0, -6.0 to -35.0, -24.0 to -45.0, -53.0 to -68.0, -40.0 to -74.0, -15.0 to -76.0, 2.0 to -80.0),
+                // Europe
+                listOf(70.0 to 10.0, 68.0 to 42.0, 45.0 to 38.0, 37.0 to 23.0, 36.0 to -8.0, 48.0 to -5.0, 58.0 to 5.0),
+                // Africa
+                listOf(36.0 to -6.0, 32.0 to 32.0, 12.0 to 49.0, -12.0 to 40.0, -34.0 to 20.0, -16.0 to 12.0, 5.0 to 8.0, 15.0 to -17.0),
+                // Asia
+                listOf(72.0 to 45.0, 72.0 to 135.0, 62.0 to 170.0, 42.0 to 142.0, 22.0 to 120.0, 8.0 to 104.0, 8.0 to 77.0, 24.0 to 67.0, 26.0 to 48.0, 40.0 to 36.0),
+                // Australia
+                listOf(-12.0 to 130.0, -16.0 to 146.0, -37.0 to 149.0, -34.0 to 115.0, -21.0 to 114.0)
+            )
+            continents.forEach { poly ->
+                val landPath = Path().apply {
+                    poly.forEachIndexed { idx, (lat, lon) ->
+                        val px = toX(lon)
+                        val py = toY(lat)
+                        if (idx == 0) moveTo(px, py) else lineTo(px, py)
+                    }
+                    close()
+                }
+                drawPath(path = landPath, color = Color(0xFF172E54).copy(alpha = 0.72f))
+                drawPath(path = landPath, color = TriGlobeSkyCyan.copy(alpha = 0.22f), style = Stroke(width = 1.1f))
+            }
+
             // Latitude & Longitude Graticule
             val gridColor = TriGlobeSkyCyan.copy(alpha = 0.14f)
             for (lonStep in 1..11) {
@@ -1345,7 +1558,7 @@ private fun InteractiveRadarFallbackCanvas(
             )
 
             // Animated 24-Hour Precipitation Track Cells
-            if (selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
+            if (showPrecipitationOverlay && selectedLayer != RadarLayerType.STORM_CELLS_ONLY) {
                 precipitationCells.forEachIndexed { idx, cell ->
                     val cx = (((cell.centerLon + 180.0) / 360.0).toFloat() * w).coerceIn(10f, w - 10f)
                     val cy = (((90.0 - cell.centerLat) / 180.0).toFloat() * h).coerceIn(10f, h - 10f)
@@ -1510,33 +1723,35 @@ private fun InteractiveRadarFallbackCanvas(
                 )
             }
 
-            // Plot Storm Alert Markers & Hazard Perimeter Rings
+            // Plot Storm Alert Markers & Selected Region Rings
             markers.forEach { marker ->
                 val mx = ((marker.longitude + 180.0) / 360.0).toFloat() * w
                 val my = ((90.0 - marker.latitude) / 180.0).toFloat() * h
                 val isSelected = marker.countryCode.equals(focusedMarkerCode, ignoreCase = true)
+                val isRegionIncluded = marker.countryCode.uppercase(Locale.US) in selectedRegionCodes
                 val pinColor = when (marker.severity) {
                     StormSeverity.CRITICAL -> Color(0xFFEF4444)
                     StormSeverity.ADVISORY -> Color(0xFFF59E0B)
-                    StormSeverity.NORMAL -> TriGlobeSkyCyan
+                    StormSeverity.NORMAL -> if (isRegionIncluded) TriGlobeSkyCyan else Color(0xFF64748B)
                 }
 
-                if (marker.isSevere || isSelected) {
+                if (marker.isSevere || isSelected || isRegionIncluded) {
                     val ringRadius = when {
                         marker.severity == StormSeverity.CRITICAL -> 24f
                         marker.severity == StormSeverity.ADVISORY -> 18f
-                        else -> 14f
+                        isSelected -> 15f
+                        else -> 11f
                     }
                     drawCircle(
-                        color = pinColor.copy(alpha = 0.22f),
+                        color = pinColor.copy(alpha = if (isSelected) 0.26f else 0.16f),
                         radius = ringRadius,
                         center = Offset(mx, my)
                     )
                     drawCircle(
-                        color = pinColor.copy(alpha = 0.85f),
+                        color = pinColor.copy(alpha = if (isSelected) 0.90f else 0.65f),
                         radius = ringRadius,
                         center = Offset(mx, my),
-                        style = Stroke(width = if (isSelected) 2.5f else 1.5f)
+                        style = Stroke(width = if (isSelected) 2.5f else 1.4f)
                     )
                 }
 
@@ -1662,11 +1877,13 @@ private fun FocusedStormMarkerCard(
                         text = if (marker.hasLiveTelemetry && !marker.tempCelsius.isNaN()) {
                             String.format(
                                 Locale.US,
-                                "%s • Wind %.0f km/h • Humidity %d%% • Radius %.0f km",
+                                "%s • Precip %.1f mm/h • Wind %.0f km/h %s • Gusts %.0f km/h • Humidity %d%%",
                                 WorldClockFormatter.formatTemperature(marker.tempCelsius, tempUnit),
+                                marker.precipitationMm,
                                 marker.windKph,
-                                marker.humidityPct,
-                                marker.radiusMeters / 1000.0
+                                WeatherRadarRemoteSource.compassFromBearing((marker.windDirectionDeg + 180) % 360),
+                                marker.windGustsKph.coerceAtLeast(marker.windKph),
+                                marker.humidityPct
                             )
                         } else {
                             String.format(
@@ -1744,10 +1961,94 @@ private fun FocusedStormMarkerCard(
 }
 
 @Composable
+private fun GlobalRegionRadarSelector(
+    activeCountry: CountryInfo,
+    pinnedClocks: List<WorldClockEntity>,
+    selectedPreset: GlobalRadarRegionPreset,
+    selectedRegionCodes: Set<String>,
+    onSelectPreset: (GlobalRadarRegionPreset) -> Unit,
+    onToggleRegionCode: (String) -> Unit,
+    onFitSelectedRegions: () -> Unit
+) {
+    val quickRegionCodes = remember(activeCountry.code, pinnedClocks) {
+        (listOf(activeCountry.code) +
+            pinnedClocks.map { it.countryCode } +
+            listOf("US", "GB", "JP", "IN", "DE", "FR", "BR", "AU", "SG", "CA", "AE", "ZA", "KR", "MX"))
+            .map { it.uppercase(Locale.US) }
+            .distinct()
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("weather_radar_region_selector_section")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "SELECTED GLOBAL REGIONS (${selectedRegionCodes.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            AssistChip(
+                onClick = onFitSelectedRegions,
+                leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                label = { Text("Fit Regions") },
+                modifier = Modifier.testTag("weather_radar_fit_regions_button")
+            )
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.testTag("weather_radar_region_preset_row")
+        ) {
+            items(GlobalRadarRegionPreset.entries, key = { it.name }) { preset ->
+                FilterChip(
+                    selected = selectedPreset == preset,
+                    onClick = { onSelectPreset(preset) },
+                    label = { Text(preset.displayLabel, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("radar_region_preset_${preset.name.lowercase(Locale.US)}")
+                )
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.testTag("weather_radar_region_selector_row")
+        ) {
+            items(quickRegionCodes, key = { it }) { code ->
+                val info = if (code.equals(activeCountry.code, ignoreCase = true)) {
+                    activeCountry
+                } else {
+                    CountryCatalog.byCode(code)
+                }
+                val isSelected = code in selectedRegionCodes
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onToggleRegionCode(code) },
+                    label = {
+                        Text(
+                            text = "${info.flagEmoji} ${info.code}",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("radar_region_chip_$code")
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlobalWindAndPrecipitationTelemetryBar(
     focusedMarker: StormAlertMarker?,
     windStreamlines: List<WindVectorStreamline>,
     activeStep: PrecipitationTimelineStep?,
+    selectedRegionsCount: Int,
     autoUpdateEnabled: Boolean,
     manifestFetchedAtMillis: Long
 ) {
@@ -1764,7 +2065,10 @@ private fun GlobalWindAndPrecipitationTelemetryBar(
     val beaufort = remember(peakWindKph) {
         WeatherRadarRemoteSource.classifyBeaufortScale(peakWindKph)
     }
-    val compassDir = focusedStream?.compassDirection ?: "WSW"
+    val compassDir = focusedStream?.compassDirection
+        ?: focusedMarker?.let { WeatherRadarRemoteSource.compassFromBearing((it.windDirectionDeg + 180) % 360) }
+        ?: "WSW"
+    val precipMm = focusedMarker?.precipitationMm ?: 0.0
     val precipPct = ((activeStep?.relativePrecipitationIntensity ?: 0.45f) * 100f).roundToInt().coerceIn(5, 100)
 
     Surface(
@@ -1796,10 +2100,11 @@ private fun GlobalWindAndPrecipitationTelemetryBar(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "Wind Pattern: %.0f km/h %s • %s",
+                            "Wind: %.0f km/h %s • %s • Precip %.1f mm/h",
                             peakWindKph,
                             compassDir,
-                            beaufort
+                            beaufort,
+                            precipMm
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -1808,10 +2113,10 @@ private fun GlobalWindAndPrecipitationTelemetryBar(
                     )
                     Text(
                         text = buildString {
-                            append("Precipitation Core: $precipPct% intensity")
-                            append(" • ${windStreamlines.size} active wind streamlines")
+                            append("$selectedRegionsCount global regions • Radar intensity $precipPct%")
+                            append(" • ${windStreamlines.size} wind vectors")
                             if (autoUpdateEnabled) {
-                                append(" • Auto-Sync Live (${WorldClockFormatter.relativeTime(manifestFetchedAtMillis)})")
+                                append(" • Live (${WorldClockFormatter.relativeTime(manifestFetchedAtMillis)})")
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,

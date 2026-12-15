@@ -118,7 +118,15 @@ fun GlobalMarketAndOverlapFinderCard(
         AutoIntelligenceSuiteRepository.computeGoldenMeetingOverlap(activeCountry, pinnedClocks, nowMillis)
     }
     val bestSlot = remember(overlapSlots) {
-        overlapSlots.maxByOrNull { it.overlapScorePct } ?: overlapSlots.first()
+        overlapSlots.maxByOrNull { it.overlapScorePct }
+            ?: overlapSlots.firstOrNull()
+            ?: com.example.data.local.GoldenMeetingSlot(
+                utcHour = 13,
+                overlapScorePct = 70,
+                summaryLabel = "Global Overlap Window",
+                cityBreakdown = emptyList(),
+                isPrimeBusinessWindow = false
+            )
     }
     var selectedUtcHour by remember(bestSlot.utcHour) { mutableIntStateOf(bestSlot.utcHour) }
     val inspectedSlot = overlapSlots.getOrElse(selectedUtcHour.coerceIn(0, 23)) { bestSlot }
@@ -382,7 +390,17 @@ fun SevereWeatherRadarAndBioComfortCard(
     }
 
     val activeFrame = bioReport.hourlyRadarFrames.getOrElse(selectedFrameIdx.coerceIn(0, 23)) {
-        bioReport.hourlyRadarFrames.first()
+        bioReport.hourlyRadarFrames.firstOrNull()
+            ?: com.example.data.local.HourlyRadarFrame(
+                hourOffset = 0,
+                timeLabel = "Now",
+                tempCelsius = 20.0,
+                windKph = 12.0,
+                windBearingDeg = 240,
+                pressureHpa = 1013,
+                precipProbabilityPct = 10,
+                radarIntensity = 0.1f
+            )
     }
     val uhdProfile = LocalUhdDisplayProfile.current
 
@@ -717,7 +735,7 @@ fun MultiCountryStoryComparisonAndTimelineCard(
             .map { CountryCatalog.byCode(it) }
     }
     var compareCountry by remember(activeCountry.code) {
-        mutableStateOf(compareCandidates.first())
+        mutableStateOf(compareCandidates.firstOrNull() ?: CountryCatalog.byCode("US"))
     }
     var showTimelineTab by remember { mutableStateOf(false) }
 
@@ -965,7 +983,9 @@ fun OfflineAudioWalkingTourCard(
         AutoIntelligenceSuiteRepository.buildWalkingTourForCountry(activeCountry)
     }
     var selectedStopNumber by remember(activeCountry.code) { mutableIntStateOf(1) }
-    val currentStop = tour.stops.firstOrNull { it.stopNumber == selectedStopNumber } ?: tour.stops.first()
+    val currentStop = tour.stops.firstOrNull { it.stopNumber == selectedStopNumber }
+        ?: tour.stops.firstOrNull()
+        ?: return
     val stopKey = "${activeCountry.code}_${currentStop.stopNumber}"
     val isStopVisited = stopKey in completedStops
 

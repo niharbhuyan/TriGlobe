@@ -25,18 +25,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -85,6 +89,7 @@ import com.example.ui.theme.MeridianDeepNavy
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AiTextUiState
+import com.example.ui.viewmodel.AudioBriefingUiState
 import com.example.util.AudioBriefingRadioController
 import com.example.util.QuadrupleCityTarget
 import com.example.util.RadioTrackItem
@@ -109,11 +114,23 @@ fun AudioBriefingRadioBar(
     briefingState: AiTextUiState,
     articles: List<CachedArticleEntity>,
     languageCode: String,
+    audioBriefingState: AudioBriefingUiState = AudioBriefingUiState.Idle,
+    customizedTopics: List<String> = emptyList(),
+    onGenerateAiAudioBriefing: () -> Unit = {},
+    onOpenCustomizeTopics: () -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
     var isPreparingAnchor by remember { mutableStateOf(false) }
+    var showChaptersTranscript by remember(audioBriefingState) {
+        mutableStateOf(audioBriefingState is AudioBriefingUiState.Ready)
+    }
+
+    val isLoadingAiAudio = audioBriefingState is AudioBriefingUiState.Loading
+    val readyAudioBriefing = (audioBriefingState as? AudioBriefingUiState.Ready)?.briefing
+    val activeTracks = radioController.playlistTracks
+    val activeSpeedLabel = String.format(Locale.US, "%.2gx", radioController.playbackSpeed)
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -161,7 +178,7 @@ fun AudioBriefingRadioBar(
                     ) {
                         Icon(
                             imageVector = if (radioController.isPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Radio,
-                            contentDescription = "TriGlobe Audio News Radio",
+                            contentDescription = "TriGlobe AI Audio Daily Briefing",
                             tint = if (radioController.isPlaying) MeridianEmeraldAccent else MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .padding(10.dp)
@@ -171,12 +188,19 @@ fun AudioBriefingRadioBar(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (radioController.isPlaying) {
-                                "ON AIR • TRIGLOBE AUDIO RADIO"
-                            } else if (isPreparingAnchor) {
-                                "PREPARING AI MORNING ANCHOR…"
-                            } else {
-                                "HANDS-FREE AUDIO NEWS RADIO"
+                            text = when {
+                                radioController.isPlaying && radioController.isPaused ->
+                                    "PAUSED • SEGMENT ${radioController.currentTrackIndex + 1}/${radioController.totalTracks.coerceAtLeast(1)} • $activeSpeedLabel"
+                                radioController.isPlaying ->
+                                    "ON AIR • SEGMENT ${radioController.currentTrackIndex + 1}/${radioController.totalTracks.coerceAtLeast(1)} • $activeSpeedLabel"
+                                isLoadingAiAudio ->
+                                    "SUMMARIZING CUSTOMIZED HEADLINES VIA FIREBASE AI…"
+                                isPreparingAnchor ->
+                                    "PREPARING AI MORNING ANCHOR…"
+                                readyAudioBriefing != null ->
+                                    "AI AUDIO DAILY BRIEFING READY • ${readyAudioBriefing.segments.size} STORIES"
+                                else ->
+                                    "AI AUDIO DAILY BRIEFING & TTS RADIO"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (radioController.isPlaying) MeridianEmeraldAccent else MaterialTheme.colorScheme.primary
@@ -184,8 +208,10 @@ fun AudioBriefingRadioBar(
                         Text(
                             text = if (radioController.isPlaying && radioController.currentTrackTitle.isNotBlank()) {
                                 radioController.currentTrackTitle
+                            } else if (readyAudioBriefing != null) {
+                                "Tailored for $cityName, $countryName (${readyAudioBriefing.customizedTopics.take(3).joinToString(", ")})"
                             } else {
-                                "Listen to $cityName sky report, AI Morning Anchor & top ${articles.size.coerceAtMost(5)} stories aloud"
+                                "Firebase AI summarizes your top customized world news in $cityName & reads them aloud"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (radioController.isPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
@@ -194,12 +220,119 @@ fun AudioBriefingRadioBar(
                         )
                     }
                 }
+            }
 
-                if (radioController.isPlaying) {
+            // Active Customized Topics Strip
+            if (customizedTopics.isNotEmpty() || !radioController.isPlaying) {
+                val activeTopicsList = (readyAudioBriefing?.customizedTopics ?: customizedTopics)
+                    .ifEmpty { listOf("World", "Technology", "Finance", "Environment") }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("audio_briefing_topics_row")
+                ) {
+                    item {
+                        AssistChip(
+                            onClick = onOpenCustomizeTopics,
+                            leadingIcon = { Icon(Icons.Filled.Tune, null, Modifier.size(14.dp)) },
+                            label = { Text("Topics") },
+                            modifier = Modifier.testTag("audio_briefing_customize_topics_chip")
+                        )
+                    }
+                    items(activeTopicsList.take(5), key = { it }) { topic ->
+                        Surface(
+                            color = if (radioController.isPlaying) {
+                                Color.White.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "#$topic",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (radioController.isPlaying) Color(0xFFE2E8F0) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLoadingAiAudio) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .testTag("audio_briefing_loading_bar")
+                )
+            }
+
+            if (audioBriefingState is AudioBriefingUiState.Error) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("audio_briefing_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = audioBriefingState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = onGenerateAiAudioBriefing) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+
+            if (radioController.isPlaying) {
+                // Dedicated full-width ON-AIR transport controls bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        IconButton(
+                            onClick = { radioController.skipToPrevious() },
+                            enabled = radioController.currentTrackIndex > 0,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("radio_prev_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipPrevious,
+                                contentDescription = "Previous story",
+                                tint = if (radioController.currentTrackIndex > 0) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
+                        }
+                        IconButton(
+                            onClick = { radioController.togglePauseResume() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("radio_pause_resume_button")
+                        ) {
+                            Icon(
+                                imageVector = if (radioController.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                contentDescription = if (radioController.isPaused) "Resume audio briefing" else "Pause audio briefing",
+                                tint = MeridianGoldAccent
+                            )
+                        }
                         IconButton(
                             onClick = { radioController.skipToNext() },
                             modifier = Modifier
@@ -212,27 +345,101 @@ fun AudioBriefingRadioBar(
                                 tint = Color.White
                             )
                         }
-                        FilledTonalButton(
-                            onClick = { radioController.stop() },
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("radio_stop_button")
-                        ) {
-                            Icon(Icons.Filled.Stop, contentDescription = "Stop radio", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop", style = MaterialTheme.typography.labelMedium)
-                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = { radioController.stop() },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("radio_stop_button")
+                    ) {
+                        Icon(Icons.Filled.Stop, contentDescription = "Stop radio", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Stop", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-            }
 
-            if (!radioController.isPlaying) {
+                // Playback Speed Controls & Progress while ON AIR
+                val speedRates = listOf(0.85f to "0.85x", 1.0f to "1.0x", 1.25f to "1.25x", 1.5f to "1.5x")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Speed:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                    speedRates.forEach { (rate, label) ->
+                        val isSelectedSpeed = abs(radioController.playbackSpeed - rate) < 0.05f
+                        FilterChip(
+                            selected = isSelectedSpeed,
+                            onClick = { radioController.setSpeechSpeed(rate) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("radio_speed_chip_${label}")
+                        )
+                    }
+                }
+            } else {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Button(
+                        onClick = {
+                            if (readyAudioBriefing != null) {
+                                val tracks = readyAudioBriefing.toRadioTracks()
+                                if (tracks.isNotEmpty()) {
+                                    radioController.startPlaylist(tracks, languageCode)
+                                } else {
+                                    onGenerateAiAudioBriefing()
+                                }
+                            } else {
+                                onGenerateAiAudioBriefing()
+                            }
+                        },
+                        enabled = !isLoadingAiAudio,
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("radio_ai_audio_briefing_button")
+                    ) {
+                        if (isLoadingAiAudio) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Summarizing…", style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = "Play Firebase AI Audio Daily Briefing", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (readyAudioBriefing != null) "Play AI Briefing" else "AI Audio Briefing",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    if (readyAudioBriefing != null) {
+                        OutlinedButton(
+                            onClick = onGenerateAiAudioBriefing,
+                            enabled = !isLoadingAiAudio,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("radio_ai_regenerate_button")
+                        ) {
+                            Text("Refresh AI Script", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
                     FilledTonalButton(
                         onClick = {
                             val tracks = mutableListOf<RadioTrackItem>()
@@ -245,7 +452,8 @@ fun AudioBriefingRadioBar(
                                     id = "weather_intro",
                                     title = "Sky Report • $cityName, $countryName",
                                     spokenScript = "Welcome to TriGlobe Audio Radio for $cityName, $countryName. " +
-                                        "Current sky telemetry shows $tempLabel with $condLabel. "
+                                        "Current sky telemetry shows $tempLabel with $condLabel. ",
+                                    topicBadge = "Sky"
                                 )
                             )
                             val briefingText = when (briefingState) {
@@ -258,7 +466,8 @@ fun AudioBriefingRadioBar(
                                     RadioTrackItem(
                                         id = "ai_briefing",
                                         title = "Daily AI Executive Briefing",
-                                        spokenScript = "Daily Executive Briefing: $briefingText"
+                                        spokenScript = "Daily Executive Briefing: $briefingText",
+                                        topicBadge = "Digest"
                                     )
                                 )
                             }
@@ -267,7 +476,8 @@ fun AudioBriefingRadioBar(
                                     RadioTrackItem(
                                         id = art.id,
                                         title = "Headline ${idx + 1}: ${art.title}",
-                                        spokenScript = "Story ${idx + 1}, from ${art.sourceName} in ${art.category}. ${art.title}. ${art.summary}"
+                                        spokenScript = "Story ${idx + 1}, from ${art.sourceName} in ${art.category}. ${art.title}. ${art.summary}",
+                                        topicBadge = art.category
                                     )
                                 )
                             }
@@ -324,6 +534,99 @@ fun AudioBriefingRadioBar(
                             Icon(Icons.Filled.RecordVoiceOver, contentDescription = "Play AI Morning Anchor briefing", modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("AI Morning Anchor", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // Expandable AI Audio Chapters & Spoken Script List (interactive chapter jumping)
+            val chaptersToShow = if (activeTracks.isNotEmpty()) activeTracks else readyAudioBriefing?.toRadioTracks().orEmpty()
+            if (chaptersToShow.isNotEmpty() && (readyAudioBriefing != null || radioController.isPlaying)) {
+                HorizontalDivider(
+                    color = if (radioController.isPlaying) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Audio Briefing Chapters (${chaptersToShow.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (radioController.isPlaying) Color(0xFF93C5FD) else MaterialTheme.colorScheme.primary
+                    )
+                    TextButton(
+                        onClick = { showChaptersTranscript = !showChaptersTranscript },
+                        modifier = Modifier.testTag("audio_briefing_toggle_chapters")
+                    ) {
+                        Text(if (showChaptersTranscript) "Hide Script" else "Show Script")
+                    }
+                }
+
+                AnimatedVisibility(visible = showChaptersTranscript) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("audio_briefing_chapters_panel")
+                    ) {
+                        chaptersToShow.forEachIndexed { idx, track ->
+                            val isCurrent = radioController.isPlaying && radioController.currentTrackIndex == idx
+                            Surface(
+                                color = when {
+                                    isCurrent -> MeridianEmeraldAccent.copy(alpha = 0.22f)
+                                    radioController.isPlaying -> Color.White.copy(alpha = 0.08f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (radioController.playlistTracks.isEmpty()) {
+                                            radioController.startPlaylist(chaptersToShow, languageCode)
+                                        }
+                                        radioController.jumpToTrack(idx)
+                                    }
+                                    .testTag("audio_briefing_chapter_$idx")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = if (isCurrent) MeridianEmeraldAccent else TriGlobeSkyCyan.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = track.topicBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCurrent) MeridianDeepNavy else TriGlobeSkyCyan,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (radioController.isPlaying) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.spokenScript,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (radioController.isPlaying) Color(0xFFCBD5E1) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isCurrent) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.PlayArrow,
+                                        contentDescription = "Play chapter ${idx + 1}",
+                                        tint = if (isCurrent) MeridianEmeraldAccent else TriGlobeSkyCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

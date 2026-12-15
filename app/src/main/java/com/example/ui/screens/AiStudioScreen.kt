@@ -578,8 +578,8 @@ private fun VoiceAndVideoPane(
                     Text(if (isRecording) "Stop & Transcribe Audio" else "Record Voice Clip")
                 }
 
-                if (!recorderError.isNullOrBlank()) {
-                    Text(recorderError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                recorderError?.takeIf { it.isNotBlank() }?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
 
                 RenderAiResultBox(audioState, "Transcribing audio with Gemini…")

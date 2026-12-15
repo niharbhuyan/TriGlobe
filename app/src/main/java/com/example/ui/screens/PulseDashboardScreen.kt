@@ -89,6 +89,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -124,6 +125,7 @@ import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
 import com.example.ui.components.ArticlePollCard
 import com.example.ui.components.AudioBriefingRadioBar
+import com.example.ui.components.DualCountryNewsPerspectiveCard
 import com.example.ui.components.GroundedSourcesStrip
 import com.example.ui.components.KeywordWatchlistCard
 import com.example.ui.components.SkySolarAndSevenDayCard
@@ -138,7 +140,9 @@ import com.example.ui.theme.MeridianDeepNavy
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AiTextUiState
+import com.example.ui.viewmodel.AudioBriefingUiState
 import com.example.ui.viewmodel.DashboardFilterState
+import com.example.ui.viewmodel.DualCountryPerspectiveUiState
 import com.example.util.LocalUhdDisplayProfile
 import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
@@ -172,7 +176,9 @@ fun PulseDashboardScreen(
     onOpenAccountSettings: () -> Unit,
     onSelectCountry: (String) -> Unit,
     onSelectState: (String) -> Unit,
+    onSelectDistrict: (String) -> Unit = {},
     onSelectCountryAndState: (String, String) -> Unit,
+    onSelectRegion: (String, String, String) -> Unit = { c, s, _ -> onSelectCountryAndState(c, s) },
     onAutoDetectLocation: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -196,7 +202,11 @@ fun PulseDashboardScreen(
     onSaveCustomNewsFeed: (List<String>) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)? = null,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
-    onGenerateWeatherInsight: (Boolean) -> Unit = {}
+    onGenerateWeatherInsight: (Boolean) -> Unit = {},
+    audioBriefingState: AudioBriefingUiState = AudioBriefingUiState.Idle,
+    onGenerateCustomizedAudioBriefing: () -> Unit = {},
+    perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val activeArticle = selectedArticle?.let { sel ->
@@ -235,7 +245,9 @@ fun PulseDashboardScreen(
                     onOpenAccountSettings = onOpenAccountSettings,
                     onSelectCountry = onSelectCountry,
                     onSelectState = onSelectState,
+                    onSelectDistrict = onSelectDistrict,
                     onSelectCountryAndState = onSelectCountryAndState,
+                    onSelectRegion = onSelectRegion,
                     onAutoDetectLocation = onAutoDetectLocation,
                     onSelectCategory = onSelectCategory,
                     onSearchQueryChange = onSearchQueryChange,
@@ -255,7 +267,11 @@ fun PulseDashboardScreen(
                     onSaveCustomNewsFeed = onSaveCustomNewsFeed,
                     onBuildMorningAnchorScript = onBuildMorningAnchorScript,
                     weatherInsightState = weatherInsightState,
-                    onGenerateWeatherInsight = onGenerateWeatherInsight
+                    onGenerateWeatherInsight = onGenerateWeatherInsight,
+                    audioBriefingState = audioBriefingState,
+                    onGenerateCustomizedAudioBriefing = onGenerateCustomizedAudioBriefing,
+                    perspectiveState = perspectiveState,
+                    onCompareDualCountryPerspective = onCompareDualCountryPerspective
                 )
             }
             Surface(
@@ -319,7 +335,9 @@ fun PulseDashboardScreen(
             onOpenAccountSettings = onOpenAccountSettings,
             onSelectCountry = onSelectCountry,
             onSelectState = onSelectState,
+            onSelectDistrict = onSelectDistrict,
             onSelectCountryAndState = onSelectCountryAndState,
+            onSelectRegion = onSelectRegion,
             onAutoDetectLocation = onAutoDetectLocation,
             onSelectCategory = onSelectCategory,
             onSearchQueryChange = onSearchQueryChange,
@@ -339,7 +357,11 @@ fun PulseDashboardScreen(
             onSaveCustomNewsFeed = onSaveCustomNewsFeed,
             onBuildMorningAnchorScript = onBuildMorningAnchorScript,
             weatherInsightState = weatherInsightState,
-            onGenerateWeatherInsight = onGenerateWeatherInsight
+            onGenerateWeatherInsight = onGenerateWeatherInsight,
+            audioBriefingState = audioBriefingState,
+            onGenerateCustomizedAudioBriefing = onGenerateCustomizedAudioBriefing,
+            perspectiveState = perspectiveState,
+            onCompareDualCountryPerspective = onCompareDualCountryPerspective
         )
 
         if (activeArticle != null) {
@@ -390,7 +412,9 @@ private fun DashboardFeedColumn(
     onOpenAccountSettings: () -> Unit,
     onSelectCountry: (String) -> Unit,
     onSelectState: (String) -> Unit,
+    onSelectDistrict: (String) -> Unit = {},
     onSelectCountryAndState: (String, String) -> Unit,
+    onSelectRegion: (String, String, String) -> Unit = { c, s, _ -> onSelectCountryAndState(c, s) },
     onAutoDetectLocation: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -410,21 +434,63 @@ private fun DashboardFeedColumn(
     onSaveCustomNewsFeed: (List<String>) -> Unit = {},
     onBuildMorningAnchorScript: (suspend () -> String)?,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
-    onGenerateWeatherInsight: (Boolean) -> Unit = {}
+    onGenerateWeatherInsight: (Boolean) -> Unit = {},
+    audioBriefingState: AudioBriefingUiState = AudioBriefingUiState.Idle,
+    onGenerateCustomizedAudioBriefing: () -> Unit = {},
+    perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
+    var autoPlayOnAudioBriefingReady by remember { mutableStateOf(false) }
+    val customizedAudioTopics = remember(
+        settings.preferredNewsCategoriesCsv,
+        settings.watchlistKeywordsCsv,
+        filterState.selectedCategory
+    ) {
+        com.example.data.ai.GeminiNewsWeatherRepository.resolveActiveTopics(
+            preferredCategories = settings.preferredNewsCategories(),
+            watchlistKeywords = settings.watchlistKeywords(),
+            activeCategory = filterState.selectedCategory
+        )
+    }
+    LaunchedEffect(audioBriefingState) {
+        when (audioBriefingState) {
+            is AudioBriefingUiState.Ready -> {
+                if (autoPlayOnAudioBriefingReady) {
+                    val tracks = audioBriefingState.briefing.toRadioTracks()
+                    if (tracks.isNotEmpty()) {
+                        audioRadio.startPlaylist(tracks, settings.languageCode)
+                    }
+                    autoPlayOnAudioBriefingReady = false
+                }
+            }
+            is AudioBriefingUiState.Error -> {
+                autoPlayOnAudioBriefingReady = false
+            }
+            else -> Unit
+        }
+    }
     val activeCountry = CountryCatalog.resolveRegionTarget(
         countryCode = filterState.selectedCountryCode,
-        stateName = filterState.selectedStateName
+        stateName = filterState.selectedStateName,
+        districtOrCityName = filterState.selectedDistrictName
     )
     val statesForCountry = remember(filterState.selectedCountryCode) {
         CountryCatalog.statesForCountry(filterState.selectedCountryCode)
+    }
+    val districtsForSelection = remember(filterState.selectedCountryCode, filterState.selectedStateName) {
+        if (filterState.selectedStateName.isNotBlank()) {
+            CountryCatalog.districtsForState(filterState.selectedCountryCode, filterState.selectedStateName)
+        } else {
+            CountryCatalog.districtsForCountry(filterState.selectedCountryCode)
+        }
     }
     val preferredCategories = remember(settings.preferredNewsCategoriesCsv) {
         settings.preferredNewsCategories()
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
+    var directoryInitialTab by remember { mutableStateOf(0) }
     var showWorldAzAtlas by remember { mutableStateOf(false) }
     var showCustomizeFeedDialog by remember { mutableStateOf(false) }
     var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
@@ -437,7 +503,10 @@ private fun DashboardFeedColumn(
         CountryStateDirectoryDialog(
             selectedCountryCode = filterState.selectedCountryCode,
             selectedStateName = filterState.selectedStateName,
+            selectedDistrictName = filterState.selectedDistrictName,
+            initialTab = directoryInitialTab,
             onSelectCountryAndState = onSelectCountryAndState,
+            onSelectRegion = onSelectRegion,
             onAutoDetectClick = onAutoDetectLocation,
             onDismiss = { showDirectoryDialog = false }
         )
@@ -517,7 +586,8 @@ private fun DashboardFeedColumn(
                             "Sky & Clock" to 3,
                             "7-Day & AQI" to 5,
                             "AI Briefing" to 6,
-                            "Decision Rubric" to 7
+                            "Decision Rubric" to 7,
+                            "Perspectives" to 16
                         )
                         items(jumpTargets, key = { it.first }) { (label, targetIndex) ->
                             AssistChip(
@@ -563,7 +633,7 @@ private fun DashboardFeedColumn(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "ACTIVE REGION & STATE RADAR",
+                            text = "ACTIVE REGION, STATE & DISTRICT RADAR",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.semantics { heading() }
@@ -573,6 +643,9 @@ private fun DashboardFeedColumn(
                                 append("${activeCountry.flagEmoji} ${activeCountry.name}")
                                 if (filterState.selectedStateName.isNotBlank()) {
                                     append(" • ${filterState.selectedStateName}")
+                                }
+                                if (filterState.selectedDistrictName.isNotBlank()) {
+                                    append(" • ${filterState.selectedDistrictName}")
                                 }
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -603,7 +676,10 @@ private fun DashboardFeedColumn(
 
                         item {
                             AssistChip(
-                                onClick = { showDirectoryDialog = true },
+                                onClick = {
+                                    directoryInitialTab = 0
+                                    showDirectoryDialog = true
+                                },
                                 leadingIcon = {
                                     Icon(Icons.Filled.Public, contentDescription = "Browse directory", modifier = Modifier.size(15.dp))
                                 },
@@ -611,6 +687,22 @@ private fun DashboardFeedColumn(
                                     Text("All ${CountryCatalog.countries.size}")
                                 },
                                 modifier = Modifier.testTag("open_country_state_directory_chip")
+                            )
+                        }
+
+                        item {
+                            AssistChip(
+                                onClick = {
+                                    directoryInitialTab = 2
+                                    showDirectoryDialog = true
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.LocationCity, contentDescription = "Browse districts and cities", modifier = Modifier.size(15.dp))
+                                },
+                                label = {
+                                    Text("Districts & Cities (${districtsForSelection.size})")
+                                },
+                                modifier = Modifier.testTag("open_district_city_directory_chip")
                             )
                         }
 
@@ -687,6 +779,54 @@ private fun DashboardFeedColumn(
                                 label = { Text("${state.name} (${state.capitalCity})") },
                                 modifier = Modifier.testTag("state_chip_${state.code}")
                             )
+                        }
+                    }
+
+                    // Districts & Cities Strip for the selected State (or Country)
+                    val previewDistricts = remember(districtsForSelection) { districtsForSelection.take(50) }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("district_selector_row")
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = filterState.selectedDistrictName.isBlank(),
+                                onClick = { onSelectDistrict("") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                                },
+                                label = {
+                                    Text(
+                                        if (filterState.selectedStateName.isNotBlank()) {
+                                            "All ${filterState.selectedStateName} Districts/Cities"
+                                        } else {
+                                            "All Districts & Cities"
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.testTag("district_chip_all")
+                            )
+                        }
+                        items(previewDistricts, key = { it.code }) { dist ->
+                            val selected = dist.name.equals(filterState.selectedDistrictName, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectDistrict(dist.name) },
+                                label = { Text("${dist.name} • ${dist.kind}") },
+                                modifier = Modifier.testTag("district_chip_${dist.code}")
+                            )
+                        }
+                        if (districtsForSelection.size > 50) {
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        directoryInitialTab = 2
+                                        showDirectoryDialog = true
+                                    },
+                                    label = { Text("+${districtsForSelection.size - 50} More…") },
+                                    modifier = Modifier.testTag("district_chip_more")
+                                )
+                            }
                         }
                     }
                 }
@@ -783,6 +923,13 @@ private fun DashboardFeedColumn(
                 briefingState = dailyBriefingState,
                 articles = articles,
                 languageCode = settings.languageCode,
+                audioBriefingState = audioBriefingState,
+                customizedTopics = customizedAudioTopics,
+                onGenerateAiAudioBriefing = {
+                    autoPlayOnAudioBriefingReady = true
+                    onGenerateCustomizedAudioBriefing()
+                },
+                onOpenCustomizeTopics = { showCustomizeFeedDialog = true },
                 onBuildMorningAnchorScript = onBuildMorningAnchorScript
             )
         }
@@ -936,6 +1083,16 @@ private fun DashboardFeedColumn(
                 onOpenArticleById = { targetId ->
                     articles.firstOrNull { it.id == targetId }?.let(onOpenArticle)
                 }
+            )
+        }
+
+        // 5d. Live Firebase AI Dual-Country News Perspective Comparator
+        item {
+            DualCountryNewsPerspectiveCard(
+                activeCountry = activeCountry,
+                perspectiveState = perspectiveState,
+                isOnline = isOnline,
+                onCompareCountries = onCompareDualCountryPerspective
             )
         }
 
@@ -1986,7 +2143,11 @@ private fun EditorialArticleCard(
             .testTag("article_card_${article.id}")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+            val imageContext = LocalContext.current
+            val isImageCached = remember(article.imageUrl, isOnline) {
+                com.example.data.remote.CoilCacheProvider.isImageCachedOnDisk(imageContext, article.imageUrl)
+            }
+            if (!article.imageUrl.isNullOrBlank() && (!dataSaverMode || isImageCached)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1995,7 +2156,13 @@ private fun EditorialArticleCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     AsyncImage(
-                        model = article.imageUrl,
+                        model = com.example.data.remote.CoilCacheProvider.buildOfflineAwareImageRequest(
+                            context = imageContext,
+                            imageUrl = article.imageUrl,
+                            isOnline = isOnline,
+                            dataSaverMode = dataSaverMode,
+                            originalSize = uhdProfile.uhd4kEnabled && !dataSaverMode
+                        ),
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         filterQuality = uhdProfile.imageFilterQuality,

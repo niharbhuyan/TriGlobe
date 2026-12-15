@@ -101,6 +101,12 @@ class ControlViewModel(
     private val _totpStepUpVerified = MutableStateFlow(false)
     val totpStepUpVerified: StateFlow<Boolean> = _totpStepUpVerified.asStateFlow()
 
+    private val _cloudSyncLocked = MutableStateFlow(false)
+    val cloudSyncLocked: StateFlow<Boolean> = _cloudSyncLocked.asStateFlow()
+
+    @Volatile
+    private var profileSyncStarted = false
+
     val rbacRole: StateFlow<RbacRole> = combine(
         _isAdmin,
         _biometricUnlocked,
@@ -152,13 +158,20 @@ class ControlViewModel(
 
     init {
         if (isSignedIn) {
-            syncInitialProfileFromCloud()
+            viewModelScope.launch {
+                val local = prefsRepo.settingsFlow.first()
+                if (!local.biometricLockEnabled && !_cloudSyncLocked.value) {
+                    syncInitialProfileFromCloud()
+                }
+            }
             observeAnalyticsStream()
             verifyAdminRole()
         }
     }
 
     private fun syncInitialProfileFromCloud() {
+        if (profileSyncStarted || _cloudSyncLocked.value || !isSignedIn) return
+        profileSyncStarted = true
         viewModelScope.launch {
             val local = prefsRepo.settingsFlow.first()
             val pendingProfiles = outboxManager.getPendingUpsertEntityIds(
@@ -224,7 +237,8 @@ class ControlViewModel(
                 fxAlertsEnabled = decryptedEnvelope?.fxAlertsEnabled ?: current.fxAlertsEnabled,
                 travelRemindersEnabled = decryptedEnvelope?.travelRemindersEnabled ?: current.travelRemindersEnabled,
                 preferredNewsCategoriesCsv = decryptedEnvelope?.preferredNewsCategoriesCsv
-                    ?: current.preferredNewsCategoriesCsv
+                    ?: current.preferredNewsCategoriesCsv,
+                preferredDistrict = decryptedEnvelope?.preferredDistrict ?: current.preferredDistrict
             )
         }
     }
@@ -232,6 +246,11 @@ class ControlViewModel(
     fun syncPreferencesToCloudNow(onResult: ((Boolean) -> Unit)? = null) {
         if (!isSignedIn) {
             _statusBanner.value = "Sign in with Google first to sync preferences across devices."
+            onResult?.invoke(false)
+            return
+        }
+        if (_cloudSyncLocked.value) {
+            _statusBanner.value = "Verify fingerprint, face, or MFA to unlock cloud profile sync."
             onResult?.invoke(false)
             return
         }
@@ -329,6 +348,30 @@ class ControlViewModel(
         _totpStepUpVerified.value = verified
     }
 
+    fun setCloudSyncLocked(locked: Boolean) {
+        val wasLocked = _cloudSyncLocked.value
+        _cloudSyncLocked.value = locked
+        if (!locked && isSignedIn) {
+            if (!profileSyncStarted) {
+                syncInitialProfileFromCloud()
+            } else if (wasLocked) {
+                viewModelScope.launch {
+                    val pendingProfiles = outboxManager.getPendingUpsertEntityIds(
+                        ownerUid = currentUserId,
+                        entityType = com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE
+                    )
+                    if (pendingProfiles.isNotEmpty()) {
+                        val current = prefsRepo.settingsFlow.first()
+                        if (cloudSync.ensureAndSyncProfile(current).isSuccess) {
+                            outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
+                            prefsRepo.recordLastSync()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun showStatus(message: String) {
         _statusBanner.value = message
     }
@@ -339,6 +382,7 @@ class ControlViewModel(
 
     fun clearRoomDatabaseCache(
         includeBookmarks: Boolean = false,
+        includeMediaCache: Boolean = includeBookmarks,
         onCompleted: ((RoomCacheClearSummary) -> Unit)? = null
     ) {
         if (_isClearingCache.value) return
@@ -354,6 +398,9 @@ class ControlViewModel(
                     val baseClear = offlineRepo.clearCachedNewsAndWeather(includeBookmarks = includeBookmarks)
                     val digestsCleared = db.meridianDao().clearAllDailyNewsDigests()
                     val evalsCleared = db.meridianDao().clearAllDecisionEvaluations()
+                    if (includeMediaCache) {
+                        com.example.data.remote.CoilCacheProvider.clearAllMediaCache(appContext)
+                    }
                     RoomCacheClearSummary(
                         articlesCleared = baseClear.articlesCleared,
                         weatherCleared = baseClear.weatherCleared,
@@ -365,7 +412,7 @@ class ControlViewModel(
             _isClearingCache.value = false
             result.fold(
                 onSuccess = { summary ->
-                    val message = if (summary.totalCleared == 0) {
+                    val message = if (summary.totalCleared == 0 && !includeMediaCache) {
                         "Room database cache is already clean."
                     } else {
                         buildString {
@@ -378,6 +425,9 @@ class ControlViewModel(
                             append(" digest & ")
                             append(summary.evaluationsCleared)
                             append(" rubric rows from Room.")
+                            if (includeMediaCache) {
+                                append(" Media disk cache cleared.")
+                            }
                             if (!includeBookmarks) {
                                 append(" Bookmarks preserved.")
                             }
@@ -394,6 +444,28 @@ class ControlViewModel(
                     _statusBanner.value = errorMsg
                 }
             )
+        }
+    }
+
+    fun clearMediaDiskCache(onCompleted: () -> Unit = {}) {
+        if (_isClearingCache.value) return
+        viewModelScope.launch {
+            _isClearingCache.value = true
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.example.data.remote.CoilCacheProvider.clearAllMediaCache(appContext)
+                }
+            }.onSuccess {
+                val msg = "Cleared offline image & media disk cache."
+                _lastCacheClearMessage.value = msg
+                _statusBanner.value = msg
+                onCompleted()
+            }.onFailure { err ->
+                val errorMsg = "Failed to clear media cache: ${err.localizedMessage ?: "Unknown error"}"
+                _lastCacheClearMessage.value = errorMsg
+                _statusBanner.value = errorMsg
+            }
+            _isClearingCache.value = false
         }
     }
 
@@ -416,12 +488,16 @@ class ControlViewModel(
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
             if (isSignedIn) {
                 outboxManager.enqueueProfileSync(currentUserId)
-                val syncResult = cloudSync.ensureAndSyncProfile(updated)
-                if (syncResult.isSuccess) {
-                    outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
-                    _statusBanner.value = "Preferences encrypted & synced to cloud."
+                if (_cloudSyncLocked.value) {
+                    _statusBanner.value = "Saved locally — unlock biometrics or MFA to sync profile changes."
                 } else {
-                    _statusBanner.value = "Saved locally — queued to sync when online."
+                    val syncResult = cloudSync.ensureAndSyncProfile(updated)
+                    if (syncResult.isSuccess) {
+                        outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_PROFILE}:$currentUserId")
+                        _statusBanner.value = "Preferences encrypted & synced to cloud."
+                    } else {
+                        _statusBanner.value = "Saved locally — queued to sync when online."
+                    }
                 }
             } else {
                 _statusBanner.value = "Saved locally. Sign in with Google to sync across devices."
@@ -476,7 +552,7 @@ class ControlViewModel(
     }
 
     fun exportPdf(context: Context, bookmarks: List<CachedArticleEntity>) {
-        val userName = Firebase.auth.currentUser?.displayName ?: "TriGlobe Reader"
+        val userName = runCatching { Firebase.auth.currentUser?.displayName }.getOrNull() ?: "TriGlobe Reader"
         val res = ReportExporter.exportPdfAndShare(
             context = context,
             userName = userName,

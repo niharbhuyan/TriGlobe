@@ -25,6 +25,7 @@ private const val AUDIT_AAD = "prefs_audit_v2"
 data class UserSettingsState(
     val preferredCountry: String = "US",
     val preferredState: String = "",
+    val preferredDistrict: String = "",
     val autoDetectLocation: Boolean = true,
     val languageCode: String = "en",
     val themeMode: String = "SYSTEM",
@@ -62,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val PREFERRED_COUNTRY = stringPreferencesKey("preferred_country")
         val PREFERRED_STATE = stringPreferencesKey("preferred_state")
+        val PREFERRED_DISTRICT = stringPreferencesKey("preferred_district")
         val AUTO_DETECT_LOCATION = booleanPreferencesKey("auto_detect_location")
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -98,6 +100,7 @@ class PreferencesRepository(private val context: Context) {
         ) ?: UserSettingsState(
             preferredCountry = prefs[Keys.PREFERRED_COUNTRY] ?: "US",
             preferredState = prefs[Keys.PREFERRED_STATE] ?: "",
+            preferredDistrict = prefs[Keys.PREFERRED_DISTRICT] ?: "",
             autoDetectLocation = prefs[Keys.AUTO_DETECT_LOCATION] ?: true,
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
             themeMode = prefs[Keys.THEME_MODE] ?: "SYSTEM",
@@ -140,6 +143,7 @@ class PreferencesRepository(private val context: Context) {
                 ?: UserSettingsState(
                     preferredCountry = prefs[Keys.PREFERRED_COUNTRY] ?: "US",
                     preferredState = prefs[Keys.PREFERRED_STATE] ?: "",
+                    preferredDistrict = prefs[Keys.PREFERRED_DISTRICT] ?: "",
                     autoDetectLocation = prefs[Keys.AUTO_DETECT_LOCATION] ?: true,
                     languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
                     themeMode = prefs[Keys.THEME_MODE] ?: "SYSTEM",
@@ -175,6 +179,7 @@ class PreferencesRepository(private val context: Context) {
 
             prefs[Keys.PREFERRED_COUNTRY] = updated.preferredCountry
             prefs[Keys.PREFERRED_STATE] = updated.preferredState
+            prefs[Keys.PREFERRED_DISTRICT] = updated.preferredDistrict
             prefs[Keys.AUTO_DETECT_LOCATION] = updated.autoDetectLocation
             prefs[Keys.LANGUAGE_CODE] = updated.languageCode
             prefs[Keys.THEME_MODE] = updated.themeMode
@@ -205,7 +210,7 @@ class PreferencesRepository(private val context: Context) {
 
             // Encrypt sync audit stamp via Android Keystore AES-256-GCM + AAD
             val encryptedStamp = BiometricSecurityManager.encryptWithAad(
-                "${updated.preferredCountry}|${updated.preferredState}|${updated.languageCode}|${System.currentTimeMillis()}",
+                "${updated.preferredCountry}|${updated.preferredState}|${updated.preferredDistrict}|${updated.languageCode}|${System.currentTimeMillis()}",
                 AUDIT_AAD
             )
             if (encryptedStamp.isNotEmpty()) {
@@ -224,6 +229,7 @@ class PreferencesRepository(private val context: Context) {
         return JSONObject().apply {
             put("preferredCountry", state.preferredCountry)
             put("preferredState", state.preferredState)
+            put("preferredDistrict", state.preferredDistrict)
             put("autoDetectLocation", state.autoDetectLocation)
             put("languageCode", state.languageCode)
             put("themeMode", state.themeMode)
@@ -254,6 +260,7 @@ class PreferencesRepository(private val context: Context) {
             UserSettingsState(
                 preferredCountry = obj.optString("preferredCountry", "US").ifBlank { "US" },
                 preferredState = obj.optString("preferredState", ""),
+                preferredDistrict = obj.optString("preferredDistrict", ""),
                 autoDetectLocation = obj.optBoolean("autoDetectLocation", true),
                 languageCode = obj.optString("languageCode", "en").ifBlank { "en" },
                 themeMode = obj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },

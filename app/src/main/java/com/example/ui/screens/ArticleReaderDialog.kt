@@ -349,7 +349,11 @@ fun ArticleReaderContent(
             }
         }
 
-        if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+        val readerContext = LocalContext.current
+        val isHeroImageCached = remember(article.imageUrl) {
+            com.example.data.remote.CoilCacheProvider.isImageCachedOnDisk(readerContext, article.imageUrl)
+        }
+        if (!article.imageUrl.isNullOrBlank() && (!dataSaverMode || isHeroImageCached)) {
             val uhdProfile = LocalUhdDisplayProfile.current
             var showZoomImage by remember(article.id) { mutableStateOf(false) }
 
@@ -361,7 +365,13 @@ fun ArticleReaderContent(
                     .clickable { showZoomImage = true }
             ) {
                 AsyncImage(
-                    model = article.imageUrl,
+                    model = com.example.data.remote.CoilCacheProvider.buildOfflineAwareImageRequest(
+                        context = readerContext,
+                        imageUrl = article.imageUrl,
+                        isOnline = isOnline,
+                        dataSaverMode = dataSaverMode,
+                        originalSize = uhdProfile.uhd4kEnabled && !dataSaverMode
+                    ),
                     contentDescription = article.title,
                     contentScale = ContentScale.Crop,
                     filterQuality = uhdProfile.imageFilterQuality,
@@ -402,6 +412,7 @@ fun ArticleReaderContent(
                     title = article.title,
                     subtitle = "${article.sourceName} • ${article.countryCode}",
                     imageModel = article.imageUrl,
+                    dataSaverMode = dataSaverMode,
                     onDismiss = { showZoomImage = false }
                 )
             }

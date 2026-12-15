@@ -291,11 +291,6 @@ private fun MeridianMainShell(
     )
     val secureAuthState by secureAuthVm.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(secureAuthState.biometricSessionVerified, secureAuthState.mfaStepUpVerified) {
-        controlVm.markBiometricUnlocked(secureAuthState.biometricSessionVerified)
-        controlVm.markTotpStepUpVerified(secureAuthState.mfaStepUpVerified)
-    }
-
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         secureAuthVm.refreshOnResume()
     }
@@ -330,15 +325,46 @@ private fun MeridianMainShell(
     val settings by controlVm.settings.collectAsStateWithLifecycle()
     val backgroundSyncState by controlVm.backgroundSyncStateLabel.collectAsStateWithLifecycle()
 
+    val isSecurityLocked = remember(
+        currentUser,
+        settings.biometricLockEnabled,
+        secureAuthState.biometricSessionVerified,
+        secureAuthState.mfaStepUpVerified,
+        secureAuthState.mfaProtectProfileAndSync,
+        secureAuthState.enrolledFactors
+    ) {
+        val bioGateLocked = settings.biometricLockEnabled &&
+            !(secureAuthState.biometricSessionVerified || secureAuthState.mfaStepUpVerified)
+        val mfaGateLocked = currentUser != null &&
+            secureAuthState.mfaProtectProfileAndSync &&
+            !secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
+        bioGateLocked || mfaGateLocked
+    }
+
+    LaunchedEffect(
+        isSecurityLocked,
+        secureAuthState.biometricSessionVerified,
+        secureAuthState.mfaStepUpVerified
+    ) {
+        controlVm.markBiometricUnlocked(secureAuthState.biometricSessionVerified)
+        controlVm.markTotpStepUpVerified(secureAuthState.mfaStepUpVerified)
+        controlVm.setCloudSyncLocked(isSecurityLocked)
+        dashboardVm.setCloudSyncLocked(isSecurityLocked)
+    }
+
     val runAutoDetection: (com.example.data.local.UserSettingsState) -> Unit = { targetSettings ->
-        dashboardVm.autoDetectCountryAndState(targetSettings) { detectedCountry, detectedState ->
-            controlVm.updateSetting {
-                it.copy(
-                    preferredCountry = detectedCountry,
-                    preferredState = detectedState
-                )
+        dashboardVm.autoDetectCountryAndState(
+            settings = targetSettings,
+            onDetectedFull = { detectedCountry, detectedState, detectedDistrict ->
+                controlVm.updateSetting {
+                    it.copy(
+                        preferredCountry = detectedCountry,
+                        preferredState = detectedState,
+                        preferredDistrict = detectedDistrict
+                    )
+                }
             }
-        }
+        )
     }
 
     val locationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -390,12 +416,15 @@ private fun MeridianMainShell(
     val latestDailyDigest by dashboardVm.latestDailyDigest.collectAsStateWithLifecycle()
     val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
     val dailyBriefingState by dashboardVm.dailyBriefingState.collectAsStateWithLifecycle()
+    val audioBriefingState by dashboardVm.audioBriefingState.collectAsStateWithLifecycle()
     val weatherInsightState by dashboardVm.weatherInsightState.collectAsStateWithLifecycle()
     val articleAiState by dashboardVm.articleAiState.collectAsStateWithLifecycle()
     val inlineArticleSummaries by dashboardVm.inlineArticleSummaries.collectAsStateWithLifecycle()
     val articlePollStates by dashboardVm.articlePollStates.collectAsStateWithLifecycle()
     val syncSnapshot by dashboardVm.syncSnapshot.collectAsStateWithLifecycle()
+    val offlineCacheDiagnostics by dashboardVm.offlineCacheDiagnostics.collectAsStateWithLifecycle()
     val mapsInsightState by dashboardVm.mapsInsightState.collectAsStateWithLifecycle()
+    val perspectiveState by dashboardVm.perspectiveState.collectAsStateWithLifecycle()
 
     val chatMessages by aiStudioVm.chatMessages.collectAsStateWithLifecycle()
     val chatMode by aiStudioVm.chatMode.collectAsStateWithLifecycle()
@@ -472,10 +501,17 @@ private fun MeridianMainShell(
     val updateProtectedSetting: ((com.example.data.local.UserSettingsState) -> com.example.data.local.UserSettingsState) -> Unit = { transform ->
         val proposed = transform(settings)
         val turningOffBiometricLock = settings.biometricLockEnabled && !proposed.biometricLockEnabled
-        val requiresStepUp = currentUser != null &&
-            secureAuthState.mfaProtectProfileAndSync &&
-            !secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
-        if (turningOffBiometricLock || requiresStepUp) {
+        val protectionActive = settings.biometricLockEnabled ||
+            (currentUser != null && secureAuthState.mfaProtectProfileAndSync)
+        val authorized = if (currentUser != null) {
+            secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
+        } else {
+            !settings.biometricLockEnabled ||
+                secureAuthState.biometricSessionVerified ||
+                secureAuthState.mfaStepUpVerified
+        }
+        val requiresStepUp = turningOffBiometricLock || (protectionActive && !authorized)
+        if (requiresStepUp) {
             secureAuthVm.runProtectedProfileOrSyncAction(
                 actionLabel = if (turningOffBiometricLock) {
                     "Disable Biometric Security Lock"
@@ -655,15 +691,37 @@ private fun MeridianMainShell(
                             onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) },
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
-                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "", preferredDistrict = "") }
                             },
                             onSelectState = { stateName ->
                                 dashboardVm.selectState(stateName, settings)
-                                controlVm.updateSetting { it.copy(preferredState = stateName) }
+                                val nextState = if (filterState.selectedStateName.equals(stateName, ignoreCase = true)) "" else stateName
+                                controlVm.updateSetting { it.copy(preferredState = nextState, preferredDistrict = "") }
+                            },
+                            onSelectDistrict = { districtName ->
+                                dashboardVm.selectDistrict(districtName, settings)
+                                val nextDist = if (filterState.selectedDistrictName.equals(districtName, ignoreCase = true)) "" else districtName
+                                val resolvedState = if (nextDist.isNotBlank() && filterState.selectedStateName.isBlank()) {
+                                    com.example.data.local.CountryCatalog.districtsForCountry(filterState.selectedCountryCode)
+                                        .firstOrNull { it.name.equals(nextDist, ignoreCase = true) }
+                                        ?.stateName
+                                        .orEmpty()
+                                } else {
+                                    filterState.selectedStateName
+                                }
+                                controlVm.updateSetting {
+                                    it.copy(preferredState = resolvedState, preferredDistrict = nextDist)
+                                }
                             },
                             onSelectCountryAndState = { code, stateName ->
                                 dashboardVm.selectCountry(code, settings, initialStateName = stateName)
-                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = stateName) }
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = stateName, preferredDistrict = "") }
+                            },
+                            onSelectRegion = { code, stateName, districtName ->
+                                dashboardVm.selectCountry(code, settings, initialStateName = stateName, initialDistrictName = districtName)
+                                controlVm.updateSetting {
+                                    it.copy(preferredCountry = code, preferredState = stateName, preferredDistrict = districtName)
+                                }
                             },
                             onAutoDetectLocation = triggerAutoDetectLocation,
                             onSelectCategory = { cat -> dashboardVm.selectCategory(cat, settings) },
@@ -738,6 +796,19 @@ private fun MeridianMainShell(
                             },
                             onBuildMorningAnchorScript = {
                                 dashboardVm.buildMorningAnchorScript(settings.languageCode)
+                            },
+                            audioBriefingState = audioBriefingState,
+                            onGenerateCustomizedAudioBriefing = {
+                                dashboardVm.generateCustomizedAudioBriefing(settings)
+                            },
+                            perspectiveState = perspectiveState,
+                            onCompareDualCountryPerspective = { primaryCode, secondaryCode, topicQuery ->
+                                dashboardVm.compareDualCountryNewsPerspective(
+                                    primaryCountryCode = primaryCode,
+                                    secondaryCountryCode = secondaryCode,
+                                    topicQuery = topicQuery,
+                                    settings = settings
+                                )
                             }
                         )
                     }
@@ -746,23 +817,47 @@ private fun MeridianMainShell(
                         ExploreClocksScreen(
                             selectedCountryCode = filterState.selectedCountryCode,
                             selectedStateName = filterState.selectedStateName,
+                            selectedDistrictName = filterState.selectedDistrictName,
                             copy = copy,
                             nowMillis = nowMillis,
                             tempUnit = settings.temperatureUnit,
                             pinnedClocks = pinnedClocks,
                             allWeather = allWeather,
                             mapsInsightState = mapsInsightState,
+                            perspectiveState = perspectiveState,
                             languageCode = settings.languageCode,
                             isOnline = isOnline,
                             currentUser = currentUser,
                             cloudSync = cloudSync,
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
-                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "", preferredDistrict = "") }
                             },
                             onSelectState = { stateName ->
                                 dashboardVm.selectState(stateName, settings)
-                                controlVm.updateSetting { it.copy(preferredState = stateName) }
+                                val nextState = if (filterState.selectedStateName.equals(stateName, ignoreCase = true)) "" else stateName
+                                controlVm.updateSetting { it.copy(preferredState = nextState, preferredDistrict = "") }
+                            },
+                            onSelectDistrict = { districtName ->
+                                dashboardVm.selectDistrict(districtName, settings)
+                                val nextDist = if (filterState.selectedDistrictName.equals(districtName, ignoreCase = true)) "" else districtName
+                                val resolvedState = if (nextDist.isNotBlank() && filterState.selectedStateName.isBlank()) {
+                                    com.example.data.local.CountryCatalog.districtsForCountry(filterState.selectedCountryCode)
+                                        .firstOrNull { it.name.equals(nextDist, ignoreCase = true) }
+                                        ?.stateName
+                                        .orEmpty()
+                                } else {
+                                    filterState.selectedStateName
+                                }
+                                controlVm.updateSetting {
+                                    it.copy(preferredState = resolvedState, preferredDistrict = nextDist)
+                                }
+                            },
+                            onSelectRegion = { code, stateName, districtName ->
+                                dashboardVm.selectCountry(code, settings, initialStateName = stateName, initialDistrictName = districtName)
+                                controlVm.updateSetting {
+                                    it.copy(preferredCountry = code, preferredState = stateName, preferredDistrict = districtName)
+                                }
                             },
                             onAutoDetectLocation = triggerAutoDetectLocation,
                             onTogglePin = dashboardVm::togglePinClock,
@@ -773,6 +868,14 @@ private fun MeridianMainShell(
                             onRefreshAllWeather = dashboardVm::refreshWeatherForAllPinned,
                             onFetchMapsInsight = { country ->
                                 dashboardVm.fetchRegionalMapsInsight(country, settings.languageCode)
+                            },
+                            onCompareDualCountryPerspective = { primaryCode, secondaryCode, topicQuery ->
+                                dashboardVm.compareDualCountryNewsPerspective(
+                                    primaryCountryCode = primaryCode,
+                                    secondaryCountryCode = secondaryCode,
+                                    topicQuery = topicQuery,
+                                    settings = settings
+                                )
                             }
                         )
                     }
@@ -836,7 +939,8 @@ private fun MeridianMainShell(
                             onDismissConciseSummary = dashboardVm::dismissInlineArticleSummary,
                             activeCountry = CountryCatalog.resolveRegionTarget(
                                 filterState.selectedCountryCode,
-                                filterState.selectedStateName
+                                filterState.selectedStateName,
+                                filterState.selectedDistrictName
                             ),
                             activeWeather = weather,
                             tempUnit = settings.temperatureUnit,
@@ -858,13 +962,20 @@ private fun MeridianMainShell(
                             },
                             onSelectCountry = { code ->
                                 dashboardVm.selectCountry(code, settings)
-                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "") }
+                                controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "", preferredDistrict = "") }
                                     navController.navigate(ROUTE_PULSE) {
                                         popUpTo(navController.graph.startDestinationId) { saveState = true }
                                         launchSingleTop = true
                                         restoreState = true
                                     }
-                                }
+                                },
+                            offlineCacheDiagnostics = offlineCacheDiagnostics,
+                            pendingSyncCount = syncSnapshot.pendingMutationsCount,
+                            encryptedVaultCount = sqlDatabaseStats.encryptedVaultCount,
+                            weatherCacheCount = sqlDatabaseStats.weatherCacheCount,
+                            onDownloadFullOfflinePack = { onDone ->
+                                dashboardVm.downloadComprehensiveOfflineBundle(settings, onDone)
+                            }
                             )
                         }
                     }
@@ -1066,7 +1177,9 @@ private fun MeridianMainShell(
                                     controlVm.revokeAdminRole(targetUid)
                                 }
                             },
-                            onLockSessionNow = secureAuthVm::lockSessionNow
+                            onLockSessionNow = secureAuthVm::lockSessionNow,
+                            onSelectBiometricAuthMode = secureAuthVm::setBiometricAuthMode,
+                            onSelectAutoLockMinutes = secureAuthVm::setSessionAutoLockMinutes
                         )
                     }
 
@@ -1100,9 +1213,24 @@ private fun MeridianMainShell(
                                 onUpdateSetting = updateProtectedSetting,
                                 onTestNotification = controlVm::sendTestSevereWeatherNotification,
                                 onClearRoomCache = { includeBookmarks ->
-                                    controlVm.clearRoomDatabaseCache(includeBookmarks = includeBookmarks)
+                                    controlVm.clearRoomDatabaseCache(includeBookmarks = includeBookmarks) {
+                                        dashboardVm.refreshOfflineCacheDiagnostics()
+                                    }
                                 },
-                                onNavigateBack = { navController.popBackStack() }
+                                onNavigateBack = { navController.popBackStack() },
+                                offlineCacheDiagnostics = offlineCacheDiagnostics,
+                                pendingOutboxCount = syncSnapshot.pendingMutationsCount,
+                                onDownloadOfflineBundle = { onDone ->
+                                    dashboardVm.downloadComprehensiveOfflineBundle(settings) { msg ->
+                                        controlVm.showStatus(msg)
+                                        onDone(msg)
+                                    }
+                                },
+                                onClearMediaCache = {
+                                    controlVm.clearMediaDiskCache {
+                                        dashboardVm.refreshOfflineCacheDiagnostics()
+                                    }
+                                }
                             )
                         }
                     }

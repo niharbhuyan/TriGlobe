@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,6 +85,7 @@ import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.data.cloud.CloudSyncRepository
 import com.example.security.AuthInputValidator
+import com.example.security.BiometricAuthMode
 import com.example.security.BiometricCapability
 import com.example.security.EnrolledMfaFactorSummary
 import com.example.security.MfaFactorType
@@ -141,6 +144,8 @@ fun SecureAuthModuleCard(
     onGrantAdminRole: (String) -> Unit = {},
     onRevokeAdminRole: (String) -> Unit = {},
     onLockSessionNow: () -> Unit = {},
+    onSelectBiometricAuthMode: (BiometricAuthMode) -> Unit = {},
+    onSelectAutoLockMinutes: (Int) -> Unit = {},
     onSyncCloudVaultNow: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -298,7 +303,14 @@ fun SecureAuthModuleCard(
                 }
 
                 Text(
-                    text = "Sign in with Google via Jetpack Credential Manager to unlock hardware biometric binding, TOTP/SMS multi-factor authentication, role-based access controls, and real-time cloud synchronization for settings & bookmarks.",
+                    text = "Hardware Readiness: ${authState.biometricModalityInfo.readinessSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MeridianEmeraldAccent,
+                    modifier = Modifier.testTag("signed_out_biometric_readiness")
+                )
+
+                Text(
+                    text = "Sign in with Google via Jetpack Credential Manager to unlock hardware biometric binding (fingerprint & facial recognition), TOTP/SMS multi-factor authentication, role-based access controls, and real-time cloud synchronization for settings & bookmarks.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -608,7 +620,7 @@ fun SecureAuthModuleCard(
                                             if (authState.biometricLoginRecord.enabled) {
                                                 "${authState.biometricModalitiesLabel} bound • Session ${if (authState.biometricSessionVerified) "Verified" else "Locked"}"
                                             } else {
-                                                "${authState.biometricModalitiesLabel} ready for Class 3 CryptoObject binding"
+                                                "${authState.biometricModalityInfo.readinessSummary} • Ready for vault protection"
                                             }
                                         BiometricCapability.NOT_ENROLLED ->
                                             "Enroll fingerprint, face, or screen lock in Android Settings"
@@ -618,6 +630,106 @@ fun SecureAuthModuleCard(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+
+                        // Sensor Readiness Pills (Fingerprint + Face)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.testTag("biometric_sensor_readiness_row")
+                        ) {
+                            SecurityStatusPill(
+                                icon = Icons.Filled.Fingerprint,
+                                label = if (authState.biometricModalityInfo.strongBiometricReady || authState.biometricModalityInfo.hasFingerprintHardware) {
+                                    "Fingerprint Ready"
+                                } else {
+                                    "Fingerprint Optional"
+                                },
+                                tint = if (authState.biometricModalityInfo.strongBiometricReady) MeridianEmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SecurityStatusPill(
+                                icon = Icons.Filled.Face,
+                                label = if (authState.biometricModalityInfo.hasFaceHardware || authState.biometricModalityInfo.canUseFaceOrWeak) {
+                                    "Face Recognition Ready"
+                                } else {
+                                    "Face Fallback"
+                                },
+                                tint = if (authState.biometricModalityInfo.canUseFaceOrWeak) MeridianEmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Biometric Recognition Mode Selector
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Recognition Mode",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                BiometricAuthMode.entries.forEach { mode ->
+                                    val selected = authState.biometricAuthMode == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectBiometricAuthMode(mode) },
+                                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (mode == BiometricAuthMode.FACE_UNLOCK_PREFERRED) {
+                                                    Icons.Filled.Face
+                                                } else {
+                                                    Icons.Filled.Fingerprint
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("bio_mode_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(
+                                text = authState.biometricAuthMode.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Session Auto-Lock Timeout Selector
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Auto-Lock Background Timeout",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(0 to "Immediate", 1 to "1m", 5 to "5m", 15 to "15m").forEach { (mins, label) ->
+                                    FilterChip(
+                                        selected = authState.sessionAutoLockMinutes == mins,
+                                        onClick = { onSelectAutoLockMinutes(mins) },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("auto_lock_minutes_$mins")
+                                    )
+                                }
                             }
                         }
 

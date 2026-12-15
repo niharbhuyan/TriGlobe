@@ -27,6 +27,7 @@ import com.example.data.remote.WeatherFetchOutcome
 import com.example.data.remote.WorldClockRemoteSource
 import com.example.data.remote.WorldNewsRemoteSource
 import com.example.widget.TriGlobeWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -59,7 +60,8 @@ class AutoSyncWorker(
             val settings = prefsRepo.settingsFlow.first()
             val primaryCountry = CountryCatalog.resolveRegionTarget(
                 countryCode = settings.preferredCountry,
-                stateName = settings.preferredState
+                stateName = settings.preferredState,
+                districtOrCityName = settings.preferredDistrict
             )
             val db = MeridianDatabase.getInstance(applicationContext)
             val dao = db.meridianDao()
@@ -67,7 +69,8 @@ class AutoSyncWorker(
             val encryptedIngestionDao = db.encryptedIngestionDao()
             val offlineRepo = com.example.data.local.OfflineNewsWeatherRepository(
                 worldNewsDao = db.worldNewsDao(),
-                weatherCacheDao = db.weatherCacheDao()
+                weatherCacheDao = db.weatherCacheDao(),
+                encryptedIngestionDao = encryptedIngestionDao
             )
 
             // Adaptive Bandwidth Optimization: classify network tier using ConnectivityManager capabilities & Data Saver
@@ -96,7 +99,9 @@ class AutoSyncWorker(
             val primaryReport = ingestionEngine.ingestImmediately(
                 country = primaryCountry,
                 category = "All",
-                stateName = settings.preferredState,
+                stateName = listOf(settings.preferredDistrict, settings.preferredState)
+                    .filter { it.isNotBlank() }
+                    .joinToString(", "),
                 settings = settings,
                 bandwidthTier = bandwidthTier,
                 triggerTag = "AUTO_WORKMANAGER",
@@ -129,6 +134,34 @@ class AutoSyncWorker(
             )
             if (primaryReport.anySuccess) {
                 anySuccess = true
+            }
+
+            // 2a. Background-sync customized news categories & verify bookmarked cover media on disk
+            if (!lowBandwidthActive) {
+                CountryCatalog.parsePreferredCategoriesCsv(settings.preferredNewsCategoriesCsv)
+                    .take(3)
+                    .forEach { cat ->
+                        newsSource.fetchCountryNews(
+                            country = primaryCountry,
+                            category = cat,
+                            dataSaverMode = settings.dataSaverMode,
+                            stateName = settings.preferredState,
+                            languageCode = settings.languageCode
+                        ).onSuccess { catArticles ->
+                            if (catArticles.isNotEmpty()) {
+                                offlineRepo.cacheWorldNews(catArticles)
+                                anySuccess = true
+                            }
+                        }
+                    }
+            }
+            val savedBookmarkImages = dao.getBookmarkedArticlesSync().mapNotNull { it.imageUrl }
+            if (savedBookmarkImages.isNotEmpty()) {
+                CoilCacheProvider.prefetchBatchForOffline(
+                    context = applicationContext,
+                    imageUrls = savedBookmarkImages,
+                    dataSaverMode = settings.dataSaverMode
+                )
             }
 
             // 2b. Secondary pinned world-clock weather zones + AES-256-GCM vault sealing
@@ -210,7 +243,7 @@ class AutoSyncWorker(
                         travelSuiteRepo.saveHolidaySchedule(schedule)
                     }
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
 
             // 3c. Auto-evaluate Trip Countdown Milestones & Jet-Lag Circadian Reminders
             if (settings.travelRemindersEnabled && !AlertNotificationManager.isInQuietHours(settings)) {
@@ -271,7 +304,7 @@ class AutoSyncWorker(
                         expRepo.saveJetLagReminderConfig(jlConfig.copy(lastNotifiedMillis = now))
                     }
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
             }
 
             // 3d. Auto-update 4K Barometric Bio-Weather & Migraine Comfort Index for active + pinned regions
@@ -296,7 +329,7 @@ class AutoSyncWorker(
                         )
                     }
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
 
             // 3e. Auto-refresh Live RainViewer Doppler Radar & IR Satellite frame manifest + encrypt into Room vault
             runCatching {
@@ -365,7 +398,7 @@ class AutoSyncWorker(
                         ingestedAtMillis = radarEndMs
                     )
                 )
-            }
+            }.onFailure { if (it is CancellationException) throw it }
 
             // 3f. Cross-device E2E encrypted Cloud Sync (Outbox Replay + Profile + Bookmarks + World Clocks) when signed in
             runCatching {
@@ -409,7 +442,34 @@ class AutoSyncWorker(
                             )
                         }
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
+
+            // 3g. Auto-update Live Flight Tracker, City Transit & Last-Train, and Global Broadcast Events Calendar
+            runCatching {
+                val suiteAutoRepo = com.example.data.local.NewSuiteAutoUpdateRepository(applicationContext)
+                val refreshedFlights = suiteAutoRepo.autoRefreshAll(
+                    activeCountry = primaryCountry,
+                    stateName = settings.preferredState,
+                    districtName = settings.preferredDistrict,
+                    pinnedClocks = pinnedClockEntities
+                )
+                if (refreshedFlights.isNotEmpty()) {
+                    anySuccess = true
+                }
+                if (settings.travelRemindersEnabled && !AlertNotificationManager.isInQuietHours(settings)) {
+                    refreshedFlights.firstOrNull {
+                        it.statusPhase == com.example.data.remote.FlightPhaseStatus.WEATHER_WATCH ||
+                            it.statusPhase == com.example.data.remote.FlightPhaseStatus.GROUND_HOLD
+                    }?.let { impactedFlight ->
+                        AlertNotificationManager.postTravelReminderAlert(
+                            context = applicationContext,
+                            title = "Flight Weather Alert • ${impactedFlight.flightNumber}",
+                            body = "${impactedFlight.originIata} → ${impactedFlight.destinationIata} (${impactedFlight.statusPhase.label}, +${impactedFlight.delayMinutes}m). ${impactedFlight.weatherAdvisory}",
+                            notificationId = 4450 + (impactedFlight.flightNumber.hashCode() and 0x7F)
+                        )
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }
 
             // 4. Refresh Home Screen World Pulse Widget
             TriGlobeWidgetProvider.refreshAllWidgets(applicationContext)
@@ -424,6 +484,8 @@ class AutoSyncWorker(
             } else {
                 Result.failure()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(WORK_TAG, "Automated sync encountered transient error: ${e.message}")
             if (runAttemptCount < 3) Result.retry() else Result.failure()

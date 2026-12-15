@@ -2038,7 +2038,13 @@ class ExampleRobolectricTest {
           .protocol(okhttp3.Protocol.HTTP_1_1)
           .code(200)
           .message("OK")
-          .body(okhttp3.ResponseBody.create(null, json))
+          .body(
+            with(okhttp3.ResponseBody.Companion) {
+              json.toResponseBody(
+                with(okhttp3.MediaType.Companion) { "application/json".toMediaType() }
+              )
+            }
+          )
           .build()
       }
       .build()
@@ -2324,5 +2330,114 @@ class ExampleRobolectricTest {
     } finally {
       prefsRepo.updateSettings { previousSettings }
     }
+  }
+
+  @Test
+  fun `global geodata includes all countries states and districts with resolution and persistence`() = runBlocking {
+    val allCountries = GlobalWorldDirectory.allCountries
+    assertTrue("Expected at least 245 countries/territories, found ${allCountries.size}", allCountries.size >= 245)
+
+    // Every country must have at least one state/region and unique state codes
+    allCountries.forEach { country ->
+      val states = GlobalWorldDirectory.statesForCountry(country.code)
+      assertTrue("Country ${country.code} (${country.name}) had no states", states.isNotEmpty())
+    }
+
+    // Verify broad global countries beyond the initial featured set have real states & districts/cities
+    val checkCountries = listOf("US", "IN", "GB", "FR", "DE", "JP", "BR", "CA", "AU", "TH", "VN", "EG", "AR", "PL", "TR", "KE", "PK", "BD", "SG", "KR", "MX", "IT", "ES", "ID", "NG")
+    checkCountries.forEach { cc ->
+      val states = GlobalWorldDirectory.statesForCountry(cc)
+      assertTrue("Expected states for $cc", states.isNotEmpty())
+      val districtsInCountry = GlobalWorldDirectory.districtsForCountry(cc)
+      assertTrue("Expected districts/cities for $cc", districtsInCountry.isNotEmpty())
+      // Check first few states in each sampled country each have non-empty districts/cities
+      states.take(5).forEach { st ->
+        val dists = GlobalWorldDirectory.districtsForState(cc, st.code)
+        assertTrue("Expected districts/cities for $cc/${st.code} (${st.name})", dists.isNotEmpty())
+      }
+    }
+
+    // Verify specific hierarchical drills and district/county + city distinction
+    val odisha = GlobalWorldDirectory.findState("IN", "Odisha")
+    assertTrue("Odisha state should exist in IN", odisha != null)
+    val odishaDistricts = GlobalWorldDirectory.districtsForState("IN", odisha!!.code)
+    assertTrue("Odisha should have multiple districts & cities", odishaDistricts.size >= 25)
+    assertTrue("Odisha should include Bhubaneswar", odishaDistricts.any { it.name.equals("Bhubaneswar", ignoreCase = true) })
+
+    val caState = GlobalWorldDirectory.findState("US", "California")!!
+    val caItems = GlobalWorldDirectory.districtsForState("US", caState.code)
+    assertTrue("California should have counties (District) and cities", caItems.any { it.kind == "District" } && caItems.any { it.kind == "City" })
+
+    val idf = GlobalWorldDirectory.findState("FR", "Île-de-France")!!
+    val idfCities = GlobalWorldDirectory.districtsForState("FR", idf.code)
+    assertTrue("Île-de-France should include Paris", idfCities.any { it.name.equals("Paris", ignoreCase = true) })
+
+    // Verify resolveRegionTarget handles Country -> State -> District/City overrides cleanly
+    val target = CountryCatalog.resolveRegionTarget("IN", "Odisha", "Bhubaneswar")
+    assertEquals("IN", target.code)
+    assertEquals("Bhubaneswar, Odisha", target.capitalCity)
+    assertEquals("Asia/Kolkata", target.zoneId)
+
+    // Verify PreferencesRepository + CloudVaultCrypto preserve preferredDistrict
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = com.example.data.local.PreferencesRepository(context)
+    val prev = prefsRepo.settingsFlow.first()
+    try {
+      prefsRepo.updateSettings {
+        it.copy(
+          preferredCountry = "IN",
+          preferredState = "Odisha",
+          preferredDistrict = "Bhubaneswar"
+        )
+      }
+      val localDecrypted = prefsRepo.readDecryptedSettingsEnvelope()!!
+      assertEquals("Bhubaneswar", localDecrypted.preferredDistrict)
+
+      val latest = prefsRepo.settingsFlow.first()
+      assertEquals("Bhubaneswar", latest.preferredDistrict)
+
+      val uid = "firebase_uid_geodata_303"
+      val cloudBlob = com.example.security.CloudVaultCrypto.encryptUserSettingsEnvelope(
+        userId = uid,
+        settings = latest,
+        displayName = "Geo Traveler",
+        email = "geo@example.org"
+      )
+      val cloudDecrypted = com.example.security.CloudVaultCrypto.decryptUserSettingsEnvelope(uid, cloudBlob)!!
+      assertEquals("IN", cloudDecrypted.preferredCountry)
+      assertEquals("Odisha", cloudDecrypted.preferredState)
+      assertEquals("Bhubaneswar", cloudDecrypted.preferredDistrict)
+    } finally {
+      prefsRepo.updateSettings { prev }
+    }
+  }
+
+  @Test
+  fun `three-tier global atlas dialog drills country to state to district and selects city cleanly`() {
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("open_country_state_directory_chip").assertExists().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("country_state_directory_dialog").assertExists()
+
+    composeTestRule.onNodeWithTag("directory_search_input").performTextInput("Thailand")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("browse_states_TH").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // Now on States tab for Thailand; search Bangkok and open its Districts & Cities tab
+    composeTestRule.onNodeWithTag("directory_search_input").performTextInput("Bangkok")
+    composeTestRule.waitForIdle()
+    val thBangkokState = GlobalWorldDirectory.findState("TH", "Bangkok")!!
+    composeTestRule.onNodeWithTag("browse_districts_${thBangkokState.code}").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("tab_state_districts").assertExists()
+    composeTestRule.onNodeWithTag("district_kind_filter_all").assertExists()
+    val firstDistrict = GlobalWorldDirectory.districtsForState("TH", thBangkokState.code).first()
+    composeTestRule.onNodeWithTag("dir_district_${firstDistrict.code}").assertExists().performClick()
+    composeTestRule.waitForIdle()
+
+    // Dialog should close after selecting the district/city
+    assertTrue(composeTestRule.onAllNodesWithTag("country_state_directory_dialog").fetchSemanticsNodes().isEmpty())
   }
 }

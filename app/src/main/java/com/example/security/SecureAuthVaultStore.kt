@@ -187,7 +187,9 @@ data class VaultSecuritySnapshot(
     val hardwareTotpEnrolledAtMillis: Long = 0L,
     val mfaProtectProfileAndSync: Boolean = false,
     val failedMfaAttempts: Int = 0,
-    val mfaLockoutUntilMillis: Long = 0L
+    val mfaLockoutUntilMillis: Long = 0L,
+    val biometricAuthMode: BiometricAuthMode = BiometricAuthMode.AUTO_FINGERPRINT_AND_FACE,
+    val sessionAutoLockMinutes: Int = 5
 )
 
 /**
@@ -201,6 +203,7 @@ class SecureAuthVaultStore(private val context: Context) {
         val BIOMETRIC_PAYLOAD_ENC = stringPreferencesKey("bio_login_payload_enc")
         val BIOMETRIC_HARDWARE_BOUND = booleanPreferencesKey("bio_hardware_bound")
         val BIOMETRIC_ENROLLED_AT = longPreferencesKey("bio_enrolled_at")
+        val BIOMETRIC_AUTH_MODE = stringPreferencesKey("bio_auth_mode")
 
         val TOTP_SECRET_ENC = stringPreferencesKey("totp_vault_secret_enc")
         val TOTP_OWNER_UID = stringPreferencesKey("totp_vault_owner_uid")
@@ -210,6 +213,7 @@ class SecureAuthVaultStore(private val context: Context) {
         val MFA_PROTECT_SYNC = booleanPreferencesKey("mfa_protect_profile_sync")
         val FAILED_MFA_ATTEMPTS = intPreferencesKey("failed_mfa_attempts")
         val MFA_LOCKOUT_UNTIL = longPreferencesKey("mfa_lockout_until")
+        val SESSION_AUTO_LOCK_MINUTES = intPreferencesKey("session_auto_lock_minutes")
     }
 
     val vaultFlow: Flow<VaultSecuritySnapshot> = context.secureAuthVaultDataStore.data.map { prefs ->
@@ -233,7 +237,9 @@ class SecureAuthVaultStore(private val context: Context) {
             hardwareTotpEnrolledAtMillis = prefs[Keys.TOTP_ENROLLED_AT] ?: 0L,
             mfaProtectProfileAndSync = prefs[Keys.MFA_PROTECT_SYNC] ?: false,
             failedMfaAttempts = prefs[Keys.FAILED_MFA_ATTEMPTS] ?: 0,
-            mfaLockoutUntilMillis = prefs[Keys.MFA_LOCKOUT_UNTIL] ?: 0L
+            mfaLockoutUntilMillis = prefs[Keys.MFA_LOCKOUT_UNTIL] ?: 0L,
+            biometricAuthMode = BiometricAuthMode.fromStoredName(prefs[Keys.BIOMETRIC_AUTH_MODE]),
+            sessionAutoLockMinutes = (prefs[Keys.SESSION_AUTO_LOCK_MINUTES] ?: 5).coerceIn(0, 60)
         )
     }
 
@@ -305,6 +311,18 @@ class SecureAuthVaultStore(private val context: Context) {
     suspend fun setMfaProtectProfileAndSync(enabled: Boolean) {
         context.secureAuthVaultDataStore.edit { prefs ->
             prefs[Keys.MFA_PROTECT_SYNC] = enabled
+        }
+    }
+
+    suspend fun setBiometricAuthMode(mode: BiometricAuthMode) {
+        context.secureAuthVaultDataStore.edit { prefs ->
+            prefs[Keys.BIOMETRIC_AUTH_MODE] = mode.name
+        }
+    }
+
+    suspend fun setSessionAutoLockMinutes(minutes: Int) {
+        context.secureAuthVaultDataStore.edit { prefs ->
+            prefs[Keys.SESSION_AUTO_LOCK_MINUTES] = minutes.coerceIn(0, 60)
         }
     }
 

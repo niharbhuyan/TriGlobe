@@ -159,7 +159,9 @@ fun ControlPanelScreen(
     onToggleMfaProtectSync: (Boolean) -> Unit = {},
     onGrantAdminRole: (String) -> Unit = {},
     onRevokeAdminRole: (String) -> Unit = {},
-    onLockSessionNow: () -> Unit = {}
+    onLockSessionNow: () -> Unit = {},
+    onSelectBiometricAuthMode: (com.example.security.BiometricAuthMode) -> Unit = {},
+    onSelectAutoLockMinutes: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -187,6 +189,7 @@ fun ControlPanelScreen(
                         activity = act,
                         title = "Verify TriGlobe Security",
                         subtitle = "Authenticate with ${secureAuthState.biometricModalitiesLabel} to access secure settings & offline vault",
+                        authMode = secureAuthState.biometricAuthMode,
                         onSuccess = {
                             biometricError = null
                             onBiometricUnlocked(true)
@@ -194,7 +197,7 @@ fun ControlPanelScreen(
                         onFailure = { err -> biometricError = err }
                     )
                 } else {
-                    onBiometricUnlocked(true)
+                    biometricError = "Biometric verification requires an active window."
                 }
             },
             onVerifyStepUpTotp = onVerifyStepUpTotp
@@ -358,6 +361,8 @@ fun ControlPanelScreen(
                 onGrantAdminRole = onGrantAdminRole,
                 onRevokeAdminRole = onRevokeAdminRole,
                 onLockSessionNow = onLockSessionNow,
+                onSelectBiometricAuthMode = onSelectBiometricAuthMode,
+                onSelectAutoLockMinutes = onSelectAutoLockMinutes,
                 onSyncCloudVaultNow = onSyncCloudVaultNow,
                 onSignOut = onSignOut
             )
@@ -920,19 +925,25 @@ fun ControlPanelScreen(
                         checked = settings.biometricLockEnabled,
                         testTag = "toggle_biometric_lock",
                         onCheckedChange = { enabled ->
-                            if (enabled && activity != null) {
-                                BiometricSecurityManager.authenticateWithCryptoObject(
-                                    activity = activity,
-                                    title = "Enable Biometric Lock",
-                                    subtitle = "Confirm identity to protect Control Panel, Saved Vault & exports",
-                                    onSuccess = {
-                                        onBiometricUnlocked(true)
-                                        onUpdateSetting { it.copy(biometricLockEnabled = true) }
-                                    },
-                                    onFailure = { err -> biometricError = err }
-                                )
+                            if (enabled) {
+                                if (activity != null) {
+                                    BiometricSecurityManager.authenticateWithCryptoObject(
+                                        activity = activity,
+                                        title = "Enable Biometric Lock",
+                                        subtitle = "Confirm fingerprint or face to protect Control Panel, Saved Vault & exports",
+                                        authMode = secureAuthState.biometricAuthMode,
+                                        onSuccess = {
+                                            biometricError = null
+                                            onBiometricUnlocked(true)
+                                            onUpdateSetting { it.copy(biometricLockEnabled = true) }
+                                        },
+                                        onFailure = { err -> biometricError = err }
+                                    )
+                                } else {
+                                    biometricError = "Biometric verification requires an active window."
+                                }
                             } else {
-                                onUpdateSetting { it.copy(biometricLockEnabled = enabled) }
+                                onUpdateSetting { it.copy(biometricLockEnabled = false) }
                             }
                         }
                     )

@@ -99,7 +99,7 @@ fun GlobalIntelligenceExpansionCard(
         scope.launch {
             fxLoading = true
             fxError = null
-            remoteSource.fetchLiveUsdRates()
+            remoteSource.fetchLiveRates("USD", context)
                 .onSuccess { fxSnapshot = it }
                 .onFailure { fxError = it.localizedMessage ?: "Unable to fetch live FX rates." }
             fxLoading = false
@@ -245,7 +245,10 @@ fun GlobalIntelligenceExpansionCard(
                     OutlinedTextField(
                         value = usdAmountInput,
                         onValueChange = { input ->
-                            if (input.length <= 12 && input.all { it.isDigit() || it == '.' }) {
+                            if (input.length <= 12 &&
+                                input.all { it.isDigit() || it == '.' } &&
+                                input.count { it == '.' } <= 1
+                            ) {
                                 usdAmountInput = input
                             }
                         },
@@ -272,87 +275,88 @@ fun GlobalIntelligenceExpansionCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
-                    } else if (fxSnapshot != null) {
-                        val rates = fxSnapshot!!.rates
-                        val regionalRate = rates[targetCurrency] ?: 1.0
-                        val converted = amount * regionalRate
+                    } else {
+                        fxSnapshot?.let { snap ->
+                            val rates = snap.rates
+                            val regionalRate = rates[targetCurrency] ?: 1.0
+                            val converted = amount * regionalRate
 
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "${activeCountry.flagEmoji} ${activeCountry.name} ($targetCurrency)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.2f %s", converted, targetCurrency),
-                                    style = MaterialTheme.typography.headlineSmall
-                                )
-                                Text(
-                                    text = String.format(
-                                        Locale.US,
-                                        "1 USD = %.4f %s • ECB Reference Date: %s",
-                                        regionalRate,
-                                        targetCurrency,
-                                        fxSnapshot!!.dateLabel.ifBlank { "Live" }
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        val benchmarkCodes = listOf("EUR", "GBP", "INR", "JPY", "AUD", "CAD")
-                            .filter { it != targetCurrency && rates.containsKey(it) }
-                            .take(4)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            benchmarkCodes.forEach { code ->
-                                val r = rates[code] ?: return@forEach
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Text(
+                                        text = "${activeCountry.flagEmoji} ${activeCountry.name} ($targetCurrency)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%.2f %s", converted, targetCurrency),
+                                        style = MaterialTheme.typography.headlineSmall
+                                    )
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "1 USD = %.4f %s • ECB Reference Date: %s",
+                                            regionalRate,
+                                            targetCurrency,
+                                            snap.dateLabel.ifBlank { "Live" }
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            val benchmarkCodes = listOf("EUR", "GBP", "INR", "JPY", "AUD", "CAD")
+                                .filter { it != targetCurrency && rates.containsKey(it) }
+                                .take(4)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                benchmarkCodes.forEach { code ->
+                                    val r = rates[code] ?: return@forEach
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "USD → $code",
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                        Text(
-                                            text = String.format(Locale.US, "%.2f %s (1=%.3f)", amount * r, code, r),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "USD → $code",
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                            Text(
+                                                text = String.format(Locale.US, "%.2f %s (1=%.3f)", amount * r, code, r),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        FxThresholdAlertsSection(
-                            targetCurrency = targetCurrency,
-                            currentRates = rates,
-                            alerts = fxAlerts,
-                            onAddAlert = { curr, dir, rate ->
-                                scope.launch { alertsRepo.addFxAlert(curr, dir, rate) }
-                            },
-                            onDeleteAlert = { id ->
-                                scope.launch { alertsRepo.deleteFxAlert(id) }
-                            }
-                        )
+                            FxThresholdAlertsSection(
+                                targetCurrency = targetCurrency,
+                                currentRates = rates,
+                                alerts = fxAlerts,
+                                onAddAlert = { curr, dir, rate ->
+                                    scope.launch { alertsRepo.addFxAlert(curr, dir, rate) }
+                                },
+                                onDeleteAlert = { id ->
+                                    scope.launch { alertsRepo.deleteFxAlert(id) }
+                                }
+                            )
+                        }
                     }
                 }
 

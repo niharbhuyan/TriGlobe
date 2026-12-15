@@ -55,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -418,8 +419,10 @@ fun JetLagCoachCard(
             .filter { !it.equals(activeCountry.code, ignoreCase = true) }
             .ifEmpty { listOf("US") }
     }
-    if (originCode.equals(activeCountry.code, ignoreCase = true) && originCandidates.isNotEmpty()) {
-        originCode = originCandidates.first()
+    LaunchedEffect(activeCountry.code, originCandidates) {
+        if (originCode.equals(activeCountry.code, ignoreCase = true)) {
+            originCandidates.firstOrNull()?.let { originCode = it }
+        }
     }
 
     val originCountry = remember(originCode) { CountryCatalog.byCode(originCode) }

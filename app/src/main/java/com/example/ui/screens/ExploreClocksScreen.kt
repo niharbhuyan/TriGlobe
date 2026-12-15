@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
@@ -81,12 +82,19 @@ import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.data.remote.CurrencyAndHazardRemoteSource
 import com.example.ui.components.AirportRadarAndHolidaysCard
+import com.example.ui.components.CityCostOfLivingComparatorCard
+import com.example.ui.components.DualCountryNewsPerspectiveCard
 import com.example.ui.components.EmergencyAndPhrasesCard
+import com.example.ui.components.GlobalCurrencyExchangeCard
+import com.example.ui.components.GlobalEventsCountdownCalendarCard
 import com.example.ui.components.GoldenHourUvStargazingCard
 import com.example.ui.components.JetLagCoachCard
+import com.example.ui.components.LiveFlightTrackerAndTransitCard
 import com.example.ui.components.LocalPlacesDirectoryCard
 import com.example.ui.components.SolarPhaseBadge
+import com.example.ui.components.TransitAndLastTrainCountdownCard
 import com.example.ui.components.TriGlobeInlineWatermark
 import com.example.util.LocalUhdDisplayProfile
 import com.example.ui.components.TriGlobeLogoBadge
@@ -98,6 +106,7 @@ import com.example.ui.components.isDaylightHour
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.ui.viewmodel.AiTextUiState
+import com.example.ui.viewmodel.DualCountryPerspectiveUiState
 import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
 import kotlinx.coroutines.launch
@@ -106,18 +115,26 @@ import kotlinx.coroutines.launch
 fun ExploreClocksScreen(
     selectedCountryCode: String,
     selectedStateName: String,
+    selectedDistrictName: String = "",
     copy: LocalizedUiCopy,
     nowMillis: Long,
     tempUnit: String,
     pinnedClocks: List<WorldClockEntity>,
     allWeather: List<WeatherCacheEntity>,
     mapsInsightState: AiTextUiState,
+    perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
     languageCode: String = "en",
     isOnline: Boolean = true,
     currentUser: com.google.firebase.auth.FirebaseUser? = null,
     cloudSync: com.example.data.cloud.CloudSyncRepository? = null,
     onSelectCountry: (String) -> Unit,
     onSelectState: (String) -> Unit,
+    onSelectDistrict: (String) -> Unit = {},
+    onSelectRegion: (String, String, String) -> Unit = { c, s, d ->
+        onSelectCountry(c)
+        if (s.isNotBlank()) onSelectState(s)
+        if (d.isNotBlank()) onSelectDistrict(d)
+    },
     onAutoDetectLocation: () -> Unit,
     onTogglePin: (CountryInfo, Boolean) -> Unit,
     onAddClockFromMap: (CountryInfo, String) -> Unit = { info, _ -> onTogglePin(info, false) },
@@ -128,16 +145,38 @@ fun ExploreClocksScreen(
     onReorderClock: (String, Boolean) -> Unit = { _, _ -> },
     onUpdateClockLabel: (String, String) -> Unit = { _, _ -> },
     onRefreshAllWeather: () -> Unit,
-    onFetchMapsInsight: (CountryInfo) -> Unit
+    onFetchMapsInsight: (CountryInfo) -> Unit,
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var solarFilter by remember { mutableStateOf("ALL") } // ALL, PINNED, DAY, NIGHT
+    var showRegionDirectoryDialog by remember { mutableStateOf(false) }
 
-    val activeCountry = CountryCatalog.resolveRegionTarget(selectedCountryCode, selectedStateName)
+    val activeCountry = CountryCatalog.resolveRegionTarget(selectedCountryCode, selectedStateName, selectedDistrictName)
     val (activeTime, activeDate, activeOffset) = WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
     val statesForSelectedCountry = remember(selectedCountryCode) {
         CountryCatalog.statesForCountry(selectedCountryCode)
+    }
+    val districtsForSelectedScope = remember(selectedCountryCode, selectedStateName) {
+        if (selectedStateName.isNotBlank()) {
+            CountryCatalog.districtsForState(selectedCountryCode, selectedStateName)
+        } else {
+            CountryCatalog.districtsForCountry(selectedCountryCode)
+        }
+    }
+
+    if (showRegionDirectoryDialog) {
+        CountryStateDirectoryDialog(
+            selectedCountryCode = selectedCountryCode,
+            selectedStateName = selectedStateName,
+            selectedDistrictName = selectedDistrictName,
+            initialTab = 2,
+            onSelectCountryAndState = { c, s -> onSelectRegion(c, s, "") },
+            onSelectRegion = onSelectRegion,
+            onAutoDetectClick = onAutoDetectLocation,
+            onDismiss = { showRegionDirectoryDialog = false }
+        )
     }
     val pinnedZones = pinnedClocks.map { it.zoneId }.toSet()
     val weatherByCode = allWeather.associateBy { it.countryCode }
@@ -226,16 +265,24 @@ fun ExploreClocksScreen(
                     ) {
                         val sections = listOf(
                             "Clock Map" to 2,
+                            "World Clock" to 4,
+                            "Currency FX" to 5,
+                            "Maps & Geo" to 8,
+                            "Flight Tracker" to 9,
+                            "Last Train" to 10,
+                            "Cost vs Hub" to 11,
+                            "Global Events" to 12,
+                            "AI Perspectives" to 13,
                             "World A–Z" to 3,
-                            "Time & Converter" to 4,
-                            "FX & Hazards" to 8,
-                            "Safety & Phrases" to 9,
-                            "Flights & Holidays" to 12,
-                            "Visa & Cost" to 13,
-                            "World Quiz" to 14,
-                            "Water & Transit" to 15,
-                            "Passport Map" to 16,
-                            "All 195 Clocks" to 17
+                            "Time Converter" to 6,
+                            "FX Alerts & Risk" to 16,
+                            "Safety & Phrases" to 17,
+                            "Flights & Holidays" to 20,
+                            "Visa & Cost" to 21,
+                            "World Quiz" to 22,
+                            "Water & Transit" to 23,
+                            "Passport Map" to 24,
+                            "All ${CountryCatalog.countries.size} Clocks" to 27
                         )
                         items(sections, key = { it.first }) { (label, idx) ->
                             AssistChip(
@@ -399,6 +446,22 @@ fun ExploreClocksScreen(
                             }
                         }
 
+                        val hubCurrencyCode = CurrencyAndHazardRemoteSource.currencyForCountry(activeCountry.code)
+                        val hubCurrencyMeta = CurrencyAndHazardRemoteSource.currencyMetadata(hubCurrencyCode)
+                        AssistChip(
+                            onClick = { jumpScope.launch { listState.animateScrollToItem(5) } },
+                            leadingIcon = { Icon(Icons.Filled.CurrencyExchange, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = {
+                                Text(
+                                    text = "Regional Currency: ${hubCurrencyMeta.code} (${hubCurrencyMeta.symbol}) • Open Live FX",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("hero_currency_fx_chip")
+                        )
+
                         when (mapsInsightState) {
                             AiTextUiState.Idle -> {
                                 Text(
@@ -462,7 +525,7 @@ fun ExploreClocksScreen(
             )
         }
 
-        // Dynamic Multi-Zone World Clock Dashboard Widget with Auto-DST Adjustments
+        // Dynamic Multi-Zone World Clock Dashboard Widget with Auto-DST Adjustments (Item 4)
         item {
             com.example.ui.components.DynamicWorldClockDashboardWidget(
                 activeCountry = activeCountry,
@@ -472,6 +535,16 @@ fun ExploreClocksScreen(
                 nowMillis = nowMillis,
                 onSelectCountry = onSelectCountry,
                 onTogglePinCity = onTogglePin
+            )
+        }
+
+        // Real-Time Global Currency Exchange Rates Tool synced to World Clock & Regional Hub (Item 5)
+        item {
+            GlobalCurrencyExchangeCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis,
+                isOnline = isOnline
             )
         }
 
@@ -509,7 +582,7 @@ fun ExploreClocksScreen(
             )
         }
 
-        // Interactive Google Maps Platform & Geospatial Pin Canvas
+        // Interactive Google Maps Platform & Geospatial Pin Canvas (Item 8)
         item {
             com.example.ui.components.InteractiveGoogleMapsPlatformCard(
                 activeCountry = activeCountry,
@@ -517,6 +590,55 @@ fun ExploreClocksScreen(
                 onSelectCountry = onSelectCountry,
                 onRequestMapsGroundedBrief = onFetchMapsInsight,
                 allWeather = allWeather
+            )
+        }
+
+        // Feature 1: Live Flight Number Tracker & Gate-to-City Transit Estimator (Item 9)
+        item {
+            LiveFlightTrackerAndTransitCard(
+                activeCountry = activeCountry,
+                nowMillis = nowMillis,
+                isOnline = isOnline
+            )
+        }
+
+        // Feature 5: Transit & Last-Train Countdown Helper (Item 10)
+        item {
+            TransitAndLastTrainCountdownCard(
+                activeCountry = activeCountry,
+                selectedStateName = selectedStateName,
+                selectedDistrictName = selectedDistrictName,
+                nowMillis = nowMillis,
+                isOnline = isOnline
+            )
+        }
+
+        // Feature 3: City Cost-of-Living & Purchasing-Power Comparator (Item 11)
+        item {
+            CityCostOfLivingComparatorCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                isOnline = isOnline
+            )
+        }
+
+        // Feature 4: Global Events & Live Broadcast Countdown Calendar (Item 12)
+        item {
+            GlobalEventsCountdownCalendarCard(
+                activeCountry = activeCountry,
+                pinnedClocks = pinnedClocks,
+                nowMillis = nowMillis,
+                isOnline = isOnline
+            )
+        }
+
+        // Feature 2: Dual-Country News Perspective Comparator via Firebase AI Logic (Item 13)
+        item {
+            DualCountryNewsPerspectiveCard(
+                activeCountry = activeCountry,
+                perspectiveState = perspectiveState,
+                isOnline = isOnline,
+                onCompareCountries = onCompareDualCountryPerspective
             )
         }
 
@@ -634,8 +756,9 @@ fun ExploreClocksScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "States & Provinces of ${CountryCatalog.byCode(selectedCountryCode).name}",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "States, Provinces & Districts of ${CountryCatalog.byCode(selectedCountryCode).name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
                     )
                     AssistChip(
                         onClick = onAutoDetectLocation,
@@ -660,6 +783,28 @@ fun ExploreClocksScreen(
                             selected = state.name.equals(selectedStateName, ignoreCase = true),
                             onClick = { onSelectState(state.name) },
                             label = { Text("${state.name} • ${stateTime.take(5)} ($stateOff)") }
+                        )
+                    }
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("explore_district_selector_row")
+                ) {
+                    item {
+                        AssistChip(
+                            onClick = { showRegionDirectoryDialog = true },
+                            leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(15.dp)) },
+                            label = { Text("All ${districtsForSelectedScope.size} Districts & Cities") },
+                            modifier = Modifier.testTag("explore_open_districts_chip")
+                        )
+                    }
+                    items(districtsForSelectedScope.take(40), key = { it.code }) { dist ->
+                        val isDistSelected = dist.name.equals(selectedDistrictName, ignoreCase = true)
+                        FilterChip(
+                            selected = isDistSelected,
+                            onClick = { onSelectDistrict(dist.name) },
+                            label = { Text("${dist.name} (${dist.kind})") }
                         )
                     }
                 }

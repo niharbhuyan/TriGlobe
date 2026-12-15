@@ -122,7 +122,7 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
     }
 
     // Live AES-256-GCM Hardware Keystore self-test proof
-    val keystoreSelfTest = remember(currentUser?.uid) {
+    val keystoreSelfTest = remember(currentUser?.uid, rbacRole) {
         val sample = "UID:${currentUser?.uid ?: "LOCAL_VAULT"}|RBAC:${rbacRole.name}"
         val cipherText = BiometricSecurityManager.encryptPayload(sample)
         val roundTripOk = BiometricSecurityManager.decryptPayload(cipherText) == sample
@@ -417,14 +417,14 @@ fun TechnicalArchitectureAndSecurityBlueprintCard(
                     }
                 }
 
-                if (!mfaFeedbackMessage.isNullOrBlank()) {
+                mfaFeedbackMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Surface(
                         color = MeridianEmeraldAccent.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = mfaFeedbackMessage!!,
+                            text = msg,
                             style = MaterialTheme.typography.labelMedium,
                             color = MeridianEmeraldAccent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

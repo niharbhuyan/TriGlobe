@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.GeminiIntelligenceRepository
 import com.example.data.ai.GeminiNewsWeatherRepository
 import com.example.data.ai.GroundedSource
+import com.example.data.ai.StructuredAudioBriefing
 import com.example.data.cloud.ArticlePollRepository
 import com.example.data.cloud.ArticlePollUiState
 import com.example.data.cloud.CloudSyncRepository
@@ -90,6 +91,20 @@ sealed interface AiTextUiState {
     data class Error(val message: String) : AiTextUiState
 }
 
+sealed interface AudioBriefingUiState {
+    data object Idle : AudioBriefingUiState
+    data object Loading : AudioBriefingUiState
+    data class Ready(val briefing: StructuredAudioBriefing) : AudioBriefingUiState
+    data class Error(val message: String) : AudioBriefingUiState
+}
+
+sealed interface DualCountryPerspectiveUiState {
+    data object Idle : DualCountryPerspectiveUiState
+    data object Loading : DualCountryPerspectiveUiState
+    data class Ready(val result: com.example.data.ai.DualCountryPerspectiveResult) : DualCountryPerspectiveUiState
+    data class Error(val message: String) : DualCountryPerspectiveUiState
+}
+
 data class SqlDatabaseStats(
     val cachedArticlesCount: Int = 0,
     val weatherCacheCount: Int = 0,
@@ -99,9 +114,20 @@ data class SqlDatabaseStats(
     val encryptedVaultCount: Int = 0
 )
 
+data class OfflineCacheDiagnostics(
+    val mediaDiskBytes: Long = 0L,
+    val mediaMaxBytes: Long = 200L * 1024L * 1024L,
+    val mediaEntryCount: Int = 0,
+    val cachedBookmarkImagesCount: Int = 0,
+    val totalBookmarkImagesCount: Int = 0,
+    val isBundleDownloading: Boolean = false,
+    val lastBundleSummary: String? = null
+)
+
 data class DashboardFilterState(
     val selectedCountryCode: String = "US",
     val selectedStateName: String = "",
+    val selectedDistrictName: String = "",
     val selectedCategory: String = "All",
     val searchQuery: String = "",
     val selectedTag: String? = null,
@@ -125,7 +151,8 @@ class DashboardViewModel(
     private val prefsRepo: PreferencesRepository? = null,
     private val offlineNewsWeatherRepo: OfflineNewsWeatherRepository = OfflineNewsWeatherRepository(
         worldNewsDao = MeridianDatabase.getInstance(appContext).worldNewsDao(),
-        weatherCacheDao = MeridianDatabase.getInstance(appContext).weatherCacheDao()
+        weatherCacheDao = MeridianDatabase.getInstance(appContext).weatherCacheDao(),
+        encryptedIngestionDao = MeridianDatabase.getInstance(appContext).encryptedIngestionDao()
     ),
     private val geminiNewsWeatherRepo: GeminiNewsWeatherRepository = GeminiNewsWeatherRepository(offlineNewsWeatherRepo),
     private val worldClockRepo: WorldClockRepository = WorldClockRepository(
@@ -166,6 +193,12 @@ class DashboardViewModel(
     private val _dailyBriefingState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val dailyBriefingState: StateFlow<AiTextUiState> = _dailyBriefingState.asStateFlow()
 
+    private val _audioBriefingState = MutableStateFlow<AudioBriefingUiState>(AudioBriefingUiState.Idle)
+    val audioBriefingState: StateFlow<AudioBriefingUiState> = _audioBriefingState.asStateFlow()
+
+    private val _perspectiveState = MutableStateFlow<DualCountryPerspectiveUiState>(DualCountryPerspectiveUiState.Idle)
+    val perspectiveState: StateFlow<DualCountryPerspectiveUiState> = _perspectiveState.asStateFlow()
+
     private val _weatherInsightState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val weatherInsightState: StateFlow<AiTextUiState> = _weatherInsightState.asStateFlow()
 
@@ -186,6 +219,14 @@ class DashboardViewModel(
         )
     )
     val syncSnapshot: StateFlow<RealtimeSyncSnapshot> = _syncSnapshot.asStateFlow()
+
+    private val _offlineCacheDiagnostics = MutableStateFlow(OfflineCacheDiagnostics())
+    val offlineCacheDiagnostics: StateFlow<OfflineCacheDiagnostics> = _offlineCacheDiagnostics.asStateFlow()
+
+    private val _cloudSyncLocked = MutableStateFlow(false)
+
+    @Volatile
+    private var cloudObserversStarted = false
 
     private var lastActiveSettings: UserSettingsState = UserSettingsState()
 
@@ -332,14 +373,13 @@ class DashboardViewModel(
         observeConnectivityAndReconcile()
         startAdaptiveForegroundSyncLoop()
         startAutoArticleBulletSummarizer()
-        if (currentUserId.isNotBlank()) {
-            observeCloudBookmarksAndMerge()
-            observeCloudLocationsAndMerge()
-            reconcileOfflineCacheToCloud()
-        }
+        refreshOfflineCacheDiagnostics()
         viewModelScope.launch {
             val initialSettings = prefsRepo?.settingsFlow?.first() ?: UserSettingsState()
             lastActiveSettings = initialSettings
+            if (currentUserId.isNotBlank() && !initialSettings.biometricLockEnabled && !_cloudSyncLocked.value) {
+                startCloudStreamsIfNeeded()
+            }
             if (initialSettings.lastSyncMillis > 0L) {
                 _syncSnapshot.update { current ->
                     current.copy(
@@ -357,6 +397,7 @@ class DashboardViewModel(
                 it.copy(
                     selectedCountryCode = initialSettings.preferredCountry,
                     selectedStateName = initialSettings.preferredState,
+                    selectedDistrictName = initialSettings.preferredDistrict,
                     selectedCategory = if (hasCustomCategories) CountryCatalog.MY_FEED_CATEGORY else it.selectedCategory
                 )
             }
@@ -418,7 +459,7 @@ class DashboardViewModel(
                         )
                     }
                     if (needsReconnectSync) {
-                        if (isSignedIn) {
+                        if (isSignedIn && !_cloudSyncLocked.value) {
                             reconcileOfflineCacheToCloud()
                         }
                         refreshCurrentCountry(
@@ -456,6 +497,47 @@ class DashboardViewModel(
 
     private val isSignedIn: Boolean
         get() = currentUserId.isNotBlank()
+
+    private fun startCloudStreamsIfNeeded() {
+        if (cloudObserversStarted || !isSignedIn || _cloudSyncLocked.value) return
+        cloudObserversStarted = true
+        observeCloudBookmarksAndMerge()
+        observeCloudLocationsAndMerge()
+        reconcileOfflineCacheToCloud()
+    }
+
+    fun setCloudSyncLocked(locked: Boolean) {
+        val wasLocked = _cloudSyncLocked.value
+        _cloudSyncLocked.value = locked
+        if (!locked && isSignedIn) {
+            if (!cloudObserversStarted) {
+                startCloudStreamsIfNeeded()
+            } else if (wasLocked) {
+                reconcileOfflineCacheToCloud()
+            }
+        }
+    }
+
+    fun refreshOfflineCacheDiagnostics() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val stats = CoilCacheProvider.getDiskCacheStats(appContext)
+            val savedWithImages = runCatching {
+                dao.getBookmarkedArticlesSync().filter { !it.imageUrl.isNullOrBlank() }
+            }.getOrDefault(emptyList())
+            val cachedCount = savedWithImages.count {
+                CoilCacheProvider.isImageCachedOnDisk(appContext, it.imageUrl)
+            }
+            _offlineCacheDiagnostics.update {
+                it.copy(
+                    mediaDiskBytes = stats.usedBytes,
+                    mediaMaxBytes = stats.maxBytes,
+                    mediaEntryCount = stats.entryCount,
+                    cachedBookmarkImagesCount = cachedCount,
+                    totalBookmarkImagesCount = savedWithImages.size
+                )
+            }
+        }
+    }
 
     private fun seedDefaultClocksIfNeeded() {
         viewModelScope.launch {
@@ -568,6 +650,10 @@ class DashboardViewModel(
             onComplete?.invoke("Sign in with Google to back up your offline vault to the cloud.")
             return
         }
+        if (_cloudSyncLocked.value) {
+            onComplete?.invoke("Verify fingerprint, face, or MFA to unlock cloud sync.")
+            return
+        }
         viewModelScope.launch {
             var syncedBookmarks = 0
             var syncedLocations = 0
@@ -667,53 +753,113 @@ class DashboardViewModel(
         }
     }
 
-    fun selectCountry(countryCode: String, settings: UserSettingsState, initialStateName: String = "") {
+    fun selectCountry(
+        countryCode: String,
+        settings: UserSettingsState,
+        initialStateName: String = "",
+        initialDistrictName: String = ""
+    ) {
         _filterState.update {
             it.copy(
                 selectedCountryCode = countryCode,
                 selectedStateName = initialStateName,
+                selectedDistrictName = initialDistrictName,
                 selectedTag = null,
                 dismissedAlertKey = null
             )
         }
         _dailyBriefingState.value = AiTextUiState.Idle
+        _audioBriefingState.value = AudioBriefingUiState.Idle
         _mapsInsightState.value = AiTextUiState.Idle
-        refreshCurrentCountry(settings.copy(preferredCountry = countryCode, preferredState = initialStateName))
+        refreshCurrentCountry(
+            settings.copy(
+                preferredCountry = countryCode,
+                preferredState = initialStateName,
+                preferredDistrict = initialDistrictName
+            )
+        )
     }
 
     fun selectState(stateName: String, settings: UserSettingsState) {
         _filterState.update { current ->
             val nextState = if (current.selectedStateName.equals(stateName, ignoreCase = true)) "" else stateName
-            current.copy(selectedStateName = nextState, selectedTag = null)
+            current.copy(selectedStateName = nextState, selectedDistrictName = "", selectedTag = null)
         }
         _dailyBriefingState.value = AiTextUiState.Idle
+        _audioBriefingState.value = AudioBriefingUiState.Idle
         _mapsInsightState.value = AiTextUiState.Idle
-        refreshCurrentCountry(settings.copy(preferredState = _filterState.value.selectedStateName))
+        val updated = _filterState.value
+        refreshCurrentCountry(
+            settings.copy(
+                preferredState = updated.selectedStateName,
+                preferredDistrict = updated.selectedDistrictName
+            )
+        )
+    }
+
+    fun selectDistrict(districtName: String, settings: UserSettingsState) {
+        _filterState.update { current ->
+            val nextDistrict = if (current.selectedDistrictName.equals(districtName, ignoreCase = true)) "" else districtName
+            // If no state was explicitly selected yet, infer the state owning this district/city
+            val inferredState = if (nextDistrict.isNotBlank() && current.selectedStateName.isBlank()) {
+                CountryCatalog.districtsForCountry(current.selectedCountryCode)
+                    .firstOrNull { it.name.equals(nextDistrict, ignoreCase = true) }
+                    ?.stateName
+                    .orEmpty()
+            } else {
+                current.selectedStateName
+            }
+            current.copy(
+                selectedStateName = inferredState,
+                selectedDistrictName = nextDistrict,
+                selectedTag = null
+            )
+        }
+        _dailyBriefingState.value = AiTextUiState.Idle
+        _audioBriefingState.value = AudioBriefingUiState.Idle
+        _mapsInsightState.value = AiTextUiState.Idle
+        val updated = _filterState.value
+        refreshCurrentCountry(
+            settings.copy(
+                preferredState = updated.selectedStateName,
+                preferredDistrict = updated.selectedDistrictName
+            )
+        )
     }
 
     fun autoDetectCountryAndState(
         settings: UserSettingsState,
-        onDetected: (countryCode: String, stateName: String) -> Unit = { _, _ -> }
+        onDetected: (countryCode: String, stateName: String) -> Unit = { _, _ -> },
+        onDetectedFull: ((countryCode: String, stateName: String, districtName: String) -> Unit)? = null
     ) {
         if (_filterState.value.isAutoDetecting) return
         viewModelScope.launch {
-            _filterState.update { it.copy(isAutoDetecting = true, autoDetectedBanner = "Auto-detecting country & state…") }
+            _filterState.update { it.copy(isAutoDetecting = true, autoDetectedBanner = "Auto-detecting country, state & district…") }
             val result = com.example.util.LocationAutoDetector.detectCountryAndState(appContext)
             result.onSuccess { detected ->
                 val stateName = detected.state?.name.orEmpty()
+                val districtName = detected.districtCity?.name ?: detected.detectedCity
                 _filterState.update {
                     it.copy(
                         selectedCountryCode = detected.country.code,
                         selectedStateName = stateName,
+                        selectedDistrictName = districtName,
                         isAutoDetecting = false,
-                        autoDetectedBanner = "Auto-detected: ${detected.country.flagEmoji} ${stateName.ifBlank { detected.detectedCity }}, ${detected.country.name} (${detected.methodLabel})"
+                        autoDetectedBanner = buildString {
+                            append("Auto-detected: ${detected.country.flagEmoji} ")
+                            if (districtName.isNotBlank()) append("$districtName, ")
+                            if (stateName.isNotBlank()) append("$stateName, ")
+                            append("${detected.country.name} (${detected.methodLabel})")
+                        }
                     )
                 }
                 onDetected(detected.country.code, stateName)
+                onDetectedFull?.invoke(detected.country.code, stateName, districtName)
                 refreshCurrentCountry(
                     settings.copy(
                         preferredCountry = detected.country.code,
-                        preferredState = stateName
+                        preferredState = stateName,
+                        preferredDistrict = districtName
                     )
                 )
             }.onFailure {
@@ -753,7 +899,7 @@ class DashboardViewModel(
             return
         }
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         viewModelScope.launch {
             if (!connectivityState.value.isOnline) {
                 return@launch
@@ -805,10 +951,14 @@ class DashboardViewModel(
         lastActiveSettings = settings
         val state = _filterState.value
         val activeStateName = state.selectedStateName
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, activeStateName)
+        val activeDistrictName = state.selectedDistrictName
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, activeStateName, activeDistrictName)
         viewModelScope.launch {
             val net = connectivityState.value
             if (!net.isOnline) {
+                offlineNewsWeatherRepo.getWeatherWithEncryptedFallback(country.code)
+                offlineNewsWeatherRepo.getArticlesWithEncryptedFallback(country.code)
+                refreshOfflineCacheDiagnostics()
                 _syncSnapshot.update {
                     it.copy(
                         status = SyncConsistencyStatus.OFFLINE_SSOT_ACTIVE,
@@ -819,7 +969,7 @@ class DashboardViewModel(
                 _filterState.update {
                     it.copy(
                         isRefreshing = false,
-                        syncStatusMessage = "Offline mode • Serving consistent Room SQLite cache."
+                        syncStatusMessage = "Offline mode • Serving consistent Room & encrypted vault cache."
                     )
                 }
                 return@launch
@@ -852,6 +1002,7 @@ class DashboardViewModel(
             val isNewsFresh = !forceRefresh &&
                 !isReconnectReconciliation &&
                 activeStateName.isBlank() &&
+                activeDistrictName.isBlank() &&
                 matchingCategoryArticles.isNotEmpty() &&
                 (nowCheck - latestCategoryFetch) < NEWS_CACHE_TTL_MS
 
@@ -918,10 +1069,13 @@ class DashboardViewModel(
             } else {
                 state.selectedCategory
             }
+            val effectiveStateOrDistrict = listOf(activeDistrictName, activeStateName)
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
             val report = ingestionEngine.ingestImmediately(
                 country = country,
                 category = ingestionCategory,
-                stateName = activeStateName,
+                stateName = effectiveStateOrDistrict,
                 settings = settings,
                 bandwidthTier = bandwidthTier,
                 triggerTag = triggerTag,
@@ -1046,10 +1200,14 @@ class DashboardViewModel(
      */
     fun ensureMorningDailyNewsDigest(settings: UserSettingsState, forceRegenerate: Boolean = false) {
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val tz = TimeZone.getTimeZone(country.zoneId)
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
-        val digestId = "${country.code}_${state.selectedStateName.ifBlank { "NATIONAL" }}_${dateKey}_${settings.languageCode}"
+        val stateOrDistrictKey = listOf(state.selectedStateName, state.selectedDistrictName)
+            .filter { it.isNotBlank() }
+            .joinToString("_")
+            .ifBlank { "NATIONAL" }
+        val digestId = "${country.code}_${stateOrDistrictKey}_${dateKey}_${settings.languageCode}"
 
         viewModelScope.launch {
             if (!forceRegenerate) {
@@ -1088,9 +1246,10 @@ class DashboardViewModel(
             val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${article.id}"
             if (nextBookmarked) {
                 CoilCacheProvider.prefetchForOffline(appContext, updated.imageUrl)
+                refreshOfflineCacheDiagnostics()
                 if (isSignedIn) {
                     outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id, now)
-                    val synced = if (connectivityState.value.isOnline) {
+                    val synced = if (connectivityState.value.isOnline && !_cloudSyncLocked.value) {
                         cloudSync.saveBookmark(updated).isSuccess
                     } else false
                     if (synced) {
@@ -1108,6 +1267,8 @@ class DashboardViewModel(
                         it.copy(
                             syncStatusMessage = if (synced) {
                                 "Saved offline & synced: ${article.title.take(36)}"
+                            } else if (_cloudSyncLocked.value) {
+                                "Saved offline • unlock biometrics/MFA to sync: ${article.title.take(28)}"
                             } else {
                                 "Saved offline • queued for cloud sync: ${article.title.take(32)}"
                             }
@@ -1119,9 +1280,10 @@ class DashboardViewModel(
                     }
                 }
             } else {
+                refreshOfflineCacheDiagnostics()
                 if (isSignedIn) {
                     outboxManager.enqueueBookmarkDelete(currentUserId, article.id, now)
-                    val deletedRemote = if (connectivityState.value.isOnline) {
+                    val deletedRemote = if (connectivityState.value.isOnline && !_cloudSyncLocked.value) {
                         cloudSync.removeBookmark(article.id).isSuccess
                     } else false
                     if (deletedRemote) {
@@ -1152,7 +1314,7 @@ class DashboardViewModel(
             if (isSignedIn) {
                 dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
                     outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id)
-                    if (connectivityState.value.isOnline && cloudSync.saveBookmark(updated).isSuccess) {
+                    if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.saveBookmark(updated).isSuccess) {
                         outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${updated.id}")
                     }
                 }
@@ -1166,7 +1328,7 @@ class DashboardViewModel(
             if (isSignedIn) {
                 dao.getArticleById(articleId)?.takeIf { it.bookmarked }?.let { updated ->
                     outboxManager.enqueueBookmarkUpsert(currentUserId, updated.id)
-                    if (connectivityState.value.isOnline && cloudSync.saveBookmark(updated).isSuccess) {
+                    if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.saveBookmark(updated).isSuccess) {
                         outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:${updated.id}")
                     }
                 }
@@ -1177,20 +1339,159 @@ class DashboardViewModel(
     fun prefetchAllBookmarksForOffline(onComplete: (String) -> Unit = {}) {
         viewModelScope.launch {
             val saved = dao.getBookmarkedArticlesSync()
-            var imageCount = 0
-            saved.forEach { article ->
-                if (!article.imageUrl.isNullOrBlank()) {
-                    CoilCacheProvider.prefetchForOffline(appContext, article.imageUrl)
-                    imageCount++
-                }
+            if (saved.isEmpty()) {
+                val msg = "No bookmarked articles to cache yet."
+                _filterState.update { it.copy(syncStatusMessage = msg) }
+                onComplete(msg)
+                return@launch
             }
-            val msg = if (saved.isEmpty()) {
-                "No bookmarked articles to cache yet."
-            } else {
-                "Verified ${saved.size} saved stories & queued $imageCount cover images for offline access."
-            }
+            val report = CoilCacheProvider.prefetchBatchForOffline(
+                context = appContext,
+                imageUrls = saved.map { it.imageUrl },
+                dataSaverMode = lastActiveSettings.dataSaverMode
+            )
+            refreshOfflineCacheDiagnostics()
+            val mbUsed = String.format(Locale.US, "%.2f", report.diskUsedBytes / (1024.0 * 1024.0))
+            val msg = "Verified ${saved.size} saved stories • ${report.totalCachedCount}/${report.requestedCount} images on disk (${mbUsed} MB used)."
             _filterState.update { it.copy(syncStatusMessage = msg) }
             onComplete(msg)
+        }
+    }
+
+    fun downloadComprehensiveOfflineBundle(
+        settings: UserSettingsState,
+        onComplete: (String) -> Unit = {}
+    ) {
+        if (_offlineCacheDiagnostics.value.isBundleDownloading) return
+        viewModelScope.launch {
+            _offlineCacheDiagnostics.update { it.copy(isBundleDownloading = true) }
+            val state = _filterState.value
+            val activeCountry = CountryCatalog.resolveRegionTarget(
+                state.selectedCountryCode,
+                state.selectedStateName,
+                state.selectedDistrictName
+            )
+            if (!connectivityState.value.isOnline) {
+                val recoveredWeather = offlineNewsWeatherRepo.getWeatherWithEncryptedFallback(activeCountry.code)
+                val recoveredArticles = offlineNewsWeatherRepo.getArticlesWithEncryptedFallback(activeCountry.code)
+                refreshOfflineCacheDiagnostics()
+                val msg = "Offline • Recovered ${recoveredArticles.size} stories${if (recoveredWeather != null) " + weather" else ""} from Room & AES-256-GCM vault."
+                _offlineCacheDiagnostics.update {
+                    it.copy(isBundleDownloading = false, lastBundleSummary = msg)
+                }
+                _filterState.update { it.copy(syncStatusMessage = msg) }
+                onComplete(msg)
+                return@launch
+            }
+
+            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
+                context = appContext,
+                dataSaverMode = settings.dataSaverMode
+            )
+            var articleCount = 0
+            var weatherZonesSynced = 0
+            try {
+                // 1. Active region full weather + news + clock ingestion
+                ingestionEngine.ingestImmediately(
+                    country = activeCountry,
+                    category = "All",
+                    stateName = listOf(state.selectedDistrictName, state.selectedStateName)
+                        .filter { it.isNotBlank() }
+                        .joinToString(", "),
+                    settings = settings,
+                    bandwidthTier = bandwidthTier,
+                    triggerTag = "OFFLINE_BUNDLE",
+                    skipWeatherIfFresh = false,
+                    skipNewsIfFresh = false,
+                    skipClockIfFresh = false
+                )
+
+                // 2. Customized preferred category feeds (if configured)
+                CountryCatalog.parsePreferredCategoriesCsv(settings.preferredNewsCategoriesCsv)
+                    .take(3)
+                    .forEach { cat ->
+                        newsApi.fetchCountryNews(
+                            country = activeCountry,
+                            category = cat,
+                            dataSaverMode = settings.dataSaverMode,
+                            stateName = state.selectedStateName,
+                            languageCode = settings.languageCode
+                        ).onSuccess { fetched ->
+                            if (fetched.isNotEmpty()) {
+                                offlineNewsWeatherRepo.cacheWorldNews(fetched)
+                            }
+                        }
+                    }
+
+                val cachedArticles = dao.getArticlesByCountrySync(activeCountry.code)
+                articleCount = cachedArticles.size
+
+                // 3. Pinned world clocks weather zones + AES-256-GCM vault sealing
+                val zones = (listOf(activeCountry) + pinnedClocks.value.map { CountryCatalog.byCode(it.countryCode) })
+                    .distinctBy { it.code }
+                    .take(bandwidthTier.maxWeatherZones.coerceAtLeast(4))
+                zones.forEach { zoneCountry ->
+                    when (val outcome = weatherApi.fetchLiveWeatherAdaptive(zoneCountry, bandwidthTier)) {
+                        is com.example.data.remote.WeatherFetchOutcome.Updated -> {
+                            weatherZonesSynced++
+                            offlineNewsWeatherRepo.cacheWeather(outcome.weather)
+                            com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreWeather(
+                                dao = encryptedIngestionDao,
+                                weather = outcome.weather,
+                                providerName = outcome.providerName,
+                                ttlSeconds = 900,
+                                triggerSource = "OFFLINE_BUNDLE"
+                            )
+                        }
+                        is com.example.data.remote.WeatherFetchOutcome.NotModified304 -> weatherZonesSynced++
+                        is com.example.data.remote.WeatherFetchOutcome.Failure -> Unit
+                    }
+                }
+
+                // 4. Prefetch bookmark + regional hero images into Coil disk cache
+                val saved = dao.getBookmarkedArticlesSync()
+                val imageTargets = (saved.map { it.imageUrl } + cachedArticles.take(12).map { it.imageUrl })
+                    .filterNotNull()
+                    .distinct()
+                val mediaReport = CoilCacheProvider.prefetchBatchForOffline(
+                    context = appContext,
+                    imageUrls = imageTargets,
+                    dataSaverMode = settings.dataSaverMode
+                )
+
+                // 5. Reconcile outbox mutations if unlocked & signed in
+                if (isSignedIn && !_cloudSyncLocked.value) {
+                    outboxManager.flushPendingOperations(
+                        ownerUid = currentUserId,
+                        settingsProvider = { prefsRepo?.settingsFlow?.first() ?: settings },
+                        isOnline = true,
+                        forceDue = true
+                    )
+                }
+
+                prefsRepo?.recordLastSync()
+                TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+                refreshOfflineCacheDiagnostics()
+
+                val mbUsed = String.format(Locale.US, "%.2f", mediaReport.diskUsedBytes / (1024.0 * 1024.0))
+                val msg = "Offline pack ready: $articleCount articles • $weatherZonesSynced weather zones • ${mediaReport.totalCachedCount} images (${mbUsed} MB)."
+                _offlineCacheDiagnostics.update {
+                    it.copy(isBundleDownloading = false, lastBundleSummary = msg)
+                }
+                _filterState.update { it.copy(syncStatusMessage = msg) }
+                onComplete(msg)
+            } catch (e: CancellationException) {
+                _offlineCacheDiagnostics.update { it.copy(isBundleDownloading = false) }
+                throw e
+            } catch (e: Exception) {
+                Log.w(DASH_TAG, "Offline bundle download warning", e)
+                refreshOfflineCacheDiagnostics()
+                val msg = "Offline pack partially cached ($articleCount articles)."
+                _offlineCacheDiagnostics.update {
+                    it.copy(isBundleDownloading = false, lastBundleSummary = msg)
+                }
+                onComplete(msg)
+            }
         }
     }
 
@@ -1203,7 +1504,7 @@ class DashboardViewModel(
             if (isSignedIn) {
                 readIds.forEach { id ->
                     outboxManager.enqueueBookmarkDelete(currentUserId, id)
-                    if (connectivityState.value.isOnline && cloudSync.removeBookmark(id).isSuccess) {
+                    if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.removeBookmark(id).isSuccess) {
                         outboxManager.clearOperation("${com.example.sync.OfflineSyncOutboxManager.TYPE_BOOKMARK}:$id")
                         knownCloudBookmarkIds.remove(id)
                     }
@@ -1235,7 +1536,7 @@ class DashboardViewModel(
                 worldClockRepo.removeTimeZone(country.zoneId)
                 if (isSignedIn) {
                     outboxManager.enqueueClockDelete(currentUserId, country.code, country.zoneId)
-                    if (connectivityState.value.isOnline && cloudSync.removeLocation(country.code).isSuccess) {
+                    if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.removeLocation(country.code).isSuccess) {
                         outboxManager.clearOperation(opKey)
                     }
                 }
@@ -1243,7 +1544,7 @@ class DashboardViewModel(
                 val saved = worldClockRepo.addOrPinTimeZone(country)
                 if (isSignedIn) {
                     outboxManager.enqueueClockUpsert(currentUserId, country.code, country.zoneId)
-                    if (connectivityState.value.isOnline && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
+                    if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
                         outboxManager.clearOperation(opKey)
                     }
                 }
@@ -1258,7 +1559,7 @@ class DashboardViewModel(
             if (isSignedIn) {
                 val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK}:${country.code.uppercase()}"
                 outboxManager.enqueueClockUpsert(currentUserId, country.code, country.zoneId)
-                if (connectivityState.value.isOnline && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
+                if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.saveLocation(country, saved.displayOrder).isSuccess) {
                     outboxManager.clearOperation(opKey)
                 }
             }
@@ -1272,7 +1573,7 @@ class DashboardViewModel(
             if (isSignedIn) {
                 val opKey = "${com.example.sync.OfflineSyncOutboxManager.TYPE_CLOCK}:${countryCode.uppercase()}"
                 outboxManager.enqueueClockDelete(currentUserId, countryCode, zoneId)
-                if (connectivityState.value.isOnline && cloudSync.removeLocation(countryCode).isSuccess) {
+                if (connectivityState.value.isOnline && !_cloudSyncLocked.value && cloudSync.removeLocation(countryCode).isSuccess) {
                     outboxManager.clearOperation(opKey)
                 }
             }
@@ -1296,9 +1597,64 @@ class DashboardViewModel(
 
     fun refreshWeatherForAllPinned() {
         viewModelScope.launch {
+            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
+                context = appContext,
+                dataSaverMode = lastActiveSettings.dataSaverMode
+            )
             pinnedClocks.value.forEach { clock ->
                 val c = CountryCatalog.byCode(clock.countryCode)
-                weatherApi.fetchLiveWeather(c).onSuccess { dao.upsertWeather(it) }
+                val reqStartedMs = System.currentTimeMillis()
+                when (val outcome = weatherApi.fetchLiveWeatherAdaptive(c, bandwidthTier)) {
+                    is com.example.data.remote.WeatherFetchOutcome.Updated -> {
+                        val elapsedMs = (System.currentTimeMillis() - reqStartedMs).coerceAtLeast(1L)
+                        offlineNewsWeatherRepo.cacheWeather(outcome.weather)
+                        com.example.sync.EncryptedIngestionVaultHelper.encryptAndStoreWeather(
+                            dao = encryptedIngestionDao,
+                            weather = outcome.weather,
+                            providerName = outcome.providerName,
+                            ttlSeconds = 900,
+                            triggerSource = "PINNED_WEATHER_REFRESH"
+                        )
+                        apiIngestionDao.insertLog(
+                            ApiIngestionLogEntity(
+                                id = "pin_weather_${c.code}_${System.currentTimeMillis()}",
+                                providerName = outcome.providerName,
+                                apiCategory = "WEATHER",
+                                regionCode = c.code,
+                                status = "SUCCESS",
+                                recordsIngested = 1,
+                                latencyMs = elapsedMs,
+                                cacheTtlSeconds = 900,
+                                triggerSource = "PINNED_WEATHER_REFRESH",
+                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                                    "${c.code}:${outcome.weather.tempCelsius}:${outcome.weather.fetchedAtMillis}"
+                                ),
+                                ingestedAtMillis = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    is com.example.data.remote.WeatherFetchOutcome.NotModified304 -> {
+                        val elapsedMs = (System.currentTimeMillis() - reqStartedMs).coerceAtLeast(1L)
+                        apiIngestionDao.insertLog(
+                            ApiIngestionLogEntity(
+                                id = "pin_weather_304_${c.code}_${System.currentTimeMillis()}",
+                                providerName = "Open-Meteo Adaptive ETag",
+                                apiCategory = "WEATHER",
+                                regionCode = c.code,
+                                status = "CACHE_HIT",
+                                recordsIngested = 1,
+                                latencyMs = elapsedMs,
+                                cacheTtlSeconds = 900,
+                                triggerSource = "PINNED_WEATHER_REFRESH",
+                                checksumSha256 = MultiApiIngestionArchitectureCatalog.sha256ShortDigest(
+                                    "304:${c.code}:${System.currentTimeMillis()}"
+                                ),
+                                ingestedAtMillis = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    is com.example.data.remote.WeatherFetchOutcome.Failure -> Unit
+                }
             }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
         }
@@ -1317,14 +1673,18 @@ class DashboardViewModel(
         isMorningAutoDigest: Boolean = false
     ) {
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
         val tz = TimeZone.getTimeZone(country.zoneId)
         val cal = Calendar.getInstance(tz)
         val localHour = cal.get(Calendar.HOUR_OF_DAY)
         val dateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
         val friendlyDate = SimpleDateFormat("EEEE, MMM d", Locale.US).apply { timeZone = tz }.format(Date())
-        val digestId = "${country.code}_${state.selectedStateName.ifBlank { "NATIONAL" }}_${dateKey}_$languageCode"
+        val stateOrDistrictKey = listOf(state.selectedStateName, state.selectedDistrictName)
+            .filter { it.isNotBlank() }
+            .joinToString("_")
+            .ifBlank { "NATIONAL" }
+        val digestId = "${country.code}_${stateOrDistrictKey}_${dateKey}_$languageCode"
 
         val greetingHeadline = when (localHour) {
             in 4..11 -> "Good Morning • ${country.capitalCity} Morning Edition ($friendlyDate)"
@@ -1515,9 +1875,16 @@ class DashboardViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(DASH_TAG, "Auto bullet summary failed for ${article.id}", e)
+                    val errorMsg = GeminiNewsWeatherRepository.formatAiErrorMessage(
+                        error = e,
+                        fallback = "Failed to auto-summarize article."
+                    )
+                    Log.e(DASH_TAG, "Auto bullet summary failed for ${article.id}: $errorMsg", e)
                     _inlineArticleSummaries.update {
-                        it + (article.id to AiTextUiState.Error(e.localizedMessage ?: "Failed to auto-summarize article."))
+                        it + (article.id to AiTextUiState.Error(errorMsg))
+                    }
+                    if (GeminiNewsWeatherRepository.isGlobalConfigurationFailure(e)) {
+                        break
                     }
                 }
             }
@@ -1584,9 +1951,13 @@ class DashboardViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(DASH_TAG, "Concise article summary failed", e)
+                val errorMsg = GeminiNewsWeatherRepository.formatAiErrorMessage(
+                    error = e,
+                    fallback = "Failed to generate concise summary."
+                )
+                Log.e(DASH_TAG, "Concise article summary failed: $errorMsg", e)
                 _inlineArticleSummaries.update {
-                    it + (article.id to AiTextUiState.Error(e.localizedMessage ?: "Failed to generate concise summary."))
+                    it + (article.id to AiTextUiState.Error(errorMsg))
                 }
             }
         }
@@ -1619,7 +1990,7 @@ class DashboardViewModel(
             return
         }
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
 
         viewModelScope.launch {
@@ -1740,7 +2111,12 @@ class DashboardViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _articleAiState.value = AiTextUiState.Error(e.localizedMessage ?: "AI action failed.")
+                val errorMsg = GeminiNewsWeatherRepository.formatAiErrorMessage(
+                    error = e,
+                    fallback = "AI action failed."
+                )
+                Log.e(DASH_TAG, "Article AI action failed: $errorMsg", e)
+                _articleAiState.value = AiTextUiState.Error(errorMsg)
             }
         }
     }
@@ -1796,7 +2172,7 @@ class DashboardViewModel(
      */
     fun generateTravelPackingAdvisory(languageCode: String) {
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
         val weatherSummary = currentWeather.value?.let {
             "${it.cityName}: ${it.tempCelsius.toInt()}°C, ${it.conditionLabel}, humidity ${it.humidityPct}%, wind ${it.windKph.toInt()} km/h, UV ${it.uvIndex.toInt()}"
@@ -1864,7 +2240,7 @@ class DashboardViewModel(
     fun runSortScoreAndDecide(languageCode: String) {
         if (_filterState.value.isScoringDecisions) return
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
         val currentStories = filteredArticles.value
         val activeWeather = currentWeather.value
@@ -1911,7 +2287,7 @@ class DashboardViewModel(
      */
     suspend fun buildMorningAnchorScript(languageCode: String): String {
         val state = _filterState.value
-        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName)
+        val country = CountryCatalog.resolveRegionTarget(state.selectedCountryCode, state.selectedStateName, state.selectedDistrictName)
         val langName = LocalizedStrings.languageEnglishName(languageCode)
         val now = System.currentTimeMillis()
         val clockSummary = pinnedClocks.value.take(4).joinToString(", ") { clock ->
@@ -1933,6 +2309,180 @@ class DashboardViewModel(
             articles = filteredArticles.value,
             languageName = langName
         )
+    }
+
+    /**
+     * Generates a structured, TTS-ready Audio Daily Briefing summarizing the top customized world news
+     * headlines (matching preferred categories, watchlist keywords, and selected region/state/district)
+     * via Firebase AI Logic (`gemini-4-hydrogen` + `gemini-3.5-flash-lite` failover).
+     */
+    fun generateCustomizedAudioBriefing(
+        settings: UserSettingsState,
+        onReady: (StructuredAudioBriefing) -> Unit = {}
+    ) {
+        if (_audioBriefingState.value is AudioBriefingUiState.Loading) return
+        val state = _filterState.value
+        val country = CountryCatalog.resolveRegionTarget(
+            state.selectedCountryCode,
+            state.selectedStateName,
+            state.selectedDistrictName
+        )
+        val langName = LocalizedStrings.languageEnglishName(settings.languageCode)
+
+        if (!connectivityState.value.isOnline) {
+            _audioBriefingState.value = AudioBriefingUiState.Error(
+                "Offline — reconnect to generate a fresh Firebase AI Audio Briefing, or tap Listen Live to hear cached headlines."
+            )
+            return
+        }
+
+        val filteredSnapshot = filteredArticles.value
+
+        viewModelScope.launch {
+            _audioBriefingState.value = AudioBriefingUiState.Loading
+            try {
+                val candidateArticles = (filteredSnapshot + dao.getArticlesByCountrySync(country.code))
+                    .distinctBy { it.id }
+                val result = geminiNewsWeatherRepo.generateCustomizedAudioDailyBriefing(
+                    country = country,
+                    weather = currentWeather.value,
+                    articles = candidateArticles,
+                    preferredCategories = settings.preferredNewsCategories(),
+                    watchlistKeywords = settings.watchlistKeywords(),
+                    activeCategory = state.selectedCategory,
+                    tempUnit = settings.temperatureUnit,
+                    languageName = langName
+                )
+                result.onSuccess { briefing ->
+                    _audioBriefingState.value = AudioBriefingUiState.Ready(briefing)
+                    onReady(briefing)
+                    if (isSignedIn) {
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "AI_QUERY",
+                            category = "AudioDailyBriefing",
+                            countryCode = country.code,
+                            durationSeconds = 12,
+                            detailLabel = "Audio Briefing (${briefing.segments.size} stories)"
+                        )
+                    }
+                }.onFailure { err ->
+                    Log.e(DASH_TAG, "Customized audio daily briefing failed", err)
+                    _audioBriefingState.value = AudioBriefingUiState.Error(
+                        err.localizedMessage ?: "Firebase AI Audio Briefing failed."
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(DASH_TAG, "Audio daily briefing timed out", e)
+                _audioBriefingState.value = AudioBriefingUiState.Error(
+                    "Audio briefing generation timed out. Please try again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DASH_TAG, "Audio daily briefing crashed", e)
+                _audioBriefingState.value = AudioBriefingUiState.Error(
+                    e.localizedMessage ?: "Failed to synthesize Audio Daily Briefing."
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetches live (or cached Room fallback) headlines across two selected countries and uses
+     * Firebase AI Logic to compare framing angles, shared verified facts, and divergences.
+     */
+    fun compareDualCountryNewsPerspective(
+        primaryCountryCode: String,
+        secondaryCountryCode: String,
+        topicQuery: String,
+        settings: UserSettingsState
+    ) {
+        if (_perspectiveState.value is DualCountryPerspectiveUiState.Loading) return
+        val primary = CountryCatalog.byCode(primaryCountryCode)
+        val secondary = CountryCatalog.byCode(secondaryCountryCode)
+        val langName = LocalizedStrings.languageEnglishName(settings.languageCode)
+
+        if (!connectivityState.value.isOnline) {
+            _perspectiveState.value = DualCountryPerspectiveUiState.Error(
+                "Offline — reconnect to compare dual-country headlines with Firebase AI."
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _perspectiveState.value = DualCountryPerspectiveUiState.Loading
+            try {
+                val primaryLive = newsApi.fetchCountryNews(
+                    country = primary,
+                    category = "All",
+                    dataSaverMode = settings.dataSaverMode,
+                    languageCode = primary.newsLang
+                ).getOrNull().orEmpty()
+                val primaryArticles = primaryLive.ifEmpty { dao.getArticlesByCountrySync(primary.code) }
+
+                val secondaryLive = newsApi.fetchCountryNews(
+                    country = secondary,
+                    category = "All",
+                    dataSaverMode = settings.dataSaverMode,
+                    languageCode = secondary.newsLang
+                ).getOrNull().orEmpty()
+                val secondaryArticles = secondaryLive.ifEmpty { dao.getArticlesByCountrySync(secondary.code) }
+
+                val filteredPrimary = if (topicQuery.isNotBlank()) {
+                    primaryArticles.filter {
+                        it.title.contains(topicQuery, ignoreCase = true) ||
+                            it.summary.contains(topicQuery, ignoreCase = true)
+                    }.ifEmpty { primaryArticles }
+                } else {
+                    primaryArticles
+                }
+                val filteredSecondary = if (topicQuery.isNotBlank()) {
+                    secondaryArticles.filter {
+                        it.title.contains(topicQuery, ignoreCase = true) ||
+                            it.summary.contains(topicQuery, ignoreCase = true)
+                    }.ifEmpty { secondaryArticles }
+                } else {
+                    secondaryArticles
+                }
+
+                geminiNewsWeatherRepo.compareDualCountryNewsPerspective(
+                    primaryCountry = primary,
+                    primaryArticles = filteredPrimary,
+                    secondaryCountry = secondary,
+                    secondaryArticles = filteredSecondary,
+                    topicFilter = topicQuery,
+                    languageName = langName
+                ).onSuccess { result ->
+                    _perspectiveState.value = DualCountryPerspectiveUiState.Ready(result)
+                    if (isSignedIn) {
+                        cloudSync.logAnalyticsEvent(
+                            eventType = "AI_QUERY",
+                            category = "DualCountryPerspective",
+                            countryCode = "${primary.code}_${secondary.code}",
+                            durationSeconds = 8,
+                            detailLabel = "${primary.code} vs ${secondary.code}"
+                        )
+                    }
+                }.onFailure { err ->
+                    Log.e(DASH_TAG, "Dual-country perspective failed", err)
+                    _perspectiveState.value = DualCountryPerspectiveUiState.Error(
+                        err.localizedMessage ?: "Unable to compare country perspectives."
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(DASH_TAG, "Dual-country perspective timed out", e)
+                _perspectiveState.value = DualCountryPerspectiveUiState.Error(
+                    "Dual-country AI comparison timed out. Please retry."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DASH_TAG, "Dual-country perspective crashed", e)
+                _perspectiveState.value = DualCountryPerspectiveUiState.Error(
+                    e.localizedMessage ?: "Failed to compare news perspectives."
+                )
+            }
+        }
     }
 
     private fun buildDeterministicDigest(
@@ -1972,7 +2522,8 @@ class DashboardViewModel(
                 val db = MeridianDatabase.getInstance(appContext.applicationContext)
                 val offlineRepo = OfflineNewsWeatherRepository(
                     worldNewsDao = db.worldNewsDao(),
-                    weatherCacheDao = db.weatherCacheDao()
+                    weatherCacheDao = db.weatherCacheDao(),
+                    encryptedIngestionDao = db.encryptedIngestionDao()
                 )
                 DashboardViewModel(
                     appContext = appContext.applicationContext,

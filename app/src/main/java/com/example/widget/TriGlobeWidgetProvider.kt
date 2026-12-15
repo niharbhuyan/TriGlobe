@@ -29,20 +29,37 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(WIDGET_PREFS_NAME, Context.MODE_PRIVATE)
-        when (intent.action) {
+        val shouldRefresh = when (intent.action) {
             ACTION_WIDGET_REFRESH -> {
                 com.example.sync.AutoSyncWorker.enqueueImmediateSync(appCtx)
-                refreshAllWidgets(appCtx)
+                true
             }
             ACTION_TOGGLE_FORMAT -> {
                 val current = prefs.getBoolean(KEY_USE_12H, false)
                 prefs.edit().putBoolean(KEY_USE_12H, !current).apply()
-                refreshAllWidgets(appCtx)
+                true
             }
             ACTION_CYCLE_ZONES -> {
                 val page = prefs.getInt(KEY_ZONE_PAGE, 0)
                 prefs.edit().putInt(KEY_ZONE_PAGE, (page + 1) % 3).apply()
-                refreshAllWidgets(appCtx)
+                true
+            }
+            else -> false
+        }
+        if (shouldRefresh) {
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    val appWidgetManager = AppWidgetManager.getInstance(appCtx) ?: return@launch
+                    val ids = appWidgetManager.getAppWidgetIds(
+                        ComponentName(appCtx, TriGlobeWidgetProvider::class.java)
+                    )
+                    if (ids.isNotEmpty()) {
+                        updateWidgetsInternal(appCtx, appWidgetManager, ids)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
             }
         }
     }
@@ -116,7 +133,8 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
 
             val primaryCountry = CountryCatalog.resolveRegionTarget(
                 countryCode = settings?.preferredCountry ?: "US",
-                stateName = settings?.preferredState.orEmpty()
+                stateName = settings?.preferredState.orEmpty(),
+                districtOrCityName = settings?.preferredDistrict.orEmpty()
             )
             val topHeadline = runCatching {
                 dao.getArticlesByCountrySync(primaryCountry.code)
@@ -151,6 +169,11 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
                 }
             }
 
+            if (zonePool.isEmpty()) {
+                zonePool.addAll(
+                    listOf("GB", "JP", "DE", "IN").map { CountryCatalog.byCode(it) }
+                )
+            }
             val startIndex = if (zonePool.size > 4) (zonePage * 2) % zonePool.size else 0
             val visibleZones = (0 until 4).map { idx ->
                 zonePool[(startIndex + idx) % zonePool.size]
@@ -164,8 +187,9 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
             }
             val primaryDstBadge = "${primaryDst.currentOffsetLabel} (${primaryDst.zoneAbbreviation}) • ${primaryDst.statusBadge}"
 
-            val syncLabel = if ((settings?.lastSyncMillis ?: 0L) > 0L) {
-                WorldClockFormatter.relativeTime(settings!!.lastSyncMillis)
+            val lastSyncMillis = settings?.lastSyncMillis ?: 0L
+            val syncLabel = if (lastSyncMillis > 0L) {
+                WorldClockFormatter.relativeTime(lastSyncMillis)
             } else {
                 "Auto-DST"
             }

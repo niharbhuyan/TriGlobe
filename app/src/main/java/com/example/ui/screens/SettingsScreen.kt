@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.HighQuality
@@ -107,6 +108,10 @@ fun SettingsScreen(
     onTestNotification: () -> Unit,
     onClearRoomCache: (includeBookmarks: Boolean) -> Unit,
     onNavigateBack: (() -> Unit)? = null,
+    offlineCacheDiagnostics: com.example.ui.viewmodel.OfflineCacheDiagnostics = com.example.ui.viewmodel.OfflineCacheDiagnostics(),
+    pendingOutboxCount: Int = 0,
+    onDownloadOfflineBundle: ((String) -> Unit) -> Unit = {},
+    onClearMediaCache: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -717,6 +722,89 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.settings_clear_cache_action))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Offline Media Disk, AES-256 Vault & Offline Pack Card
+            item {
+                val mediaDiskMb = remember(offlineCacheDiagnostics.mediaDiskBytes) {
+                    String.format(
+                        java.util.Locale.US,
+                        "%.2f MB",
+                        offlineCacheDiagnostics.mediaDiskBytes / (1024.0 * 1024.0)
+                    )
+                }
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_offline_media_diagnostics")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Offline Media, Vault & Sync Queue",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Media Disk Cache: $mediaDiskMb • Bookmarked Covers: ${offlineCacheDiagnostics.cachedBookmarkImagesCount}/${offlineCacheDiagnostics.totalBookmarkImagesCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "AES-256 Encrypted Vault: ${sqlDatabaseStats.encryptedVaultCount} sealed • Outbox Queue: $pendingOutboxCount pending",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!offlineCacheDiagnostics.lastBundleSummary.isNullOrBlank()) {
+                            Text(
+                                text = offlineCacheDiagnostics.lastBundleSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MeridianEmeraldAccent
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onDownloadOfflineBundle {} },
+                                enabled = !offlineCacheDiagnostics.isBundleDownloading,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_download_offline_bundle_button")
+                            ) {
+                                if (offlineCacheDiagnostics.isBundleDownloading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Caching…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                } else {
+                                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download Offline Pack", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onClearMediaCache != null) {
+                                OutlinedButton(
+                                    onClick = onClearMediaCache,
+                                    enabled = !isClearingCache,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_clear_media_cache_button")
+                                ) {
+                                    Text("Clear Media", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }

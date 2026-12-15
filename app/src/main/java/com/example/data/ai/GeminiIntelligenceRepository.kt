@@ -7,22 +7,30 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.APINotConfiguredException
 import com.google.firebase.ai.type.AspectRatio
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ContentBlockedException
 import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.InvalidAPIKeyException
 import com.google.firebase.ai.type.LatLng
+import com.google.firebase.ai.type.PromptBlockedException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.RetrievalConfig
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.SerializationException
 import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ServiceDisabledException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.ToolConfig
+import com.google.firebase.ai.type.UnknownException
+import com.google.firebase.ai.type.UnsupportedUserLocationException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.retrievalConfig
@@ -357,26 +365,54 @@ class GeminiIntelligenceRepository {
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
-        val message = e.message.orEmpty().lowercase()
-        if ("servicedisabled" in message || "vertex ai in firebase api" in message || "app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+        val causeChain = generateSequence<Throwable>(e) { it.cause }.toList()
+        val combinedMessage = causeChain.mapNotNull { it.message }.joinToString(" ").lowercase()
+        if (causeChain.any {
+                it is InvalidAPIKeyException ||
+                    it is APINotConfiguredException ||
+                    it is ServiceDisabledException ||
+                    it is UnsupportedUserLocationException ||
+                    it is PromptBlockedException ||
+                    it is ContentBlockedException
+            } ||
+            "servicedisabled" in combinedMessage ||
+            "vertex ai in firebase api" in combinedMessage ||
+            "app check" in combinedMessage ||
+            NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage)
+        ) {
             return false
         }
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
         if (e is ServerException) {
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
+        }
+        if (e is UnknownException || e is SerializationException) {
+            return causeChain.any {
+                it is java.io.IOException ||
+                    it is java.util.concurrent.TimeoutException ||
+                    it is SerializationException
+            } || TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
         }
         return false
     }
 
     private fun formatAiExceptionMessage(e: Exception): String {
-        val msg = e.message.orEmpty()
-        return if ("servicedisabled" in msg.lowercase() || "vertex ai in firebase api" in msg.lowercase()) {
-            "Firebase Vertex AI API is not enabled yet. Please enable 'Vertex AI in Firebase API' in your Firebase Console (https://console.firebase.google.com/project/triglobe-5bd0f/ailogic)."
-        } else {
-            msg.ifBlank { e.toString() }
+        val chain = generateSequence<Throwable>(e) { it.cause }.toList()
+        val msg = chain.mapNotNull { it.message }.joinToString(" ")
+        return when {
+            "servicedisabled" in msg.lowercase() || "vertex ai in firebase api" in msg.lowercase() ->
+                "Firebase Vertex AI API is not enabled yet. Please enable 'Vertex AI in Firebase API' in your Firebase Console (https://console.firebase.google.com/project/triglobe-5bd0f/ailogic)."
+            e is UnknownException -> {
+                val rootMsg = chain.drop(1)
+                    .mapNotNull { t -> t.localizedMessage?.takeIf { it.isNotBlank() } ?: t::class.simpleName }
+                    .firstOrNull()
+                if (rootMsg != null) "Gemini connection interrupted ($rootMsg)" else msg.ifBlank { e.toString() }
+            }
+            else -> msg.ifBlank { e.toString() }
         }
     }
 

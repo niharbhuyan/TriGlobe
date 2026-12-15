@@ -288,9 +288,9 @@ fun AiVoiceInterpreterPane(
                         .testTag("interpreter_phrase_input")
                 )
 
-                if (!voiceStatusNote.isNullOrBlank()) {
+                voiceStatusNote?.takeIf { it.isNotBlank() }?.let { note ->
                     Text(
-                        text = voiceStatusNote!!,
+                        text = note,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

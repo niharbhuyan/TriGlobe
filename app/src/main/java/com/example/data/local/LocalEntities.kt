@@ -260,13 +260,49 @@ object CountryCatalog {
     }
 
     fun byCode(code: String): CountryInfo =
-        countries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: countries.first()
+        GlobalWorldDirectory.findCountry(code) ?: countries.first()
 
     fun statesForCountry(countryCode: String): List<StateRegionInfo> =
         GlobalWorldDirectory.statesForCountry(countryCode)
 
-    fun resolveRegionTarget(countryCode: String, stateName: String = ""): CountryInfo {
+    fun districtsForState(countryCode: String, stateNameOrCode: String): List<DistrictCityInfo> =
+        GlobalWorldDirectory.districtsForState(countryCode, stateNameOrCode)
+
+    fun districtsForCountry(countryCode: String): List<DistrictCityInfo> =
+        GlobalWorldDirectory.districtsForCountry(countryCode)
+
+    fun searchDistrictsAndCities(
+        countryCode: String,
+        stateNameOrCode: String = "",
+        query: String = "",
+        kindFilter: String = "ALL",
+        limit: Int = 150
+    ): List<DistrictCityInfo> =
+        GlobalWorldDirectory.searchDistrictsAndCities(
+            countryCode = countryCode,
+            stateNameOrCode = stateNameOrCode,
+            query = query,
+            kindFilter = kindFilter,
+            limit = limit
+        )
+
+    fun resolveRegionTarget(
+        countryCode: String,
+        stateName: String = "",
+        districtOrCityName: String = ""
+    ): CountryInfo {
         val base = byCode(countryCode)
+        if (districtOrCityName.isNotBlank()) {
+            val district = GlobalWorldDirectory.findDistrictOrCity(countryCode, stateName, districtOrCityName)
+            if (district != null) {
+                return base.copy(
+                    capitalCity = "${district.name}, ${district.stateName}",
+                    zoneId = district.zoneId,
+                    latitude = district.latitude,
+                    longitude = district.longitude
+                )
+            }
+        }
         if (stateName.isBlank()) return base
         val state = GlobalWorldDirectory.findState(countryCode, stateName) ?: return base
         return base.copy(

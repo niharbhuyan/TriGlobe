@@ -5,15 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="triglobe_clock_sync_cache.xml"/>
+        <exclude domain="file" path="datastore/triglobe_secure_auth_vault.preferences_pb"/>
+        <exclude domain="file" path="datastore/meridian_pulse_prefs.preferences_pb"/>
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="triglobe_clock_sync_cache.xml"/>
+        <exclude domain="file" path="datastore/triglobe_secure_auth_vault.preferences_pb"/>
+        <exclude domain="file" path="datastore/meridian_pulse_prefs.preferences_pb"/>
     </device-transfer>
-    -->
 </data-extraction-rules>

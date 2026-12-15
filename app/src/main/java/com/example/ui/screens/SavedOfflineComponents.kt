@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,13 +51,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.CachedArticleEntity
+import com.example.data.remote.CoilCacheProvider
 import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.viewmodel.OfflineCacheDiagnostics
 import com.example.util.LocalUhdDisplayProfile
 import com.example.util.WorldClockFormatter
 import java.util.Locale
@@ -82,7 +87,12 @@ internal fun OfflineVaultSummaryCard(
     onPrefetchAllOffline: () -> Unit,
     onTogglePlayUnreadQueue: () -> Unit,
     onShareReadingList: () -> Unit,
-    onRequestClearRead: () -> Unit
+    onRequestClearRead: () -> Unit,
+    offlineCacheDiagnostics: OfflineCacheDiagnostics = OfflineCacheDiagnostics(),
+    pendingSyncCount: Int = 0,
+    encryptedVaultCount: Int = 0,
+    weatherCacheCount: Int = 0,
+    onDownloadFullOfflinePack: () -> Unit = {}
 ) {
     val gradientBrush = Brush.linearGradient(
         colors = listOf(
@@ -254,14 +264,72 @@ internal fun OfflineVaultSummaryCard(
                     }
                 }
 
-                if (!cacheStatusMessage.isNullOrBlank()) {
+                // Unified Offline Sync & Media Cache Diagnostics + Full Pack Action
+                val mediaDiskLabel = formatOfflineStorageSize(offlineCacheDiagnostics.mediaDiskBytes)
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offline_vault_diagnostics_strip")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Media Disk: $mediaDiskLabel (${offlineCacheDiagnostics.cachedBookmarkImagesCount}/${offlineCacheDiagnostics.totalBookmarkImagesCount} covers) • Weather Zones: $weatherCacheCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "AES-256 Vault: $encryptedVaultCount sealed • Sync Outbox: ${if (pendingSyncCount == 0) "Synced" else "$pendingSyncCount queued"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = onDownloadFullOfflinePack,
+                    enabled = !offlineCacheDiagnostics.isBundleDownloading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("vault_download_offline_pack_button")
+                ) {
+                    if (offlineCacheDiagnostics.isBundleDownloading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Caching Articles, Media & Weather…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = "Download full offline pack",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isOnline) "Download Full Offline Pack" else "Verify Encrypted Offline Pack",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val effectiveBanner = cacheStatusMessage ?: offlineCacheDiagnostics.lastBundleSummary
+                if (!effectiveBanner.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = cacheStatusMessage,
+                            text = effectiveBanner,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
@@ -309,6 +377,7 @@ internal fun SavedArticleVaultCard(
     dataSaverMode: Boolean,
     isCurrentlySpeaking: Boolean,
     inlineSummaryState: com.example.ui.viewmodel.AiTextUiState? = null,
+    isOnline: Boolean = true,
     onOpenArticle: () -> Unit,
     onToggleReadStatus: () -> Unit,
     onEditNote: () -> Unit,
@@ -318,8 +387,12 @@ internal fun SavedArticleVaultCard(
     onShare: () -> Unit,
     onRemoveBookmark: () -> Unit
 ) {
+    val cardContext = LocalContext.current
     val savedTimestamp = if (article.bookmarkedAtMillis > 0L) article.bookmarkedAtMillis else article.fetchedAtMillis
     val readMinutes = remember(article.offlineBody) { article.estimatedReadMinutes() }
+    val isCoverCachedOnDisk = remember(article.imageUrl, dataSaverMode, isOnline) {
+        CoilCacheProvider.isImageCachedOnDisk(cardContext, article.imageUrl)
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -342,9 +415,15 @@ internal fun SavedArticleVaultCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                if (!article.imageUrl.isNullOrBlank() && !dataSaverMode) {
+                if (!article.imageUrl.isNullOrBlank() && (!dataSaverMode || isCoverCachedOnDisk)) {
                     AsyncImage(
-                        model = article.imageUrl,
+                        model = CoilCacheProvider.buildOfflineAwareImageRequest(
+                            context = cardContext,
+                            imageUrl = article.imageUrl,
+                            isOnline = isOnline,
+                            dataSaverMode = dataSaverMode,
+                            originalSize = false
+                        ),
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         filterQuality = LocalUhdDisplayProfile.current.imageFilterQuality,

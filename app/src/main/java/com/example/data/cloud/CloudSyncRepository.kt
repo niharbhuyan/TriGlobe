@@ -556,6 +556,8 @@ class CloudSyncRepository(
             }
             val snap = requireDb().collection("admins").document(user.uid).get().await()
             snap.exists()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -565,6 +567,8 @@ class CloudSyncRepository(
         return try {
             val snap = requireDb().collection("users").limit(100).get().await()
             snap.size()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, "users")
             1

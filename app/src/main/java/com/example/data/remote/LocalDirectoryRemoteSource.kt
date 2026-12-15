@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.CountryInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -150,12 +151,16 @@ class LocalDirectoryRemoteSource(
                             )
                         )
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                     Log.w(DIR_TAG, "Overpass mirror $endpoint failed: ${e.message}")
                 }
             }
             Result.failure(lastError ?: IllegalStateException("Unable to reach live directory service."))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(DIR_TAG, "Live directory search error", e)
             Result.failure(e)

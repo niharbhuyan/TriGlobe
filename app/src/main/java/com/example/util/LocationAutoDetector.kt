@@ -11,6 +11,7 @@ import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
+import com.example.data.local.DistrictCityInfo
 import com.example.data.local.GlobalWorldDirectory
 import com.example.data.local.StateRegionInfo
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ import kotlin.math.sqrt
 data class AutoDetectedLocation(
     val country: CountryInfo,
     val state: StateRegionInfo?,
+    val districtCity: DistrictCityInfo? = null,
     val detectedCity: String,
     val methodLabel: String
 )
@@ -119,10 +121,24 @@ object LocationAutoDetector {
                     val adminArea = addr.adminArea.orEmpty()
                     val matchedState = GlobalWorldDirectory.findState(country.code, adminArea)
                         ?: findNearestState(country.code, latitude, longitude)
-                    val city = addr.locality ?: matchedState?.capitalCity ?: country.capitalCity
+                    val districtCandidate = addr.subAdminArea?.takeIf { it.isNotBlank() }
+                        ?: addr.locality?.takeIf { it.isNotBlank() }
+                        ?: ""
+                    val matchedDistrict = GlobalWorldDirectory.findDistrictOrCity(
+                        country.code,
+                        matchedState?.name.orEmpty(),
+                        districtCandidate
+                    ) ?: GlobalWorldDirectory.nearestDistrictOrCity(
+                        country.code,
+                        matchedState?.name.orEmpty(),
+                        latitude,
+                        longitude
+                    )
+                    val city = addr.locality ?: matchedDistrict?.name ?: matchedState?.capitalCity ?: country.capitalCity
                     return AutoDetectedLocation(
                         country = country,
                         state = matchedState,
+                        districtCity = matchedDistrict,
                         detectedCity = city,
                         methodLabel = "$sourceLabel (${country.code})"
                     )
@@ -132,15 +148,22 @@ object LocationAutoDetector {
             // Fall through to coordinate distance matching
         }
 
-        // Coordinate Haversine nearest country + state match
+        // Coordinate Haversine nearest country + state + district/city match
         val nearestCountry = CountryCatalog.countries.minByOrNull {
             haversineKm(latitude, longitude, it.latitude, it.longitude)
         } ?: return null
         val nearestState = findNearestState(nearestCountry.code, latitude, longitude)
+        val nearestDistrict = GlobalWorldDirectory.nearestDistrictOrCity(
+            nearestCountry.code,
+            nearestState?.name.orEmpty(),
+            latitude,
+            longitude
+        )
         return AutoDetectedLocation(
             country = nearestCountry,
             state = nearestState,
-            detectedCity = nearestState?.capitalCity ?: nearestCountry.capitalCity,
+            districtCity = nearestDistrict,
+            detectedCity = nearestDistrict?.name ?: nearestState?.capitalCity ?: nearestCountry.capitalCity,
             methodLabel = "$sourceLabel Coordinates"
         )
     }
@@ -171,10 +194,18 @@ object LocationAutoDetector {
                     } else {
                         CountryCatalog.statesForCountry(country.code).firstOrNull()
                     }
+                val matchedDistrict = GlobalWorldDirectory.findDistrictOrCity(
+                    country.code,
+                    state?.name.orEmpty(),
+                    cityName
+                ) ?: if (!lat.isNaN() && !lon.isNaN()) {
+                    GlobalWorldDirectory.nearestDistrictOrCity(country.code, state?.name.orEmpty(), lat, lon)
+                } else null
                 AutoDetectedLocation(
                     country = country,
                     state = state,
-                    detectedCity = cityName.ifBlank { state?.capitalCity ?: country.capitalCity },
+                    districtCity = matchedDistrict,
+                    detectedCity = cityName.ifBlank { matchedDistrict?.name ?: state?.capitalCity ?: country.capitalCity },
                     methodLabel = "Network Geo-IP"
                 )
             }
@@ -206,11 +237,15 @@ object LocationAutoDetector {
         val states = CountryCatalog.statesForCountry(country.code)
         val matchedState = states.firstOrNull { it.zoneId.equals(tzId, ignoreCase = true) }
             ?: states.firstOrNull()
+        val matchedDistrict = matchedState?.let {
+            GlobalWorldDirectory.districtsForState(country.code, it.name).firstOrNull()
+        }
 
         return AutoDetectedLocation(
             country = country,
             state = matchedState,
-            detectedCity = matchedState?.capitalCity ?: country.capitalCity,
+            districtCity = matchedDistrict,
+            detectedCity = matchedDistrict?.name ?: matchedState?.capitalCity ?: country.capitalCity,
             methodLabel = "Device TimeZone & Locale"
         )
     }

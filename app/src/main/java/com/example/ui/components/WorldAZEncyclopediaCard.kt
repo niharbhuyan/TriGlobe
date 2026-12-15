@@ -94,8 +94,9 @@ fun WorldAZEncyclopediaCard(
     var showFullDetails by remember { mutableStateOf(false) }
     var showAtlasDialog by remember { mutableStateOf(false) }
 
+    val matchingCached = cachedDossier?.takeIf { it.countryCode == activeCountry.code }
     val displayedDossier = liveDossier?.takeIf { it.countryCode == activeCountry.code }
-        ?: cachedDossier
+        ?: matchingCached
         ?: remember(activeCountry) {
             CountryEncyclopediaDossier(
                 countryCode = activeCountry.code,
@@ -133,8 +134,9 @@ fun WorldAZEncyclopediaCard(
         liveDossier = null
         dossierError = null
         aiDossierState = AiTextUiState.Idle
-        val stale = cachedDossier == null ||
-            (System.currentTimeMillis() - cachedDossier!!.fetchedAtMillis) > 12L * 60L * 60L * 1000L
+        val currentCached = cachedDossier?.takeIf { it.countryCode == activeCountry.code }
+        val stale = currentCached == null ||
+            (System.currentTimeMillis() - currentCached.fetchedAtMillis) > 12L * 60L * 60L * 1000L
         if (isOnline && stale) {
             refreshCountryDossier()
         }

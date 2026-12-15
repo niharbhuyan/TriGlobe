@@ -14,6 +14,7 @@ import com.example.firebase.authStateFlow
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.signOutUser
 import com.example.security.AuthInputValidator
+import com.example.security.BiometricAuthMode
 import com.example.security.BiometricCapability
 import com.example.security.BiometricSecurityManager
 import com.example.security.EnrolledMfaFactorSummary
@@ -40,7 +41,7 @@ import kotlinx.coroutines.launch
 /**
  * ViewModel coordinating TriGlobe's Secure Authentication Module:
  * - Compliant Google Sign-In via Jetpack Credential Manager (GetSignInWithGoogleOption)
- * - Hardware Biometric Login & Session Unlock (Class 3 Strong Biometric + CryptoObject)
+ * - Hardware Biometric Login & Session Unlock (Fingerprint, Face Unlock & Strong CryptoObject)
  * - Firebase Multi-Factor Authentication (TOTP + SMS) & Hardware Keystore TOTP Vault
  * - Step-Up MFA & Biometric protection gate for user profiles, RBAC elevation, and synced cloud data
  */
@@ -50,10 +51,12 @@ class SecureAuthViewModel(
     private val vaultStore: SecureAuthVaultStore = SecureAuthVaultStore(appContext.applicationContext)
 ) : ViewModel() {
 
+    private val initialModalities = BiometricSecurityManager.detectBiometricModalities(appContext)
     private val _uiState = MutableStateFlow(
         SecureAuthUiState(
             biometricCapability = BiometricSecurityManager.checkCapability(appContext),
-            biometricModalitiesLabel = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel,
+            biometricModalitiesLabel = initialModalities.modalityLabel,
+            biometricModalityInfo = initialModalities,
             firebaseProjectId = authManager.getFirebaseProjectId()
         )
     )
@@ -103,6 +106,7 @@ class SecureAuthViewModel(
             ?.distinct()
             .orEmpty()
 
+        val modalities = BiometricSecurityManager.detectBiometricModalities(appContext)
         _uiState.update { prev ->
             val userChanged = prev.userId != (user?.uid.orEmpty())
             prev.copy(
@@ -116,7 +120,9 @@ class SecureAuthViewModel(
                 isSignedIn = user != null,
                 enrolledFactors = combinedFactors,
                 biometricCapability = BiometricSecurityManager.checkCapability(appContext),
-                biometricModalitiesLabel = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel,
+                biometricModalitiesLabel = modalities.modalityLabel,
+                biometricModalityInfo = modalities,
+                biometricAuthMode = vault.biometricAuthMode,
                 biometricLoginRecord = vault.biometricRecord,
                 biometricSessionVerified = if (userChanged) false else prev.biometricSessionVerified,
                 mfaStepUpVerified = if (userChanged) false else prev.mfaStepUpVerified,
@@ -126,6 +132,7 @@ class SecureAuthViewModel(
                 lockoutSecondsRemaining = ((vault.mfaLockoutUntilMillis - System.currentTimeMillis()) / 1000L)
                     .coerceAtLeast(0L)
                     .toInt(),
+                sessionAutoLockMinutes = vault.sessionAutoLockMinutes,
                 lastAutoRefreshedMillis = System.currentTimeMillis()
             )
         }
@@ -164,8 +171,9 @@ class SecureAuthViewModel(
      */
     fun refreshOnResume(nowMillis: Long = System.currentTimeMillis()) {
         val latestCapability = BiometricSecurityManager.checkCapability(appContext)
-        val latestModalities = BiometricSecurityManager.detectBiometricModalities(appContext).modalityLabel
-        val idleTimeoutMs = _uiState.value.sessionAutoLockMinutes.coerceAtLeast(1) * 60_000L
+        val latestModalities = BiometricSecurityManager.detectBiometricModalities(appContext)
+        val currentMinutes = _uiState.value.sessionAutoLockMinutes
+        val idleTimeoutMs = if (currentMinutes <= 0) 0L else currentMinutes * 60_000L
         val shouldAutoLock = backgroundedAtMillis > 0L && (nowMillis - backgroundedAtMillis) >= idleTimeoutMs
         if (shouldAutoLock) {
             backgroundedAtMillis = 0L
@@ -173,7 +181,8 @@ class SecureAuthViewModel(
         _uiState.update { state ->
             state.copy(
                 biometricCapability = latestCapability,
-                biometricModalitiesLabel = latestModalities,
+                biometricModalitiesLabel = latestModalities.modalityLabel,
+                biometricModalityInfo = latestModalities,
                 biometricSessionVerified = if (shouldAutoLock) false else state.biometricSessionVerified,
                 mfaStepUpVerified = if (shouldAutoLock) false else state.mfaStepUpVerified,
                 lastAutoRefreshedMillis = nowMillis,
@@ -354,6 +363,10 @@ class SecureAuthViewModel(
             _uiState.update { it.copy(errorMessage = "Sign in first before enabling biometric login.") }
             return
         }
+        if (activity == null) {
+            _uiState.update { it.copy(errorMessage = "Biometric enrollment requires an active window.") }
+            return
+        }
         val persistBinding: (Boolean) -> Unit = { strongBound ->
             viewModelScope.launch {
                 val providerLabel = when {
@@ -371,23 +384,21 @@ class SecureAuthViewModel(
                     it.copy(
                         biometricSessionVerified = true,
                         errorMessage = null,
-                        infoMessage = "Biometric login enabled and bound to hardware keystore."
+                        infoMessage = "Biometric login enabled (${state.biometricAuthMode.label})."
                     )
                 }
                 onEnabled()
             }
         }
 
-        if (activity == null) {
-            persistBinding(false)
-            return
-        }
-
         BiometricSecurityManager.authenticateWithCryptoObject(
             activity = activity,
             title = "Enable Biometric Login",
-            subtitle = "Bind ${state.email.ifBlank { "your TriGlobe account" }} to device biometrics",
-            onSuccess = { cipher -> persistBinding(cipher != null) },
+            subtitle = "Bind ${state.email.ifBlank { "your TriGlobe account" }} to ${state.biometricModalitiesLabel}",
+            authMode = state.biometricAuthMode,
+            onSuccess = { cipher ->
+                persistBinding(cipher != null || state.biometricModalityInfo.strongBiometricReady)
+            },
             onFailure = { err -> _uiState.update { it.copy(errorMessage = err) } }
         )
     }
@@ -407,9 +418,13 @@ class SecureAuthViewModel(
     fun authenticateWithBiometrics(
         activity: FragmentActivity?,
         reasonTitle: String = "Unlock TriGlobe Account",
-        reasonSubtitle: String = "Verify your biometrics to unlock profile & synced cloud data",
+        reasonSubtitle: String = "Verify fingerprint or face to unlock profile & synced cloud data",
         onVerified: () -> Unit = {}
     ) {
+        if (activity == null) {
+            _uiState.update { it.copy(errorMessage = "Biometric verification requires an active window.") }
+            return
+        }
         val onUnlockSuccess: () -> Unit = {
             _uiState.update {
                 it.copy(
@@ -426,18 +441,43 @@ class SecureAuthViewModel(
             onVerified()
         }
 
-        if (activity == null) {
-            onUnlockSuccess()
-            return
-        }
-
         BiometricSecurityManager.authenticateWithCryptoObject(
             activity = activity,
             title = reasonTitle,
             subtitle = reasonSubtitle,
+            authMode = _uiState.value.biometricAuthMode,
             onSuccess = { onUnlockSuccess() },
             onFailure = { err -> _uiState.update { it.copy(errorMessage = err) } }
         )
+    }
+
+    fun setBiometricAuthMode(mode: BiometricAuthMode) {
+        _uiState.update {
+            it.copy(
+                biometricAuthMode = mode,
+                infoMessage = "Biometric mode set to ${mode.label}."
+            )
+        }
+        viewModelScope.launch {
+            vaultStore.setBiometricAuthMode(mode)
+        }
+    }
+
+    fun setSessionAutoLockMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(0, 60)
+        _uiState.update {
+            it.copy(
+                sessionAutoLockMinutes = clamped,
+                infoMessage = if (clamped == 0) {
+                    "Auto-lock set to immediate when leaving app."
+                } else {
+                    "Auto-lock timeout set to $clamped minute(s)."
+                }
+            )
+        }
+        viewModelScope.launch {
+            vaultStore.setSessionAutoLockMinutes(clamped)
+        }
     }
 
     fun markBiometricSessionVerified(verified: Boolean) {
@@ -772,7 +812,12 @@ class SecureAuthViewModel(
         action: () -> Unit
     ) {
         val state = _uiState.value
-        if (!state.isSignedIn || state.isProfileAndSyncAuthorized(biometricLockEnabled)) {
+        val authorized = if (state.isSignedIn) {
+            state.isProfileAndSyncAuthorized(biometricLockEnabled)
+        } else {
+            !biometricLockEnabled || state.biometricSessionVerified || state.mfaStepUpVerified
+        }
+        if (authorized) {
             action()
         } else {
             pendingProtectedAction = action

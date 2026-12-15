@@ -255,12 +255,14 @@ class WorldNewsRemoteSource(
         var title = ""
         var link = ""
         var description = ""
+        var contentEncoded = ""
         var source = ""
         var pubDate = ""
         var mediaImageUrl: String? = null
         var mediaVideoUrl: String? = null
 
         val dateFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+        val isoDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
         val now = System.currentTimeMillis()
 
         var eventType = parser.eventType
@@ -273,6 +275,7 @@ class WorldNewsRemoteSource(
                         title = ""
                         link = ""
                         description = ""
+                        contentEncoded = ""
                         source = ""
                         pubDate = ""
                         mediaImageUrl = null
@@ -282,8 +285,9 @@ class WorldNewsRemoteSource(
                             "title" -> title = safeNextText(parser)
                             "link" -> link = safeNextText(parser)
                             "description" -> description = safeNextText(parser)
+                            "content:encoded", "encoded" -> contentEncoded = safeNextText(parser)
                             "source" -> source = safeNextText(parser)
-                            "pubdate" -> pubDate = safeNextText(parser)
+                            "pubdate", "dc:date", "updated" -> pubDate = safeNextText(parser)
                             "media:content", "enclosure", "media:thumbnail" -> {
                                 val mediaUrl = parser.getAttributeValue(null, "url")
                                 val mime = parser.getAttributeValue(null, "type").orEmpty()
@@ -309,15 +313,23 @@ class WorldNewsRemoteSource(
                             val publisher = source.ifBlank {
                                 if (parts.size > 1) parts.last() else "Global Desk"
                             }
-                            val cleanDesc = stripHtml(description).trim().ifBlank {
-                                "$headline — Reported by $publisher. Open full offline snapshot or tap AI Briefing for deeper context."
+                            val strippedSummary = stripHtml(description).trim()
+                            val strippedEncoded = stripHtml(contentEncoded).trim()
+                            val cleanDesc = when {
+                                strippedEncoded.length > strippedSummary.length -> strippedEncoded
+                                strippedSummary.isNotBlank() -> strippedSummary
+                                else -> "$headline — Reported by $publisher. Open full offline snapshot or tap AI Briefing for deeper context."
                             }
-                            val extractedImg = mediaImageUrl ?: extractImgSrc(description)
+                            val extractedImg = mediaImageUrl
+                                ?: extractImgSrc(contentEncoded)
+                                ?: extractImgSrc(description)
                             val inferredCategory = inferCategory(headline, requestedCategory)
                             val publishedMs = try {
-                                dateFormat.parse(pubDate)?.time ?: now
+                                dateFormat.parse(pubDate)?.time
+                                    ?: isoDateFormat.parse(pubDate.take(19))?.time
+                                    ?: now
                             } catch (_: Exception) {
-                                now
+                                runCatching { isoDateFormat.parse(pubDate.take(19))?.time }.getOrNull() ?: now
                             }
                             val isBreaking = results.isEmpty() ||
                                 headline.contains("breaking", ignoreCase = true) ||

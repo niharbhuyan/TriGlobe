@@ -139,7 +139,7 @@ fun SavedWorldClocksAndConverterCard(
     val weatherByCode = remember(allWeather) { allWeather.associateBy { it.countryCode } }
     val savedZoneSet = remember(pinnedClocks) { pinnedClocks.map { it.zoneId }.toSet() }
 
-    // Searchable global city catalog (all 195+ countries + states/provinces with distinct time zones)
+    // Searchable global city catalog (all 250 countries + 5,358 states + 209,000+ districts/cities)
     val matchingAddableCities = remember(citySearchQuery, savedZoneSet) {
         val q = citySearchQuery.trim()
         val results = mutableListOf<CountryInfo>()
@@ -167,11 +167,27 @@ fun SavedWorldClocksAndConverterCard(
                         )
                     }
                 }
+                if (results.size < 24) {
+                    CountryCatalog.searchDistrictsAndCities(
+                        countryCode = country.code,
+                        query = q,
+                        limit = 6
+                    ).forEach { dist ->
+                        results.add(
+                            country.copy(
+                                capitalCity = "${dist.name}, ${dist.stateName}",
+                                zoneId = dist.zoneId,
+                                latitude = dist.latitude,
+                                longitude = dist.longitude
+                            )
+                        )
+                    }
+                }
             }
         }
         results
             .distinctBy { "${it.code}_${it.zoneId}_${it.capitalCity}" }
-            .take(18)
+            .take(24)
     }
 
     val sourceCityLabel = remember(sourceZoneId, activeCountry, pinnedClocks) {
