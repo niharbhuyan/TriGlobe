@@ -57,6 +57,22 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/widget_cycle_face_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/widget_triglobe_bg"
+            android:contentDescription="@string/widget_cycle_face_desc"
+            android:paddingStart="6dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="3dp"
+            android:text="@string/widget_cycle_face_default"
+            android:textColor="#A78BFA"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/widget_cycle_zones_button"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -124,6 +140,15 @@
                 android:textColor="#CBD5E1"
                 android:textSize="11sp" />
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/widget_primary_analog_clock"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/widget_primary_analog_desc"
+            android:visibility="visible" />
 
         <LinearLayout
             android:layout_width="wrap_content"

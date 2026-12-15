@@ -69,6 +69,88 @@ data class WeatherCacheEntity(
         hourlyTempsCsv.split(",").mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }
 }
 
+@Entity(
+    tableName = "bookmarked_weather_reports",
+    indices = [Index("countryCode"), Index("bookmarkedAtMillis")]
+)
+data class BookmarkedWeatherReportEntity(
+    @PrimaryKey val reportKey: String,
+    val countryCode: String,
+    val countryName: String,
+    val cityName: String,
+    val flagEmoji: String,
+    val zoneId: String,
+    val latitude: Double,
+    val longitude: Double,
+    val tempCelsius: Double,
+    val feelsLikeCelsius: Double,
+    val weatherCode: Int,
+    val conditionLabel: String,
+    val humidityPct: Int,
+    val windKph: Double,
+    val uvIndex: Double,
+    val severeAlertTitle: String? = null,
+    val severeAlertSeverity: String? = null,
+    val hourlyTempsCsv: String = "",
+    val aiWeatherInsight: String = "",
+    val weatherFetchedAtMillis: Long = 0L,
+    val bookmarkedAtMillis: Long = 0L,
+    val personalNote: String = "",
+    val isReadOffline: Boolean = false
+) {
+    fun hourlyTemperatures(): List<Double> =
+        hourlyTempsCsv.split(",").mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }
+
+    fun estimatedOfflineBytes(): Int =
+        (countryName.length + cityName.length + conditionLabel.length +
+            (severeAlertTitle?.length ?: 0) + hourlyTempsCsv.length +
+            aiWeatherInsight.length + personalNote.length + 64) * 2
+
+    companion object {
+        fun buildReportKey(countryCode: String, cityName: String): String {
+            val normalizedCode = countryCode.trim().uppercase().ifBlank { "US" }
+            val normalizedCity = cityName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                .ifBlank { "capital" }
+            return "${normalizedCode}_$normalizedCity"
+        }
+
+        fun fromWeatherCache(
+            country: CountryInfo,
+            weather: WeatherCacheEntity,
+            bookmarkedAtMillis: Long = System.currentTimeMillis(),
+            existingNote: String = "",
+            existingReadState: Boolean = false
+        ): BookmarkedWeatherReportEntity {
+            val resolvedCity = weather.cityName.ifBlank { country.capitalCity }
+            return BookmarkedWeatherReportEntity(
+                reportKey = buildReportKey(country.code, resolvedCity),
+                countryCode = country.code.uppercase(),
+                countryName = country.name,
+                cityName = resolvedCity,
+                flagEmoji = country.flagEmoji,
+                zoneId = country.zoneId,
+                latitude = weather.latitude,
+                longitude = weather.longitude,
+                tempCelsius = weather.tempCelsius,
+                feelsLikeCelsius = weather.feelsLikeCelsius,
+                weatherCode = weather.weatherCode,
+                conditionLabel = weather.conditionLabel,
+                humidityPct = weather.humidityPct,
+                windKph = weather.windKph,
+                uvIndex = weather.uvIndex,
+                severeAlertTitle = weather.severeAlertTitle,
+                severeAlertSeverity = weather.severeAlertSeverity,
+                hourlyTempsCsv = weather.hourlyTempsCsv,
+                aiWeatherInsight = weather.aiWeatherInsight,
+                weatherFetchedAtMillis = weather.fetchedAtMillis,
+                bookmarkedAtMillis = bookmarkedAtMillis,
+                personalNote = existingNote,
+                isReadOffline = existingReadState
+            )
+        }
+    }
+}
+
 @Entity(tableName = "world_clock_cities")
 data class WorldClockEntity(
     @PrimaryKey val zoneId: String,

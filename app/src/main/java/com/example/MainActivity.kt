@@ -322,10 +322,14 @@ private fun MeridianMainShell(
         }
     }
 
+    val isSettingsLoaded by controlVm.isSettingsLoaded.collectAsStateWithLifecycle()
     val settings by controlVm.settings.collectAsStateWithLifecycle()
     val backgroundSyncState by controlVm.backgroundSyncStateLabel.collectAsStateWithLifecycle()
 
+    val isVaultHydrated = isSettingsLoaded && secureAuthState.lastAutoRefreshedMillis > 0L
+
     val isSecurityLocked = remember(
+        isVaultHydrated,
         currentUser,
         settings.biometricLockEnabled,
         secureAuthState.biometricSessionVerified,
@@ -333,12 +337,16 @@ private fun MeridianMainShell(
         secureAuthState.mfaProtectProfileAndSync,
         secureAuthState.enrolledFactors
     ) {
-        val bioGateLocked = settings.biometricLockEnabled &&
-            !(secureAuthState.biometricSessionVerified || secureAuthState.mfaStepUpVerified)
-        val mfaGateLocked = currentUser != null &&
-            secureAuthState.mfaProtectProfileAndSync &&
-            !secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
-        bioGateLocked || mfaGateLocked
+        if (!isVaultHydrated) {
+            true
+        } else {
+            val bioGateLocked = settings.biometricLockEnabled &&
+                !(secureAuthState.biometricSessionVerified || secureAuthState.mfaStepUpVerified)
+            val mfaGateLocked = currentUser != null &&
+                secureAuthState.mfaProtectProfileAndSync &&
+                !secureAuthState.isProfileAndSyncAuthorized(settings.biometricLockEnabled)
+            bioGateLocked || mfaGateLocked
+        }
     }
 
     LaunchedEffect(
@@ -412,6 +420,8 @@ private fun MeridianMainShell(
     val recentIngestionLogs by dashboardVm.recentIngestionLogs.collectAsStateWithLifecycle()
     val articles by dashboardVm.filteredArticles.collectAsStateWithLifecycle()
     val bookmarks by dashboardVm.bookmarkedArticles.collectAsStateWithLifecycle()
+    val weatherBookmarks by dashboardVm.bookmarkedWeatherReports.collectAsStateWithLifecycle()
+    val bookmarkedWeatherKeys = remember(weatherBookmarks) { weatherBookmarks.map { it.reportKey }.toSet() }
     val decisionEvaluations by dashboardVm.decisionEvaluations.collectAsStateWithLifecycle()
     val latestDailyDigest by dashboardVm.latestDailyDigest.collectAsStateWithLifecycle()
     val sqlDatabaseStats by dashboardVm.sqlDatabaseStats.collectAsStateWithLifecycle()
@@ -475,7 +485,9 @@ private fun MeridianMainShell(
     val useNavigationRail = widthSizeClass != WindowWidthSizeClass.Compact
     val isExpandedScreen = widthSizeClass == WindowWidthSizeClass.Expanded
 
-    val unreadBookmarkCount = remember(bookmarks) { bookmarks.count { !it.isReadOffline } }
+    val unreadBookmarkCount = remember(bookmarks, weatherBookmarks) {
+        bookmarks.count { !it.isReadOffline } + weatherBookmarks.count { !it.isReadOffline }
+    }
     val hostActivity = context as? Activity
     val activeBannerUnitId = remember(currentRoute) { AdMobConfig.bannerForRoute(currentRoute) }
 
@@ -809,7 +821,21 @@ private fun MeridianMainShell(
                                     topicQuery = topicQuery,
                                     settings = settings
                                 )
-                            }
+                            },
+                            biometricQuickLoginAvailable = secureAuthState.biometricLoginRecord.enabled,
+                            biometricModalitiesLabel = secureAuthState.biometricModalitiesLabel,
+                            boundBiometricEmail = secureAuthState.biometricLoginRecord.boundEmail,
+                            onBiometricQuickLogin = {
+                                secureAuthVm.authenticateWithBiometrics(
+                                    activity = hostActivity as? FragmentActivity,
+                                    reasonTitle = "Unlock & Sign In to TriGlobe",
+                                    reasonSubtitle = "Verify fingerprint or face to sign in and unlock your saved bookmarks & profile"
+                                ) {
+                                    triggerGoogleSignIn()
+                                }
+                            },
+                            bookmarkedWeatherKeys = bookmarkedWeatherKeys,
+                            onToggleWeatherBookmark = dashboardVm::toggleWeatherReportBookmark
                         )
                     }
 
@@ -876,14 +902,23 @@ private fun MeridianMainShell(
                                     topicQuery = topicQuery,
                                     settings = settings
                                 )
+                            },
+                            worldClockConfigJson = settings.worldClockConfigJson,
+                            onUpdateWorldClockConfig = { json ->
+                                controlVm.updateSetting { it.copy(worldClockConfigJson = json) }
                             }
                         )
                     }
 
                     composable(ROUTE_SAVED) {
-                        val isVaultUnlocked = !settings.biometricLockEnabled ||
-                            secureAuthState.biometricSessionVerified ||
-                            secureAuthState.mfaStepUpVerified
+                        val requiresMfaGate = currentUser != null &&
+                            secureAuthState.mfaProtectProfileAndSync &&
+                            secureAuthState.hasAnyEnrolledMfa
+                        val isVaultUnlocked = if (settings.biometricLockEnabled || requiresMfaGate) {
+                            secureAuthState.biometricSessionVerified || secureAuthState.mfaStepUpVerified
+                        } else {
+                            true
+                        }
                         if (!isVaultUnlocked) {
                             com.example.ui.components.BiometricAndMfaLockGateCard(
                                 title = "Saved Offline Vault Locked",
@@ -975,7 +1010,11 @@ private fun MeridianMainShell(
                             weatherCacheCount = sqlDatabaseStats.weatherCacheCount,
                             onDownloadFullOfflinePack = { onDone ->
                                 dashboardVm.downloadComprehensiveOfflineBundle(settings, onDone)
-                            }
+                            },
+                            weatherBookmarks = weatherBookmarks,
+                            onRemoveWeatherBookmark = dashboardVm::removeWeatherReportBookmark,
+                            onToggleWeatherReadStatus = dashboardVm::toggleWeatherBookmarkReadStatus,
+                            onSaveWeatherNote = dashboardVm::saveWeatherBookmarkNote
                             )
                         }
                     }
@@ -1129,9 +1168,14 @@ private fun MeridianMainShell(
                                 }
                             },
                             onDisableBiometricLogin = {
-                                secureAuthVm.disableBiometricLogin()
-                                controlVm.markBiometricUnlocked(false)
-                                controlVm.updateSetting { it.copy(biometricLockEnabled = false) }
+                                secureAuthVm.runProtectedProfileOrSyncAction(
+                                    actionLabel = "Revoke Biometric Login Binding",
+                                    biometricLockEnabled = settings.biometricLockEnabled
+                                ) {
+                                    secureAuthVm.disableBiometricLogin()
+                                    controlVm.markBiometricUnlocked(false)
+                                    controlVm.updateSetting { it.copy(biometricLockEnabled = false) }
+                                }
                             },
                             onVerifyBiometricsSession = { act, onVerifiedDone ->
                                 secureAuthVm.authenticateWithBiometrics(act) {
@@ -1184,9 +1228,14 @@ private fun MeridianMainShell(
                     }
 
                     composable(ROUTE_SETTINGS) {
-                        val isSettingsUnlocked = !settings.biometricLockEnabled ||
-                            secureAuthState.biometricSessionVerified ||
-                            secureAuthState.mfaStepUpVerified
+                        val requiresMfaGate = currentUser != null &&
+                            secureAuthState.mfaProtectProfileAndSync &&
+                            secureAuthState.hasAnyEnrolledMfa
+                        val isSettingsUnlocked = if (settings.biometricLockEnabled || requiresMfaGate) {
+                            secureAuthState.biometricSessionVerified || secureAuthState.mfaStepUpVerified
+                        } else {
+                            true
+                        }
                         if (!isSettingsUnlocked) {
                             com.example.ui.components.BiometricAndMfaLockGateCard(
                                 title = "Settings & Vault Locked",

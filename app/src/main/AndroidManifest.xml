@@ -63,6 +63,7 @@
                 <action android:name="com.example.widget.ACTION_WIDGET_REFRESH" />
                 <action android:name="com.example.widget.ACTION_TOGGLE_FORMAT" />
                 <action android:name="com.example.widget.ACTION_CYCLE_ZONES" />
+                <action android:name="com.example.widget.ACTION_CYCLE_CLOCK_FACE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

@@ -18,6 +18,7 @@ import kotlin.math.abs
 private const val CLOCK_API_TAG = "WorldClockRemote"
 private const val CLOCK_CACHE_PREFS = "triglobe_clock_sync_cache"
 private const val KEY_ENCRYPTED_CLOCK_SNAPSHOT = "encrypted_clock_snapshot_v2"
+private const val KEY_ENCRYPTED_CLOCK_ZONE_PREFIX = "encrypted_clock_zone_v2_"
 private const val CLOCK_CACHE_AAD = "clock_cache_v2"
 private const val MAX_REASONABLE_DRIFT_MS = 24L * 60L * 60L * 1000L // Clamp wild skew > 24h
 
@@ -52,30 +53,22 @@ class WorldClockRemoteSource(
     private val prefs: SharedPreferences? = context?.applicationContext
         ?.getSharedPreferences(CLOCK_CACHE_PREFS, Context.MODE_PRIVATE)
 
+    fun loadCachedSnapshotForZone(zoneId: String): WorldClockSyncSnapshot {
+        val safeZone = zoneId.trim().ifBlank { "UTC" }
+        val p = prefs
+        val zoneKey = KEY_ENCRYPTED_CLOCK_ZONE_PREFIX + safeZone.lowercase(Locale.US)
+        val zoneEnc = p?.getString(zoneKey, null)
+        if (!zoneEnc.isNullOrBlank()) {
+            decodeEncryptedSnapshot(zoneEnc)?.let { return it }
+        }
+        return loadCachedSnapshot()
+    }
+
     fun loadCachedSnapshot(): WorldClockSyncSnapshot {
         val p = prefs ?: return WorldClockSyncSnapshot(fromOfflineCache = true)
         val encrypted = p.getString(KEY_ENCRYPTED_CLOCK_SNAPSHOT, null)
         if (!encrypted.isNullOrBlank()) {
-            val decrypted = BiometricSecurityManager.decryptWithAad(encrypted, CLOCK_CACHE_AAD)
-            if (decrypted.isNotBlank()) {
-                val parsed = runCatching {
-                    val obj = JSONObject(decrypted)
-                    val syncedAt = obj.optLong("syncedAtMillis", 0L)
-                    if (syncedAt <= 0L) return@runCatching null
-                    val drift = obj.optLong("clockDriftMillis", 0L)
-                    WorldClockSyncSnapshot(
-                        zoneId = obj.optString("zoneId", "UTC").ifBlank { "UTC" },
-                        authoritativeUtcMillis = System.currentTimeMillis() + drift,
-                        clockDriftMillis = drift,
-                        utcOffsetLabel = obj.optString("utcOffsetLabel", "UTC+00:00").ifBlank { "UTC+00:00" },
-                        isDstActive = obj.optBoolean("isDstActive", false),
-                        providerName = obj.optString("providerName", "Encrypted Time API Cache").ifBlank { "Encrypted Time API Cache" },
-                        syncedAtMillis = syncedAt,
-                        fromOfflineCache = true
-                    )
-                }.getOrNull()
-                if (parsed != null) return parsed
-            }
+            decodeEncryptedSnapshot(encrypted)?.let { return it }
         }
 
         // Legacy plaintext migration path on upgrade
@@ -98,6 +91,28 @@ class WorldClockRemoteSource(
         return legacySnap
     }
 
+    private fun decodeEncryptedSnapshot(encrypted: String): WorldClockSyncSnapshot? {
+        val decrypted = BiometricSecurityManager.decryptWithAad(encrypted, CLOCK_CACHE_AAD)
+        if (decrypted.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(decrypted)
+            val syncedAt = obj.optLong("syncedAtMillis", 0L)
+            if (syncedAt <= 0L) return@runCatching null
+            val drift = obj.optLong("clockDriftMillis", 0L)
+            WorldClockSyncSnapshot(
+                zoneId = obj.optString("zoneId", "UTC").ifBlank { "UTC" },
+                authoritativeUtcMillis = System.currentTimeMillis() + drift,
+                clockDriftMillis = drift,
+                utcOffsetLabel = obj.optString("utcOffsetLabel", "UTC+00:00").ifBlank { "UTC+00:00" },
+                isDstActive = obj.optBoolean("isDstActive", false),
+                providerName = obj.optString("providerName", "Encrypted Time API Cache")
+                    .ifBlank { "Encrypted Time API Cache" },
+                syncedAtMillis = syncedAt,
+                fromOfflineCache = true
+            )
+        }.getOrNull()
+    }
+
     private fun persistSnapshot(snapshot: WorldClockSyncSnapshot) {
         val json = JSONObject().apply {
             put("zoneId", snapshot.zoneId)
@@ -109,8 +124,10 @@ class WorldClockRemoteSource(
         }.toString()
         val encrypted = BiometricSecurityManager.encryptWithAad(json, CLOCK_CACHE_AAD)
         if (encrypted.isNotBlank()) {
+            val zoneKey = KEY_ENCRYPTED_CLOCK_ZONE_PREFIX + snapshot.zoneId.trim().lowercase(Locale.US)
             prefs?.edit()
                 ?.putString(KEY_ENCRYPTED_CLOCK_SNAPSHOT, encrypted)
+                ?.putString(zoneKey, encrypted)
                 ?.remove("zone_id")
                 ?.remove("clock_drift_ms")
                 ?.remove("utc_offset_label")
@@ -126,9 +143,17 @@ class WorldClockRemoteSource(
         lowBandwidthMode: Boolean = false
     ): Result<WorldClockSyncSnapshot> = withContext(Dispatchers.IO) {
         val safeZone = zoneId.trim().ifBlank { "UTC" }
+        val tunedClient = LowBandwidthHttpClient.clientFor(
+            bandwidthTier = if (lowBandwidthMode) {
+                BandwidthTier.LOW_BANDWIDTH_SAVER
+            } else {
+                BandwidthTier.METERED_ADAPTIVE
+            },
+            baseClient = clientProvider()
+        )
 
         // 1. Primary: TimeAPI.io (compact JSON payload, ~350 bytes)
-        val primary = fetchFromTimeApiIo(safeZone)
+        val primary = fetchFromTimeApiIo(safeZone, tunedClient)
         if (primary.isSuccess) {
             val snap = primary.getOrThrow()
             persistSnapshot(snap)
@@ -137,7 +162,7 @@ class WorldClockRemoteSource(
 
         // 2. Failover: WorldTimeAPI.org
         if (!lowBandwidthMode) {
-            val secondary = fetchFromWorldTimeApi(safeZone)
+            val secondary = fetchFromWorldTimeApi(safeZone, tunedClient)
             if (secondary.isSuccess) {
                 val snap = secondary.getOrThrow()
                 persistSnapshot(snap)
@@ -146,7 +171,7 @@ class WorldClockRemoteSource(
         }
 
         // 3. Ultra-low-bandwidth fallback: HTTP Date header from HEAD request (~0 payload bytes)
-        val headerFallback = fetchFromHttpDateHeader(safeZone)
+        val headerFallback = fetchFromHttpDateHeader(safeZone, tunedClient)
         if (headerFallback.isSuccess) {
             val snap = headerFallback.getOrThrow()
             persistSnapshot(snap)
@@ -156,7 +181,7 @@ class WorldClockRemoteSource(
         primary
     }
 
-    private fun fetchFromTimeApiIo(zoneId: String): Result<WorldClockSyncSnapshot> {
+    private fun fetchFromTimeApiIo(zoneId: String, httpClient: OkHttpClient): Result<WorldClockSyncSnapshot> {
         return try {
             val encodedZone = URLEncoder.encode(zoneId, "UTF-8")
             val url = "https://timeapi.io/api/time/current/zone?timeZone=$encodedZone"
@@ -166,7 +191,7 @@ class WorldClockRemoteSource(
                 .header("User-Agent", "TriGlobeAndroid/1.0")
                 .header("Accept", "application/json")
                 .build()
-            clientProvider().newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val reqEnd = System.currentTimeMillis()
                 if (!response.isSuccessful) {
                     return Result.failure(IllegalStateException("TimeAPI.io HTTP ${response.code}"))
@@ -175,13 +200,15 @@ class WorldClockRemoteSource(
                 val midpoint = reqStart + (reqEnd - reqStart) / 2L
                 parseTimeApiIoJson(body, zoneId, midpoint, response.header("Date"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(CLOCK_API_TAG, "TimeAPI.io fetch failed for $zoneId: ${e.message}")
             Result.failure(e)
         }
     }
 
-    private fun fetchFromWorldTimeApi(zoneId: String): Result<WorldClockSyncSnapshot> {
+    private fun fetchFromWorldTimeApi(zoneId: String, httpClient: OkHttpClient): Result<WorldClockSyncSnapshot> {
         return try {
             val cleanZone = zoneId.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
             val url = "https://worldtimeapi.org/api/timezone/$cleanZone"
@@ -191,7 +218,7 @@ class WorldClockRemoteSource(
                 .header("User-Agent", "TriGlobeAndroid/1.0")
                 .header("Accept", "application/json")
                 .build()
-            clientProvider().newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val reqEnd = System.currentTimeMillis()
                 if (!response.isSuccessful) {
                     return Result.failure(IllegalStateException("WorldTimeAPI HTTP ${response.code}"))
@@ -200,13 +227,15 @@ class WorldClockRemoteSource(
                 val midpoint = reqStart + (reqEnd - reqStart) / 2L
                 parseWorldTimeApiJson(body, zoneId, midpoint)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(CLOCK_API_TAG, "WorldTimeAPI fetch failed for $zoneId: ${e.message}")
             Result.failure(e)
         }
     }
 
-    private fun fetchFromHttpDateHeader(zoneId: String): Result<WorldClockSyncSnapshot> {
+    private fun fetchFromHttpDateHeader(zoneId: String, httpClient: OkHttpClient): Result<WorldClockSyncSnapshot> {
         return try {
             val reqStart = System.currentTimeMillis()
             val request = Request.Builder()
@@ -214,13 +243,15 @@ class WorldClockRemoteSource(
                 .head()
                 .header("User-Agent", "TriGlobeAndroid/1.0")
                 .build()
-            clientProvider().newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val reqEnd = System.currentTimeMillis()
                 val dateHeader = response.header("Date")
                     ?: return Result.failure(IllegalStateException("No HTTP Date header returned"))
                 val midpoint = reqStart + (reqEnd - reqStart) / 2L
                 parseHttpDateHeader(dateHeader, zoneId, midpoint)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(CLOCK_API_TAG, "HTTP Date header clock fallback failed: ${e.message}")
             Result.failure(e)

@@ -46,7 +46,8 @@ data class UserSettingsState(
     val adaptive4kGridEnabled: Boolean = true,
     val fxAlertsEnabled: Boolean = true,
     val travelRemindersEnabled: Boolean = true,
-    val preferredNewsCategoriesCsv: String = ""
+    val preferredNewsCategoriesCsv: String = "",
+    val worldClockConfigJson: String = ""
 ) {
     fun watchlistKeywords(): List<String> =
         watchlistKeywordsCsv.split(",")
@@ -86,6 +87,7 @@ class PreferencesRepository(private val context: Context) {
         val FX_ALERTS_ENABLED = booleanPreferencesKey("fx_alerts_enabled")
         val TRAVEL_REMINDERS_ENABLED = booleanPreferencesKey("travel_reminders_enabled")
         val PREFERRED_NEWS_CATEGORIES = stringPreferencesKey("preferred_news_categories_csv")
+        val WORLD_CLOCK_CONFIG_JSON = stringPreferencesKey("world_clock_config_json")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.meridianDataStore.data.map { prefs ->
@@ -121,7 +123,8 @@ class PreferencesRepository(private val context: Context) {
             adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true,
             fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
             travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
-            preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: ""
+            preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: "",
+            worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: ""
         )
     }
 
@@ -164,7 +167,8 @@ class PreferencesRepository(private val context: Context) {
                     adaptive4kGridEnabled = prefs[Keys.ADAPTIVE_4K_GRID] ?: true,
                     fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
                     travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
-                    preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: ""
+                    preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: "",
+                    worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: ""
                 )
 
             val updatedRaw = transform(current)
@@ -200,6 +204,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.FX_ALERTS_ENABLED] = updated.fxAlertsEnabled
             prefs[Keys.TRAVEL_REMINDERS_ENABLED] = updated.travelRemindersEnabled
             prefs[Keys.PREFERRED_NEWS_CATEGORIES] = updated.preferredNewsCategoriesCsv
+            prefs[Keys.WORLD_CLOCK_CONFIG_JSON] = updated.worldClockConfigJson
 
             // Encrypt full UserSettingsState snapshot via AndroidKeyStore AES-256-GCM + AAD
             val settingsJson = encodeSettingsJson(updated)
@@ -249,6 +254,7 @@ class PreferencesRepository(private val context: Context) {
             put("fxAlertsEnabled", state.fxAlertsEnabled)
             put("travelRemindersEnabled", state.travelRemindersEnabled)
             put("preferredNewsCategoriesCsv", state.preferredNewsCategoriesCsv)
+            put("worldClockConfigJson", state.worldClockConfigJson)
         }.toString()
     }
 
@@ -279,7 +285,8 @@ class PreferencesRepository(private val context: Context) {
                 adaptive4kGridEnabled = obj.optBoolean("adaptive4kGridEnabled", true),
                 fxAlertsEnabled = obj.optBoolean("fxAlertsEnabled", true),
                 travelRemindersEnabled = obj.optBoolean("travelRemindersEnabled", true),
-                preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", "")
+                preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", ""),
+                worldClockConfigJson = obj.optString("worldClockConfigJson", "")
             )
         }.getOrNull()
     }

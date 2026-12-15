@@ -185,17 +185,11 @@ fun ControlPanelScreen(
             localErrorMessage = biometricError,
             onVerifyBiometrics = { act ->
                 if (act != null) {
-                    BiometricSecurityManager.authenticateWithCryptoObject(
-                        activity = act,
-                        title = "Verify TriGlobe Security",
-                        subtitle = "Authenticate with ${secureAuthState.biometricModalitiesLabel} to access secure settings & offline vault",
-                        authMode = secureAuthState.biometricAuthMode,
-                        onSuccess = {
-                            biometricError = null
-                            onBiometricUnlocked(true)
-                        },
-                        onFailure = { err -> biometricError = err }
-                    )
+                    biometricError = null
+                    onVerifyBiometricsSession(act) {
+                        biometricError = null
+                        onBiometricUnlocked(true)
+                    }
                 } else {
                     biometricError = "Biometric verification requires an active window."
                 }
@@ -927,18 +921,16 @@ fun ControlPanelScreen(
                         onCheckedChange = { enabled ->
                             if (enabled) {
                                 if (activity != null) {
-                                    BiometricSecurityManager.authenticateWithCryptoObject(
-                                        activity = activity,
-                                        title = "Enable Biometric Lock",
-                                        subtitle = "Confirm fingerprint or face to protect Control Panel, Saved Vault & exports",
-                                        authMode = secureAuthState.biometricAuthMode,
-                                        onSuccess = {
+                                    biometricError = null
+                                    if (currentUser != null) {
+                                        onEnableBiometricLogin(activity)
+                                    } else {
+                                        onVerifyBiometricsSession(activity) {
                                             biometricError = null
                                             onBiometricUnlocked(true)
                                             onUpdateSetting { it.copy(biometricLockEnabled = true) }
-                                        },
-                                        onFailure = { err -> biometricError = err }
-                                    )
+                                        }
+                                    }
                                 } else {
                                     biometricError = "Biometric verification requires an active window."
                                 }

@@ -69,6 +69,9 @@ class ControlViewModel(
     private val isSignedIn: Boolean
         get() = currentUserId.isNotBlank()
 
+    private val _isSettingsLoaded = MutableStateFlow(false)
+    val isSettingsLoaded: StateFlow<Boolean> = _isSettingsLoaded.asStateFlow()
+
     val settings: StateFlow<UserSettingsState> = prefsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserSettingsState())
 
@@ -101,7 +104,7 @@ class ControlViewModel(
     private val _totpStepUpVerified = MutableStateFlow(false)
     val totpStepUpVerified: StateFlow<Boolean> = _totpStepUpVerified.asStateFlow()
 
-    private val _cloudSyncLocked = MutableStateFlow(false)
+    private val _cloudSyncLocked = MutableStateFlow(true)
     val cloudSyncLocked: StateFlow<Boolean> = _cloudSyncLocked.asStateFlow()
 
     @Volatile
@@ -157,13 +160,20 @@ class ControlViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AnalyticsSummary())
 
     init {
-        if (isSignedIn) {
-            viewModelScope.launch {
-                val local = prefsRepo.settingsFlow.first()
-                if (!local.biometricLockEnabled && !_cloudSyncLocked.value) {
-                    syncInitialProfileFromCloud()
-                }
+        viewModelScope.launch {
+            val local = prefsRepo.settingsFlow.first()
+            val vault = runCatching {
+                com.example.security.SecureAuthVaultStore(appContext.applicationContext).vaultFlow.first()
+            }.getOrNull()
+            _isSettingsLoaded.value = true
+            val requiresSecurityGate = local.biometricLockEnabled ||
+                (isSignedIn && vault?.mfaProtectProfileAndSync == true && vault.hardwareTotpEnrolled)
+            if (isSignedIn && !requiresSecurityGate) {
+                _cloudSyncLocked.value = false
+                syncInitialProfileFromCloud()
             }
+        }
+        if (isSignedIn) {
             observeAnalyticsStream()
             verifyAdminRole()
         }
@@ -393,7 +403,8 @@ class ControlViewModel(
                     val db = MeridianDatabase.getInstance(appContext)
                     val offlineRepo = OfflineNewsWeatherRepository(
                         worldNewsDao = db.worldNewsDao(),
-                        weatherCacheDao = db.weatherCacheDao()
+                        weatherCacheDao = db.weatherCacheDao(),
+                        bookmarkedWeatherDao = db.bookmarkedWeatherDao()
                     )
                     val baseClear = offlineRepo.clearCachedNewsAndWeather(includeBookmarks = includeBookmarks)
                     val digestsCleared = db.meridianDao().clearAllDailyNewsDigests()

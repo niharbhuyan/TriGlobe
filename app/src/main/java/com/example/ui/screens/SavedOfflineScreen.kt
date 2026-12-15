@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.local.BookmarkedWeatherReportEntity
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
@@ -88,6 +89,12 @@ private enum class VaultReadFilter(val label: String) {
     ALL("All"),
     UNREAD("Unread"),
     READ("Read")
+}
+
+private enum class VaultContentFilter(val label: String) {
+    ALL("All"),
+    ARTICLES("Articles"),
+    WEATHER("Weather Reports")
 }
 
 private enum class VaultSortOrder(val label: String) {
@@ -133,7 +140,11 @@ fun SavedOfflineScreen(
     pendingSyncCount: Int = 0,
     encryptedVaultCount: Int = 0,
     weatherCacheCount: Int = 0,
-    onDownloadFullOfflinePack: ((String) -> Unit) -> Unit = {}
+    onDownloadFullOfflinePack: ((String) -> Unit) -> Unit = {},
+    weatherBookmarks: List<BookmarkedWeatherReportEntity> = emptyList(),
+    onRemoveWeatherBookmark: (BookmarkedWeatherReportEntity) -> Unit = {},
+    onToggleWeatherReadStatus: (String, Boolean) -> Unit = { _, _ -> },
+    onSaveWeatherNote: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -141,26 +152,36 @@ fun SavedOfflineScreen(
     val preFlightPacks by alertsPackRepo.preFlightPacksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var filterQuery by remember { mutableStateOf("") }
+    var contentFilter by remember { mutableStateOf(VaultContentFilter.ALL) }
     var readFilter by remember { mutableStateOf(VaultReadFilter.ALL) }
     var selectedCategory by remember { mutableStateOf("All") }
     var sortOrder by remember { mutableStateOf(VaultSortOrder.RECENTLY_SAVED) }
     var readingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     var editingNoteArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
+    var readingWeather by remember { mutableStateOf<BookmarkedWeatherReportEntity?>(null) }
+    var editingNoteWeather by remember { mutableStateOf<BookmarkedWeatherReportEntity?>(null) }
     var confirmClearReadDialog by remember { mutableStateOf(false) }
     var cacheFeedbackMessage by remember { mutableStateOf<String?>(null) }
 
-    val unreadCount = remember(bookmarks) { bookmarks.count { !it.isReadOffline } }
-    val readCount = remember(bookmarks) { bookmarks.count { it.isReadOffline } }
-    val estimatedOfflineBytes = remember(bookmarks) {
-        bookmarks.sumOf { it.estimatedOfflineBytes().toLong() }
+    val totalSavedCount = bookmarks.size + weatherBookmarks.size
+    val unreadCount = remember(bookmarks, weatherBookmarks) {
+        bookmarks.count { !it.isReadOffline } + weatherBookmarks.count { !it.isReadOffline }
+    }
+    val readCount = remember(bookmarks, weatherBookmarks) {
+        bookmarks.count { it.isReadOffline } + weatherBookmarks.count { it.isReadOffline }
+    }
+    val estimatedOfflineBytes = remember(bookmarks, weatherBookmarks) {
+        bookmarks.sumOf { it.estimatedOfflineBytes().toLong() } +
+            weatherBookmarks.sumOf { it.estimatedOfflineBytes().toLong() }
     }
     val availableCategories = remember(bookmarks) {
         val cats = bookmarks.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
         if (cats.size > 1) listOf("All") + cats else emptyList()
     }
 
-    val filtered = remember(bookmarks, filterQuery, readFilter, selectedCategory, sortOrder) {
+    val filteredArticlesList = remember(bookmarks, filterQuery, contentFilter, readFilter, selectedCategory, sortOrder) {
+        if (contentFilter == VaultContentFilter.WEATHER) return@remember emptyList()
         val q = filterQuery.trim()
         val matched = bookmarks.filter { item ->
             val statusMatch = when (readFilter) {
@@ -188,6 +209,36 @@ fun SavedOfflineScreen(
             VaultSortOrder.UNREAD_FIRST -> matched.sortedWith(
                 compareBy<CachedArticleEntity> { it.isReadOffline }
                     .thenByDescending { if (it.bookmarkedAtMillis > 0L) it.bookmarkedAtMillis else it.fetchedAtMillis }
+            )
+        }
+    }
+
+    val filteredWeatherList = remember(weatherBookmarks, filterQuery, contentFilter, readFilter, sortOrder) {
+        if (contentFilter == VaultContentFilter.ARTICLES) return@remember emptyList()
+        val q = filterQuery.trim()
+        val matched = weatherBookmarks.filter { item ->
+            val statusMatch = when (readFilter) {
+                VaultReadFilter.ALL -> true
+                VaultReadFilter.UNREAD -> !item.isReadOffline
+                VaultReadFilter.READ -> item.isReadOffline
+            }
+            val queryMatch = q.isEmpty() ||
+                item.cityName.contains(q, ignoreCase = true) ||
+                item.countryName.contains(q, ignoreCase = true) ||
+                item.countryCode.contains(q, ignoreCase = true) ||
+                item.conditionLabel.contains(q, ignoreCase = true) ||
+                item.aiWeatherInsight.contains(q, ignoreCase = true) ||
+                item.personalNote.contains(q, ignoreCase = true)
+            statusMatch && queryMatch
+        }
+        when (sortOrder) {
+            VaultSortOrder.RECENTLY_SAVED -> matched.sortedByDescending {
+                if (it.bookmarkedAtMillis > 0L) it.bookmarkedAtMillis else it.weatherFetchedAtMillis
+            }
+            VaultSortOrder.NEWEST_PUBLISHED -> matched.sortedByDescending { it.weatherFetchedAtMillis }
+            VaultSortOrder.UNREAD_FIRST -> matched.sortedWith(
+                compareBy<BookmarkedWeatherReportEntity> { it.isReadOffline }
+                    .thenByDescending { if (it.bookmarkedAtMillis > 0L) it.bookmarkedAtMillis else it.weatherFetchedAtMillis }
             )
         }
     }
@@ -279,7 +330,7 @@ fun SavedOfflineScreen(
 
             item {
                 OfflineVaultSummaryCard(
-                    totalSaved = bookmarks.size,
+                    totalSaved = totalSavedCount,
                     unreadCount = unreadCount,
                     readCount = readCount,
                     estimatedBytes = estimatedOfflineBytes,
@@ -307,7 +358,7 @@ fun SavedOfflineScreen(
                         }
                     },
                     onShareReadingList = {
-                        val targets = filtered.ifEmpty { bookmarks }
+                        val targets = filteredArticlesList.ifEmpty { bookmarks }
                         ArticleShareHelper.shareBookmarkCollection(
                             context = context,
                             articles = targets,
@@ -453,8 +504,8 @@ fun SavedOfflineScreen(
                 OutlinedTextField(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = { Text("Search headlines, full offline text, or notes…") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search saved stories") },
+                    placeholder = { Text("Search headlines, weather cities, offline text, or notes…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search saved items") },
                     trailingIcon = {
                         if (filterQuery.isNotEmpty()) {
                             IconButton(
@@ -475,7 +526,30 @@ fun SavedOfflineScreen(
                 )
             }
 
-            if (bookmarks.isNotEmpty()) {
+            if (totalSavedCount > 0) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_content_filter_row")
+                    ) {
+                        items(VaultContentFilter.entries, key = { it.name }) { typeOption ->
+                            val count = when (typeOption) {
+                                VaultContentFilter.ALL -> totalSavedCount
+                                VaultContentFilter.ARTICLES -> bookmarks.size
+                                VaultContentFilter.WEATHER -> weatherBookmarks.size
+                            }
+                            FilterChip(
+                                selected = contentFilter == typeOption,
+                                onClick = { contentFilter = typeOption },
+                                label = { Text("${typeOption.label} ($count)") },
+                                modifier = Modifier.testTag("vault_type_${typeOption.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -485,7 +559,7 @@ fun SavedOfflineScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             VaultReadFilter.entries.forEach { option ->
                                 val count = when (option) {
-                                    VaultReadFilter.ALL -> bookmarks.size
+                                    VaultReadFilter.ALL -> totalSavedCount
                                     VaultReadFilter.UNREAD -> unreadCount
                                     VaultReadFilter.READ -> readCount
                                 }
@@ -519,7 +593,7 @@ fun SavedOfflineScreen(
                 }
             }
 
-            if (availableCategories.isNotEmpty()) {
+            if (availableCategories.isNotEmpty() && contentFilter != VaultContentFilter.WEATHER) {
                 item {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -539,7 +613,80 @@ fun SavedOfflineScreen(
                 }
             }
 
-            if (filtered.isEmpty()) {
+            if (filteredWeatherList.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "SAVED WEATHER REPORTS (${filteredWeatherList.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .semantics { heading() }
+                            .testTag("saved_weather_section_header")
+                    )
+                }
+                val weatherCols = if (uhdProfile.gridColumns >= 2) 2 else 1
+                if (weatherCols == 1) {
+                    items(filteredWeatherList, key = { "weather_${it.reportKey}" }) { report ->
+                        SavedWeatherReportVaultCard(
+                            report = report,
+                            tempUnit = tempUnit,
+                            onOpenReport = { readingWeather = report },
+                            onToggleReadStatus = {
+                                onToggleWeatherReadStatus(report.reportKey, !report.isReadOffline)
+                            },
+                            onEditNote = { editingNoteWeather = report },
+                            onShare = { shareWeatherReportExternally(context, report, tempUnit) },
+                            onRemoveBookmark = { onRemoveWeatherBookmark(report) }
+                        )
+                    }
+                } else {
+                    items(
+                        items = filteredWeatherList.chunked(2),
+                        key = { row -> "weather_row_${row.joinToString("_") { it.reportKey }}" }
+                    ) { rowReports ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowReports.forEach { report ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SavedWeatherReportVaultCard(
+                                        report = report,
+                                        tempUnit = tempUnit,
+                                        onOpenReport = { readingWeather = report },
+                                        onToggleReadStatus = {
+                                            onToggleWeatherReadStatus(report.reportKey, !report.isReadOffline)
+                                        },
+                                        onEditNote = { editingNoteWeather = report },
+                                        onShare = { shareWeatherReportExternally(context, report, tempUnit) },
+                                        onRemoveBookmark = { onRemoveWeatherBookmark(report) }
+                                    )
+                                }
+                            }
+                            if (rowReports.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredArticlesList.isNotEmpty() && filteredWeatherList.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "SAVED NEWS ARTICLES (${filteredArticlesList.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .semantics { heading() }
+                            .testTag("saved_articles_section_header")
+                    )
+                }
+            }
+
+            if (filteredArticlesList.isEmpty() && filteredWeatherList.isEmpty()) {
                 item {
                     Card(
                         shape = RoundedCornerShape(20.dp),
@@ -554,31 +701,32 @@ fun SavedOfflineScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Bookmarks,
-                                contentDescription = "No saved stories",
+                                contentDescription = "No saved stories or weather reports",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(42.dp)
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = if (bookmarks.isEmpty()) "Your Offline Vault is Empty" else "No Matching Saved Stories",
+                                text = if (totalSavedCount == 0) "Your Offline Vault is Empty" else "No Matching Saved Items",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = if (bookmarks.isEmpty()) {
-                                    "Tap the bookmark icon on any news article in the Pulse Dashboard to save its full text and cover image locally for offline access."
+                                text = if (totalSavedCount == 0) {
+                                    "Tap the bookmark icon on any news article or live weather report in the Pulse Dashboard to save it locally in Room for offline access."
                                 } else {
-                                    "Try clearing your search or switching the read/category filter above."
+                                    "Try clearing your search or switching the type, read, or category filter above."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            if (bookmarks.isNotEmpty()) {
+                            if (totalSavedCount > 0) {
                                 Spacer(Modifier.height(12.dp))
                                 TextButton(
                                     onClick = {
                                         filterQuery = ""
+                                        contentFilter = VaultContentFilter.ALL
                                         readFilter = VaultReadFilter.ALL
                                         selectedCategory = "All"
                                     },
@@ -592,10 +740,10 @@ fun SavedOfflineScreen(
                         }
                     }
                 }
-            } else {
+            } else if (filteredArticlesList.isNotEmpty()) {
                 val bookmarkCols = if (uhdProfile.gridColumns >= 2) 2 else 1
                 if (bookmarkCols == 1) {
-                    items(filtered, key = { it.id }) { article ->
+                    items(filteredArticlesList, key = { it.id }) { article ->
                         val isSpeakingThis = audioRadio.isPlaying && audioRadio.currentTrackTitle == article.title
                         SavedArticleVaultCard(
                             article = article,
@@ -633,7 +781,7 @@ fun SavedOfflineScreen(
                     }
                 } else {
                     items(
-                        items = filtered.chunked(2),
+                        items = filteredArticlesList.chunked(2),
                         key = { row -> row.joinToString("_") { it.id } }
                     ) { rowArticles ->
                         Row(
@@ -767,13 +915,45 @@ fun SavedOfflineScreen(
         )
     }
 
+    val weatherReaderTarget = readingWeather?.let { sel ->
+        weatherBookmarks.firstOrNull { it.reportKey == sel.reportKey } ?: sel
+    }
+    if (weatherReaderTarget != null) {
+        WeatherReportReaderDialog(
+            report = weatherReaderTarget,
+            tempUnit = tempUnit,
+            onDismiss = { readingWeather = null },
+            onToggleReadStatus = { nextRead ->
+                onToggleWeatherReadStatus(weatherReaderTarget.reportKey, nextRead)
+            },
+            onRemoveBookmark = {
+                onRemoveWeatherBookmark(weatherReaderTarget)
+                readingWeather = null
+            }
+        )
+    }
+
+    val weatherNoteTarget = editingNoteWeather?.let { sel ->
+        weatherBookmarks.firstOrNull { it.reportKey == sel.reportKey } ?: sel
+    }
+    if (weatherNoteTarget != null) {
+        OfflineWeatherNoteEditorDialog(
+            report = weatherNoteTarget,
+            onDismiss = { editingNoteWeather = null },
+            onSaveNote = { updatedNote ->
+                onSaveWeatherNote(weatherNoteTarget.reportKey, updatedNote)
+                editingNoteWeather = null
+            }
+        )
+    }
+
     if (confirmClearReadDialog) {
         AlertDialog(
             onDismissRequest = { confirmClearReadDialog = false },
             title = { Text("Clear Read Bookmarks?") },
             text = {
                 Text(
-                    "Remove $readCount article${if (readCount == 1) "" else "s"} marked as read from your local offline vault? Unread bookmarks will remain untouched."
+                    "Remove $readCount item${if (readCount == 1) "" else "s"} marked as read from your local offline vault? Unread articles and weather reports will remain untouched."
                 )
             },
             confirmButton = {

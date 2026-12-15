@@ -146,7 +146,9 @@ fun ExploreClocksScreen(
     onUpdateClockLabel: (String, String) -> Unit = { _, _ -> },
     onRefreshAllWeather: () -> Unit,
     onFetchMapsInsight: (CountryInfo) -> Unit,
-    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> },
+    worldClockConfigJson: String = "",
+    onUpdateWorldClockConfig: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -525,8 +527,15 @@ fun ExploreClocksScreen(
             )
         }
 
-        // Dynamic Multi-Zone World Clock Dashboard Widget with Auto-DST Adjustments (Item 4)
+        // Dynamic Multi-Zone World Clock Dashboard Widget with Customizable Analog & Digital Faces (Item 4)
         item {
+            val savedClockConfig = remember(worldClockConfigJson) {
+                if (worldClockConfigJson.isNotBlank()) {
+                    com.example.util.WorldClockWidgetConfig.fromJson(worldClockConfigJson)
+                } else {
+                    null
+                }
+            }
             com.example.ui.components.DynamicWorldClockDashboardWidget(
                 activeCountry = activeCountry,
                 pinnedClocks = pinnedClocks,
@@ -534,7 +543,11 @@ fun ExploreClocksScreen(
                 tempUnit = tempUnit,
                 nowMillis = nowMillis,
                 onSelectCountry = onSelectCountry,
-                onTogglePinCity = onTogglePin
+                onTogglePinCity = onTogglePin,
+                initialClockConfig = savedClockConfig,
+                onClockConfigChange = { cfg ->
+                    onUpdateWorldClockConfig?.invoke(cfg.toJson())
+                }
             )
         }
 

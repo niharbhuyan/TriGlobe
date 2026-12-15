@@ -411,12 +411,15 @@ class AutoSyncWorker(
                         meridianDao = dao,
                         worldClockDao = db.worldClockDao()
                     )
-                    outboxManager.flushPendingOperations(
+                    val flushRes = outboxManager.flushPendingOperations(
                         ownerUid = firebaseUser.uid,
                         settingsProvider = { prefsRepo.settingsFlow.first() },
                         isOnline = true,
-                        forceDue = false
+                        forceDue = true
                     )
+                    if (flushRes.succeededCount > 0) {
+                        anySuccess = true
+                    }
                     val pendingBookmarkDeletes = outboxManager.getPendingDeleteEntityIds(
                         ownerUid = firebaseUser.uid,
                         entityType = OfflineSyncOutboxManager.TYPE_BOOKMARK
@@ -469,6 +472,11 @@ class AutoSyncWorker(
                         )
                     }
                 }
+            }.onFailure { if (it is CancellationException) throw it }
+
+            // 3h. Prune expired unbookmarked articles and stale weather caches cleanly
+            runCatching {
+                offlineRepo.pruneExpiredCaches()
             }.onFailure { if (it is CancellationException) throw it }
 
             // 4. Refresh Home Screen World Pulse Widget

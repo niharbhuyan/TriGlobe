@@ -58,12 +58,25 @@ class WeatherApiService(
         bandwidthTier: BandwidthTier = BandwidthTier.UNMETERED_HIGH
     ): WeatherFetchOutcome = withContext(Dispatchers.IO) {
         val compact = bandwidthTier.compactWeatherPayload
-        when (val openMeteo = fetchFromOpenMeteo(country, compactLowBandwidth = compact, useConditionalCache = true)) {
+        when (
+            val openMeteo = fetchFromOpenMeteo(
+                country = country,
+                compactLowBandwidth = compact,
+                useConditionalCache = true,
+                bandwidthTier = bandwidthTier
+            )
+        ) {
             is WeatherFetchOutcome.Updated -> return@withContext openMeteo
             is WeatherFetchOutcome.NotModified304 -> return@withContext openMeteo
             is WeatherFetchOutcome.Failure -> {
                 Log.w(WEATHER_TAG, "Open-Meteo unavailable for ${country.code}; failing over to MET Norway API")
-                when (val metNorway = fetchFromMetNorway(country, useConditionalCache = true)) {
+                when (
+                    val metNorway = fetchFromMetNorway(
+                        country = country,
+                        useConditionalCache = true,
+                        bandwidthTier = bandwidthTier
+                    )
+                ) {
                     is WeatherFetchOutcome.Updated -> return@withContext metNorway
                     is WeatherFetchOutcome.NotModified304 -> return@withContext metNorway
                     is WeatherFetchOutcome.Failure -> return@withContext openMeteo
@@ -75,7 +88,8 @@ class WeatherApiService(
     private fun fetchFromOpenMeteo(
         country: CountryInfo,
         compactLowBandwidth: Boolean,
-        useConditionalCache: Boolean
+        useConditionalCache: Boolean,
+        bandwidthTier: BandwidthTier? = null
     ): WeatherFetchOutcome {
         val hourlyQuery = if (compactLowBandwidth) "" else "&hourly=temperature_2m,uv_index"
         val url = "https://api.open-meteo.com/v1/forecast" +
@@ -88,6 +102,7 @@ class WeatherApiService(
                 url = url,
                 userAgent = "TriGlobeAndroid/1.0",
                 bypassConditionalValidators = !useConditionalCache,
+                bandwidthTier = bandwidthTier,
                 httpClient = client,
                 store = cacheStore
             )
@@ -122,7 +137,8 @@ class WeatherApiService(
 
     private fun fetchFromMetNorway(
         country: CountryInfo,
-        useConditionalCache: Boolean
+        useConditionalCache: Boolean,
+        bandwidthTier: BandwidthTier? = null
     ): WeatherFetchOutcome {
         val lat = String.format(Locale.US, "%.4f", country.latitude)
         val lon = String.format(Locale.US, "%.4f", country.longitude)
@@ -133,6 +149,7 @@ class WeatherApiService(
                 url = url,
                 userAgent = "TriGlobeAndroid/1.0 (https://triglobe.app)",
                 bypassConditionalValidators = !useConditionalCache,
+                bandwidthTier = bandwidthTier,
                 httpClient = client,
                 store = cacheStore
             )

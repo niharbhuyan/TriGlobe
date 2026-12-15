@@ -62,6 +62,9 @@
     <string name="widget_format_24h">24H</string>
     <string name="widget_cycle_zones_desc">Cycle international time zones</string>
     <string name="widget_cycle_zones_symbol">🌐</string>
+    <string name="widget_cycle_face_desc">Switch analog or digital clock face design</string>
+    <string name="widget_cycle_face_default">HYB</string>
+    <string name="widget_primary_analog_desc">Primary world clock analog dial</string>
     <string name="widget_default_dst_badge">Auto-DST</string>
     <string name="widget_default_zone_meta">UTC • Auto-DST</string>
     <string name="widget_default_zone_2_city">🇯🇵 Tokyo</string>

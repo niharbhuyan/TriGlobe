@@ -8,6 +8,8 @@ import com.example.data.remote.ConditionalCacheStore
 import com.example.data.remote.LowBandwidthHttpClient
 import com.example.data.remote.WeatherApiService
 import com.example.data.remote.WorldClockRemoteSource
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -305,5 +307,123 @@ class AutomatedDataIngestionTest {
         assertEquals(3, evaluation.cityStatuses.size)
         assertTrue(evaluation.overlapScorePct >= 65)
     }
+
+    @Test
+    fun `low bandwidth http client applies tier timeouts and serves stale disk cache on server or network error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = java.io.File(context.cacheDir, "test_http_disk_cache_${System.nanoTime()}")
+        val diskCache = okhttp3.Cache(cacheDir, 2L * 1024L * 1024L)
+        val failNextCall = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val serverSocket = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (!serverSocket.isClosed) {
+                val clientSock = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                runCatching {
+                    clientSock.use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = sock.getOutputStream()
+                        if (failNextCall.get()) {
+                            val errBody = "upstream down"
+                            val resp = "HTTP/1.1 503 Service Unavailable\r\n" +
+                                "Content-Type: text/plain\r\n" +
+                                "Content-Length: ${errBody.toByteArray().size}\r\n" +
+                                "Connection: close\r\n\r\n$errBody"
+                            out.write(resp.toByteArray(Charsets.UTF_8))
+                        } else {
+                            val jsonBody = """{"ok":true,"temp":21.5}"""
+                            val resp = "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/json\r\n" +
+                                "Cache-Control: public, max-age=300\r\n" +
+                                "ETag: \"v1\"\r\n" +
+                                "Content-Length: ${jsonBody.toByteArray().size}\r\n" +
+                                "Connection: close\r\n\r\n$jsonBody"
+                            out.write(resp.toByteArray(Charsets.UTF_8))
+                        }
+                        out.flush()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val baseClient = okhttp3.OkHttpClient.Builder()
+                .cache(diskCache)
+                .build()
+
+            val saverClient = LowBandwidthHttpClient.clientFor(BandwidthTier.LOW_BANDWIDTH_SAVER, baseClient)
+            val highClient = LowBandwidthHttpClient.clientFor(BandwidthTier.UNMETERED_HIGH, baseClient)
+            assertTrue(saverClient.readTimeoutMillis < highClient.readTimeoutMillis)
+            assertTrue(saverClient.callTimeoutMillis < highClient.callTimeoutMillis)
+
+            val store = ConditionalCacheStore(null)
+            val testUrl = "http://127.0.0.1:${serverSocket.localPort}/weather/cached-fallback"
+            val firstRes = LowBandwidthHttpClient.executeConditionalGet(
+                url = testUrl,
+                bandwidthTier = BandwidthTier.METERED_ADAPTIVE,
+                httpClient = baseClient,
+                store = store
+            )
+            assertTrue(firstRes is com.example.data.remote.ConditionalHttpResult.FreshContent)
+
+            // Simulate HTTP 503 upstream failure -> must recover cached payload from disk cache
+            failNextCall.set(true)
+            val fallbackRes = LowBandwidthHttpClient.executeConditionalGet(
+                url = testUrl,
+                bandwidthTier = BandwidthTier.LOW_BANDWIDTH_SAVER,
+                httpClient = baseClient,
+                store = store
+            )
+            assertTrue(fallbackRes is com.example.data.remote.ConditionalHttpResult.FreshContent)
+            val cachedContent = fallbackRes as com.example.data.remote.ConditionalHttpResult.FreshContent
+            assertTrue(cachedContent.servedFromDiskCache)
+            assertTrue(cachedContent.body.contains("21.5"))
+        } finally {
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.interrupt() }
+            runCatching { diskCache.delete() }
+        }
+    }
+
+    @Test
+    fun `world clock remote source persists and loads per zone encrypted cache snapshots`() = kotlinx.coroutines.runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val timeApiJson = """
+            {
+              "dateTime": "2026-12-09T21:00:00.000",
+              "timeZone": "Asia/Tokyo",
+              "dstActive": false
+            }
+        """.trimIndent()
+        val mockClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(timeApiJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val clockSource = WorldClockRemoteSource(
+            context = context,
+            clientProvider = { mockClient }
+        )
+        val fetched = clockSource.fetchAuthoritativeClock(
+            zoneId = "Asia/Tokyo",
+            lowBandwidthMode = false
+        )
+        assertTrue(fetched.isSuccess)
+        val loadedTokyo = clockSource.loadCachedSnapshotForZone("Asia/Tokyo")
+        assertEquals("Asia/Tokyo", loadedTokyo.zoneId)
+        assertEquals("TimeAPI.io", loadedTokyo.providerName)
+        assertTrue(loadedTokyo.syncedAtMillis > 0L)
+    }
 }
+
 

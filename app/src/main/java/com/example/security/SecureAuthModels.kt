@@ -234,3 +234,46 @@ data class SecureAuthUiState(
             else -> "AAL1 • Primary Factor Only"
         }
 }
+
+/**
+ * In-memory, one-time biometric assertion bridging signed-out biometric unlock -> Google Sign-In
+ * so a returning user who verifies fingerprint/face first does not get prompted twice after Firebase
+ * user state transitions. Bound to the enrolled UID and expires strictly after [HANDOFF_TTL_MILLIS].
+ */
+object PendingBiometricLoginHandoff {
+    private const val HANDOFF_TTL_MILLIS = 90_000L
+
+    private data class Assertion(
+        val boundUid: String,
+        val grantedAtMillis: Long
+    )
+
+    @Volatile
+    private var pendingAssertion: Assertion? = null
+
+    fun grant(boundUid: String, nowMillis: Long = System.currentTimeMillis()) {
+        val cleanUid = boundUid.trim()
+        if (cleanUid.isBlank()) {
+            pendingAssertion = null
+            return
+        }
+        pendingAssertion = Assertion(boundUid = cleanUid, grantedAtMillis = nowMillis)
+    }
+
+    fun consumeIfValidForUid(
+        signedInUid: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val assertion = pendingAssertion ?: return false
+        pendingAssertion = null
+        if (signedInUid.isBlank()) return false
+        val age = nowMillis - assertion.grantedAtMillis
+        if (age < 0L || age > HANDOFF_TTL_MILLIS) return false
+        return assertion.boundUid == signedInUid
+    }
+
+    fun clear() {
+        pendingAssertion = null
+    }
+}
+

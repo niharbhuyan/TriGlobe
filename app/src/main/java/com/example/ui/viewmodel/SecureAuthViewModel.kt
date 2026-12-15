@@ -19,6 +19,7 @@ import com.example.security.BiometricCapability
 import com.example.security.BiometricSecurityManager
 import com.example.security.EnrolledMfaFactorSummary
 import com.example.security.MfaFactorType
+import com.example.security.PendingBiometricLoginHandoff
 import com.example.security.SecureAuthResult
 import com.example.security.SecureAuthUiState
 import com.example.security.SecureAuthVaultStore
@@ -108,9 +109,20 @@ class SecureAuthViewModel(
 
         val modalities = BiometricSecurityManager.detectBiometricModalities(appContext)
         _uiState.update { prev ->
-            val userChanged = prev.userId != (user?.uid.orEmpty())
+            val nextUid = user?.uid.orEmpty()
+            val userChanged = prev.userId != nextUid
+            val consumedHandoff = if (userChanged && user != null && vault.biometricRecord.enabled) {
+                PendingBiometricLoginHandoff.consumeIfValidForUid(nextUid)
+            } else {
+                false
+            }
+            val nextBiometricVerified = when {
+                consumedHandoff -> true
+                userChanged -> false
+                else -> prev.biometricSessionVerified
+            }
             prev.copy(
-                userId = user?.uid.orEmpty(),
+                userId = nextUid,
                 displayName = user?.displayName?.takeIf { it.isNotBlank() }
                     ?: user?.email?.substringBefore("@")
                     ?: "",
@@ -124,7 +136,7 @@ class SecureAuthViewModel(
                 biometricModalityInfo = modalities,
                 biometricAuthMode = vault.biometricAuthMode,
                 biometricLoginRecord = vault.biometricRecord,
-                biometricSessionVerified = if (userChanged) false else prev.biometricSessionVerified,
+                biometricSessionVerified = nextBiometricVerified,
                 mfaStepUpVerified = if (userChanged) false else prev.mfaStepUpVerified,
                 mfaProtectProfileAndSync = vault.mfaProtectProfileAndSync,
                 failedMfaAttempts = vault.failedMfaAttempts,
@@ -133,7 +145,12 @@ class SecureAuthViewModel(
                     .coerceAtLeast(0L)
                     .toInt(),
                 sessionAutoLockMinutes = vault.sessionAutoLockMinutes,
-                lastAutoRefreshedMillis = System.currentTimeMillis()
+                lastAutoRefreshedMillis = System.currentTimeMillis(),
+                infoMessage = if (consumedHandoff) {
+                    "Signed in and unlocked via biometrics."
+                } else {
+                    prev.infoMessage
+                }
             )
         }
         startLockoutCountdownIfNeeded(vault.mfaLockoutUntilMillis)
@@ -151,6 +168,7 @@ class SecureAuthViewModel(
      * Immediately locks the active biometric & MFA step-up session on user request.
      */
     fun lockSessionNow() {
+        PendingBiometricLoginHandoff.clear()
         pendingProtectedAction = null
         _uiState.update {
             it.copy(
@@ -404,6 +422,7 @@ class SecureAuthViewModel(
     }
 
     fun disableBiometricLogin() {
+        PendingBiometricLoginHandoff.clear()
         viewModelScope.launch {
             vaultStore.clearBiometricBinding()
             _uiState.update {
@@ -426,6 +445,10 @@ class SecureAuthViewModel(
             return
         }
         val onUnlockSuccess: () -> Unit = {
+            val currentState = _uiState.value
+            if (!currentState.isSignedIn && currentState.biometricLoginRecord.enabled) {
+                PendingBiometricLoginHandoff.grant(currentState.biometricLoginRecord.boundUid)
+            }
             _uiState.update {
                 it.copy(
                     biometricSessionVerified = true,
@@ -844,6 +867,7 @@ class SecureAuthViewModel(
         revokeBiometricBinding: Boolean = false,
         onComplete: () -> Unit = {}
     ) {
+        PendingBiometricLoginHandoff.clear()
         viewModelScope.launch {
             if (revokeBiometricBinding) {
                 vaultStore.clearBiometricBinding()

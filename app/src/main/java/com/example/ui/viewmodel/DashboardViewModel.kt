@@ -18,6 +18,7 @@ import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
 import com.example.data.local.ApiIngestionDao
 import com.example.data.local.ApiIngestionLogEntity
+import com.example.data.local.BookmarkedWeatherReportEntity
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
@@ -48,9 +49,11 @@ import com.example.util.LocalizedStrings
 import com.example.widget.TriGlobeWidgetProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -152,7 +155,8 @@ class DashboardViewModel(
     private val offlineNewsWeatherRepo: OfflineNewsWeatherRepository = OfflineNewsWeatherRepository(
         worldNewsDao = MeridianDatabase.getInstance(appContext).worldNewsDao(),
         weatherCacheDao = MeridianDatabase.getInstance(appContext).weatherCacheDao(),
-        encryptedIngestionDao = MeridianDatabase.getInstance(appContext).encryptedIngestionDao()
+        encryptedIngestionDao = MeridianDatabase.getInstance(appContext).encryptedIngestionDao(),
+        bookmarkedWeatherDao = MeridianDatabase.getInstance(appContext).bookmarkedWeatherDao()
     ),
     private val geminiNewsWeatherRepo: GeminiNewsWeatherRepository = GeminiNewsWeatherRepository(offlineNewsWeatherRepo),
     private val worldClockRepo: WorldClockRepository = WorldClockRepository(
@@ -223,7 +227,7 @@ class DashboardViewModel(
     private val _offlineCacheDiagnostics = MutableStateFlow(OfflineCacheDiagnostics())
     val offlineCacheDiagnostics: StateFlow<OfflineCacheDiagnostics> = _offlineCacheDiagnostics.asStateFlow()
 
-    private val _cloudSyncLocked = MutableStateFlow(false)
+    private val _cloudSyncLocked = MutableStateFlow(true)
 
     @Volatile
     private var cloudObserversStarted = false
@@ -260,6 +264,10 @@ class DashboardViewModel(
 
     val bookmarkedArticles: StateFlow<List<CachedArticleEntity>> = dao.observeBookmarkedArticles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val bookmarkedWeatherReports: StateFlow<List<BookmarkedWeatherReportEntity>> =
+        offlineNewsWeatherRepo.observeBookmarkedWeatherReports()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val decisionEvaluations: StateFlow<List<DecisionEvaluationEntity>> = _filterState
         .flatMapLatest { state -> dao.observeDecisionEvaluationsByCountry(state.selectedCountryCode) }
@@ -377,8 +385,35 @@ class DashboardViewModel(
         viewModelScope.launch {
             val initialSettings = prefsRepo?.settingsFlow?.first() ?: UserSettingsState()
             lastActiveSettings = initialSettings
-            if (currentUserId.isNotBlank() && !initialSettings.biometricLockEnabled && !_cloudSyncLocked.value) {
-                startCloudStreamsIfNeeded()
+            val initialVault = try {
+                com.example.security.SecureAuthVaultStore(appContext).vaultFlow.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val requiresSecurityUnlock = initialSettings.biometricLockEnabled ||
+                (initialVault?.mfaProtectProfileAndSync == true && initialVault.hardwareTotpEnrolled)
+            if (currentUserId.isBlank() || !requiresSecurityUnlock) {
+                _cloudSyncLocked.value = false
+                if (currentUserId.isNotBlank()) {
+                    startCloudStreamsIfNeeded()
+                }
+            }
+            val initialCountry = CountryCatalog.byCode(initialSettings.preferredCountry)
+            val initialZoneClock = clockApi.loadCachedSnapshotForZone(initialCountry.zoneId)
+            if (initialZoneClock.syncedAtMillis > 0L) {
+                _clockDriftMillis.value = initialZoneClock.clockDriftMillis
+                _syncSnapshot.update { current ->
+                    current.copy(
+                        clockDriftMillis = initialZoneClock.clockDriftMillis,
+                        clockProviderName = initialZoneClock.providerName,
+                        clockLastSyncedMillis = maxOf(
+                            current.clockLastSyncedMillis,
+                            initialZoneClock.syncedAtMillis
+                        )
+                    )
+                }
             }
             if (initialSettings.lastSyncMillis > 0L) {
                 _syncSnapshot.update { current ->
@@ -771,6 +806,18 @@ class DashboardViewModel(
         _dailyBriefingState.value = AiTextUiState.Idle
         _audioBriefingState.value = AudioBriefingUiState.Idle
         _mapsInsightState.value = AiTextUiState.Idle
+        val targetZoneId = CountryCatalog.byCode(countryCode).zoneId
+        val zoneClock = clockApi.loadCachedSnapshotForZone(targetZoneId)
+        if (zoneClock.syncedAtMillis > 0L) {
+            _clockDriftMillis.value = zoneClock.clockDriftMillis
+            _syncSnapshot.update { current ->
+                current.copy(
+                    clockDriftMillis = zoneClock.clockDriftMillis,
+                    clockProviderName = zoneClock.providerName,
+                    clockLastSyncedMillis = zoneClock.syncedAtMillis
+                )
+            }
+        }
         refreshCurrentCountry(
             settings.copy(
                 preferredCountry = countryCode,
@@ -973,6 +1020,10 @@ class DashboardViewModel(
                     )
                 }
                 return@launch
+            }
+
+            withContext(Dispatchers.IO) {
+                offlineNewsWeatherRepo.preWarmFromEncryptedVaultIfNeeded(country.code)
             }
 
             val nowCheck = System.currentTimeMillis()
@@ -1501,6 +1552,7 @@ class DashboardViewModel(
                 .filter { it.isReadOffline }
                 .map { it.id }
             dao.clearReadBookmarks()
+            val clearedWeather = offlineNewsWeatherRepo.clearReadWeatherBookmarks()
             if (isSignedIn) {
                 readIds.forEach { id ->
                     outboxManager.enqueueBookmarkDelete(currentUserId, id)
@@ -1511,8 +1563,46 @@ class DashboardViewModel(
                 }
             }
             _filterState.update {
-                it.copy(syncStatusMessage = "Cleared ${readIds.size} read bookmarks from Offline Vault.")
+                val weatherSuffix = if (clearedWeather > 0) " & $clearedWeather weather report${if (clearedWeather == 1) "" else "s"}" else ""
+                it.copy(syncStatusMessage = "Cleared ${readIds.size} read articles$weatherSuffix from Offline Vault.")
             }
+        }
+    }
+
+    fun toggleWeatherReportBookmark(country: CountryInfo, weather: WeatherCacheEntity) {
+        viewModelScope.launch {
+            val saved = offlineNewsWeatherRepo.toggleWeatherReportBookmark(country, weather)
+            val cityLabel = weather.cityName.ifBlank { country.capitalCity }
+            _filterState.update {
+                it.copy(
+                    syncStatusMessage = if (saved) {
+                        "Weather report saved offline: $cityLabel (${weather.tempCelsius.toInt()}°C)"
+                    } else {
+                        "Removed weather report bookmark for $cityLabel."
+                    }
+                )
+            }
+        }
+    }
+
+    fun removeWeatherReportBookmark(report: BookmarkedWeatherReportEntity) {
+        viewModelScope.launch {
+            offlineNewsWeatherRepo.removeWeatherReportBookmark(report.reportKey)
+            _filterState.update {
+                it.copy(syncStatusMessage = "Removed weather report for ${report.cityName} from Offline Vault.")
+            }
+        }
+    }
+
+    fun toggleWeatherBookmarkReadStatus(reportKey: String, isRead: Boolean) {
+        viewModelScope.launch {
+            offlineNewsWeatherRepo.setWeatherBookmarkReadStatus(reportKey, isRead)
+        }
+    }
+
+    fun saveWeatherBookmarkNote(reportKey: String, note: String) {
+        viewModelScope.launch {
+            offlineNewsWeatherRepo.saveWeatherBookmarkNote(reportKey, note)
         }
     }
 
@@ -1883,7 +1973,9 @@ class DashboardViewModel(
                     _inlineArticleSummaries.update {
                         it + (article.id to AiTextUiState.Error(errorMsg))
                     }
-                    if (GeminiNewsWeatherRepository.isGlobalConfigurationFailure(e)) {
+                    if (GeminiNewsWeatherRepository.isGlobalConfigurationFailure(e) ||
+                        GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)
+                    ) {
                         break
                     }
                 }
@@ -2523,7 +2615,8 @@ class DashboardViewModel(
                 val offlineRepo = OfflineNewsWeatherRepository(
                     worldNewsDao = db.worldNewsDao(),
                     weatherCacheDao = db.weatherCacheDao(),
-                    encryptedIngestionDao = db.encryptedIngestionDao()
+                    encryptedIngestionDao = db.encryptedIngestionDao(),
+                    bookmarkedWeatherDao = db.bookmarkedWeatherDao()
                 )
                 DashboardViewModel(
                     appContext = appContext.applicationContext,

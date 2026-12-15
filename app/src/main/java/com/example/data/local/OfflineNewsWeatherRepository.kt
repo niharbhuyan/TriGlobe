@@ -3,16 +3,19 @@ package com.example.data.local
 import com.example.sync.EncryptedIngestionVaultHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import java.util.Locale
 
 /**
- * Offline-first Room repository abstracting [WorldNewsDao], [WeatherCacheDao], and optional
- * AES-256-GCM [EncryptedIngestionDao] cold-recovery fallback from ViewModels and UI composables.
+ * Offline-first Room repository abstracting [WorldNewsDao], [WeatherCacheDao],
+ * [BookmarkedWeatherDao], and optional AES-256-GCM [EncryptedIngestionDao] cold-recovery fallback
+ * from ViewModels and UI composables.
  */
 class OfflineNewsWeatherRepository(
     private val worldNewsDao: WorldNewsDao,
     private val weatherCacheDao: WeatherCacheDao,
-    private val encryptedIngestionDao: EncryptedIngestionDao? = null
+    private val encryptedIngestionDao: EncryptedIngestionDao? = null,
+    private val bookmarkedWeatherDao: BookmarkedWeatherDao? = null
 ) {
     fun observeWorldNews(countryCode: String): Flow<List<CachedArticleEntity>> =
         worldNewsDao.observeArticlesByCountry(countryCode)
@@ -29,6 +32,59 @@ class OfflineNewsWeatherRepository(
 
     fun observeBookmarkedNews(): Flow<List<CachedArticleEntity>> =
         worldNewsDao.observeBookmarkedArticles()
+
+    fun observeBookmarkedWeatherReports(): Flow<List<BookmarkedWeatherReportEntity>> =
+        bookmarkedWeatherDao?.observeAllBookmarkedWeatherReports() ?: flowOf(emptyList())
+
+    fun observeBookmarkedWeatherKeys(): Flow<List<String>> =
+        bookmarkedWeatherDao?.observeBookmarkedReportKeys() ?: flowOf(emptyList())
+
+    fun observeBookmarkedWeatherCount(): Flow<Int> =
+        bookmarkedWeatherDao?.observeBookmarkedWeatherCount() ?: flowOf(0)
+
+    suspend fun getBookmarkedWeatherByKey(reportKey: String): BookmarkedWeatherReportEntity? =
+        bookmarkedWeatherDao?.getBookmarkedWeatherByKeySync(reportKey)
+
+    suspend fun toggleWeatherReportBookmark(
+        country: CountryInfo,
+        weather: WeatherCacheEntity,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val dao = bookmarkedWeatherDao ?: return false
+        val resolvedCity = weather.cityName.ifBlank { country.capitalCity }
+        val key = BookmarkedWeatherReportEntity.buildReportKey(country.code, resolvedCity)
+        val existing = dao.getBookmarkedWeatherByKeySync(key)
+        return if (existing != null) {
+            dao.deleteBookmarkedWeather(key)
+            false
+        } else {
+            val entity = BookmarkedWeatherReportEntity.fromWeatherCache(
+                country = country,
+                weather = weather,
+                bookmarkedAtMillis = nowMillis
+            )
+            dao.upsertBookmarkedWeather(entity)
+            true
+        }
+    }
+
+    suspend fun upsertBookmarkedWeatherReport(report: BookmarkedWeatherReportEntity) {
+        bookmarkedWeatherDao?.upsertBookmarkedWeather(report)
+    }
+
+    suspend fun removeWeatherReportBookmark(reportKey: String): Int =
+        bookmarkedWeatherDao?.deleteBookmarkedWeather(reportKey) ?: 0
+
+    suspend fun setWeatherBookmarkReadStatus(reportKey: String, isRead: Boolean) {
+        bookmarkedWeatherDao?.setWeatherBookmarkReadStatus(reportKey, isRead)
+    }
+
+    suspend fun saveWeatherBookmarkNote(reportKey: String, note: String) {
+        bookmarkedWeatherDao?.updateWeatherBookmarkPersonalNote(reportKey, note.trim())
+    }
+
+    suspend fun clearReadWeatherBookmarks(): Int =
+        bookmarkedWeatherDao?.clearReadWeatherBookmarks() ?: 0
 
     fun searchOfflineNews(
         countryCode: String,
@@ -63,6 +119,16 @@ class OfflineNewsWeatherRepository(
         val entry = vaultDao.getByKeySync("NEWS_${countryCode.uppercase(Locale.US)}") ?: return emptyList()
         val recovered = EncryptedIngestionVaultHelper.decryptNewsArticles(entry) ?: return emptyList()
         return worldNewsDao.syncArticlesPreservingLocalState(recovered)
+    }
+
+    /**
+     * Pre-warms primary Room tables from the AES-256-GCM encrypted ingestion vault if either
+     * weather or world news is absent locally, enabling instant Stale-While-Revalidate (SWR) UI
+     * rendering while slow/poor network requests complete in the background.
+     */
+    suspend fun preWarmFromEncryptedVaultIfNeeded(countryCode: String) {
+        getWeatherWithEncryptedFallback(countryCode)
+        getArticlesWithEncryptedFallback(countryCode)
     }
 
     suspend fun isNewsCacheStale(
@@ -131,6 +197,9 @@ class OfflineNewsWeatherRepository(
             worldNewsDao.clearUnbookmarkedArticles()
         }
         val clearedWeather = weatherCacheDao.clearAllWeatherCache()
+        if (includeBookmarks) {
+            bookmarkedWeatherDao?.clearAllWeatherBookmarks()
+        }
         return RoomCacheClearSummary(
             articlesCleared = clearedArticles,
             weatherCleared = clearedWeather

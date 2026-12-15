@@ -45,8 +45,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MyLocation
@@ -206,7 +208,13 @@ fun PulseDashboardScreen(
     audioBriefingState: AudioBriefingUiState = AudioBriefingUiState.Idle,
     onGenerateCustomizedAudioBriefing: () -> Unit = {},
     perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
-    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> },
+    biometricQuickLoginAvailable: Boolean = false,
+    biometricModalitiesLabel: String = "Fingerprint & Face Unlock",
+    boundBiometricEmail: String = "",
+    onBiometricQuickLogin: () -> Unit = {},
+    bookmarkedWeatherKeys: Set<String> = emptySet(),
+    onToggleWeatherBookmark: (com.example.data.local.CountryInfo, WeatherCacheEntity) -> Unit = { _, _ -> }
 ) {
     var selectedArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     val activeArticle = selectedArticle?.let { sel ->
@@ -271,7 +279,13 @@ fun PulseDashboardScreen(
                     audioBriefingState = audioBriefingState,
                     onGenerateCustomizedAudioBriefing = onGenerateCustomizedAudioBriefing,
                     perspectiveState = perspectiveState,
-                    onCompareDualCountryPerspective = onCompareDualCountryPerspective
+                    onCompareDualCountryPerspective = onCompareDualCountryPerspective,
+                    biometricQuickLoginAvailable = biometricQuickLoginAvailable,
+                    biometricModalitiesLabel = biometricModalitiesLabel,
+                    boundBiometricEmail = boundBiometricEmail,
+                    onBiometricQuickLogin = onBiometricQuickLogin,
+                    bookmarkedWeatherKeys = bookmarkedWeatherKeys,
+                    onToggleWeatherBookmark = onToggleWeatherBookmark
                 )
             }
             Surface(
@@ -361,7 +375,13 @@ fun PulseDashboardScreen(
             audioBriefingState = audioBriefingState,
             onGenerateCustomizedAudioBriefing = onGenerateCustomizedAudioBriefing,
             perspectiveState = perspectiveState,
-            onCompareDualCountryPerspective = onCompareDualCountryPerspective
+            onCompareDualCountryPerspective = onCompareDualCountryPerspective,
+            biometricQuickLoginAvailable = biometricQuickLoginAvailable,
+            biometricModalitiesLabel = biometricModalitiesLabel,
+            boundBiometricEmail = boundBiometricEmail,
+            onBiometricQuickLogin = onBiometricQuickLogin,
+            bookmarkedWeatherKeys = bookmarkedWeatherKeys,
+            onToggleWeatherBookmark = onToggleWeatherBookmark
         )
 
         if (activeArticle != null) {
@@ -438,7 +458,13 @@ private fun DashboardFeedColumn(
     audioBriefingState: AudioBriefingUiState = AudioBriefingUiState.Idle,
     onGenerateCustomizedAudioBriefing: () -> Unit = {},
     perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
-    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> }
+    onCompareDualCountryPerspective: (String, String, String) -> Unit = { _, _, _ -> },
+    biometricQuickLoginAvailable: Boolean = false,
+    biometricModalitiesLabel: String = "Fingerprint & Face Unlock",
+    boundBiometricEmail: String = "",
+    onBiometricQuickLogin: () -> Unit = {},
+    bookmarkedWeatherKeys: Set<String> = emptySet(),
+    onToggleWeatherBookmark: (com.example.data.local.CountryInfo, WeatherCacheEntity) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -599,6 +625,48 @@ private fun DashboardFeedColumn(
                                     .minimumInteractiveComponentSize()
                                     .testTag("pulse_jump_${label.lowercase().replace(" ", "_").replace("&", "and")}")
                             )
+                        }
+                    }
+
+                    if (currentUser == null && biometricQuickLoginAvailable) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pulse_biometric_quick_login_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = "Biometric profile and bookmarks lock",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Unlock with $biometricModalitiesLabel",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = "Sign in to ${boundBiometricEmail.ifBlank { "your TriGlobe account" }} to access synced profile & bookmarks",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onBiometricQuickLogin,
+                                    enabled = !isSigningIn,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("pulse_biometric_quick_login_button")
+                                ) {
+                                    Text("Unlock")
+                                }
+                            }
                         }
                     }
 
@@ -885,10 +953,16 @@ private fun DashboardFeedColumn(
 
         // 4. Atmospheric Live Weather & World Clock Hero Card
         item {
+            val heroCityName = weather?.cityName ?: activeCountry.capitalCity
+            val heroWeatherKey = com.example.data.local.BookmarkedWeatherReportEntity.buildReportKey(
+                activeCountry.code,
+                heroCityName
+            )
+            val isWeatherBookmarked = heroWeatherKey in bookmarkedWeatherKeys
             WeatherAndClockHeroCard(
                 countryName = activeCountry.name,
                 flagEmoji = activeCountry.flagEmoji,
-                cityName = weather?.cityName ?: activeCountry.capitalCity,
+                cityName = heroCityName,
                 zoneId = activeCountry.zoneId,
                 nowMillis = nowMillis,
                 weather = weather,
@@ -896,19 +970,34 @@ private fun DashboardFeedColumn(
                 pinnedClocks = pinnedClocks,
                 isOnline = isOnline,
                 weatherInsightState = weatherInsightState,
-                onGenerateWeatherInsight = onGenerateWeatherInsight
+                onGenerateWeatherInsight = onGenerateWeatherInsight,
+                isWeatherBookmarked = isWeatherBookmarked,
+                onToggleWeatherBookmark = {
+                    weather?.let { w -> onToggleWeatherBookmark(activeCountry, w) }
+                }
             )
         }
 
-        // 4a. Dynamic Multi-Zone World Clock Dashboard Widget with Automatic DST Adjustments
+        // 4a. Dynamic Multi-Zone World Clock Dashboard Widget with Customizable Analog & Digital Faces
         item {
+            val savedClockConfig = remember(settings.worldClockConfigJson) {
+                if (settings.worldClockConfigJson.isNotBlank()) {
+                    com.example.util.WorldClockWidgetConfig.fromJson(settings.worldClockConfigJson)
+                } else {
+                    null
+                }
+            }
             com.example.ui.components.DynamicWorldClockDashboardWidget(
                 activeCountry = activeCountry,
                 pinnedClocks = pinnedClocks,
                 allWeather = allWeather,
                 tempUnit = settings.temperatureUnit,
                 nowMillis = nowMillis,
-                onSelectCountry = onSelectCountry
+                onSelectCountry = onSelectCountry,
+                initialClockConfig = savedClockConfig,
+                onClockConfigChange = { cfg ->
+                    onUpdateSetting { it.copy(worldClockConfigJson = cfg.toJson()) }
+                }
             )
         }
 
@@ -1483,7 +1572,9 @@ private fun WeatherAndClockHeroCard(
     pinnedClocks: List<WorldClockEntity>,
     isOnline: Boolean,
     weatherInsightState: AiTextUiState = AiTextUiState.Idle,
-    onGenerateWeatherInsight: (Boolean) -> Unit = {}
+    onGenerateWeatherInsight: (Boolean) -> Unit = {},
+    isWeatherBookmarked: Boolean = false,
+    onToggleWeatherBookmark: () -> Unit = {}
 ) {
     val (liveTime, liveDate, utcOffset) = WorldClockFormatter.formatClock(zoneId, nowMillis)
     val localHour = liveTime.substringBefore(":").toIntOrNull() ?: 12
@@ -1591,12 +1682,56 @@ private fun WeatherAndClockHeroCard(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     weather?.let { w ->
-                        Text(
-                            text = if (isOnline) "Live • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}"
-                            else "Cached • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFCBD5E1)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isOnline) "Live • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}"
+                                else "Cached • ${WorldClockFormatter.relativeTime(w.fetchedAtMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFCBD5E1)
+                            )
+                            Surface(
+                                color = if (isWeatherBookmarked) {
+                                    MeridianGoldAccent.copy(alpha = 0.25f)
+                                } else {
+                                    Color.White.copy(alpha = 0.14f)
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onToggleWeatherBookmark)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("weather_hero_bookmark_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isWeatherBookmarked) {
+                                            androidx.compose.material.icons.Icons.Filled.Bookmark
+                                        } else {
+                                            androidx.compose.material.icons.Icons.Filled.BookmarkBorder
+                                        },
+                                        contentDescription = if (isWeatherBookmarked) {
+                                            "Remove saved weather report"
+                                        } else {
+                                            "Bookmark weather report for offline reading"
+                                        },
+                                        tint = if (isWeatherBookmarked) MeridianGoldAccent else Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (isWeatherBookmarked) "Report Saved" else "Save Report",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isWeatherBookmarked) MeridianGoldAccent else Color.White
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

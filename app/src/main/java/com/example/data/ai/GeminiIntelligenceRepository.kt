@@ -390,14 +390,77 @@ class GeminiIntelligenceRepository {
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
         }
         if (e is UnknownException || e is SerializationException) {
-            return causeChain.any {
-                it is java.io.IOException ||
-                    it is java.util.concurrent.TimeoutException ||
-                    it is SerializationException
-            } || TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
+            return GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e) ||
+                causeChain.any {
+                    it is java.io.IOException ||
+                        it is java.util.concurrent.TimeoutException ||
+                        it is SerializationException
+                } || TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
         }
         return false
+    }
+
+    private suspend fun collectStreamOrUnary(
+        model: GenerativeModel,
+        prompt: String,
+        onPartial: suspend (String) -> Unit = {}
+    ): String {
+        val accumulated = StringBuilder()
+        return try {
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onPartial(accumulated.toString())
+                }
+            }
+            accumulated.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (accumulated.isEmpty() && GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)) {
+                Log.w(AI_TAG, "SSE stream frame decode interrupted; retrying unary generateContent()", e)
+                val unaryText = model.generateContent(prompt).text.orEmpty()
+                if (unaryText.isNotEmpty()) {
+                    onPartial(unaryText)
+                }
+                unaryText
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun collectStreamOrUnary(
+        model: GenerativeModel,
+        prompt: Content,
+        onPartial: suspend (String) -> Unit = {}
+    ): String {
+        val accumulated = StringBuilder()
+        return try {
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onPartial(accumulated.toString())
+                }
+            }
+            accumulated.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (accumulated.isEmpty() && GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)) {
+                Log.w(AI_TAG, "Multimodal SSE stream frame decode interrupted; retrying unary generateContent()", e)
+                val unaryText = model.generateContent(prompt).text.orEmpty()
+                if (unaryText.isNotEmpty()) {
+                    onPartial(unaryText)
+                }
+                unaryText
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun formatAiExceptionMessage(e: Exception): String {
@@ -463,15 +526,9 @@ class GeminiIntelligenceRepository {
                 primary = primaryConciseSummaryModel,
                 fallback = fallbackConciseSummaryModel
             ) { model ->
-                val accumulated = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        accumulated.append(delta)
-                        emit(accumulated.toString())
-                    }
+                collectStreamOrUnary(model, prompt) { partial ->
+                    emit(partial)
                 }
-                accumulated.toString()
             }
             if (finalText.isBlank()) {
                 throw IllegalStateException("Gemini returned an empty concise summary.")
@@ -488,17 +545,12 @@ class GeminiIntelligenceRepository {
      */
     fun streamFastBriefing(prompt: String): Flow<String> = flow {
         try {
-            val accumulated = StringBuilder()
-            withTimeout(45_000L) {
-                fastLiteModel.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text.orEmpty()
-                    if (delta.isNotEmpty()) {
-                        accumulated.append(delta)
-                        emit(accumulated.toString())
-                    }
+            val completed = withTimeout(45_000L) {
+                collectStreamOrUnary(fastLiteModel, prompt) { partial ->
+                    emit(partial)
                 }
             }
-            if (accumulated.isBlank()) {
+            if (completed.isBlank()) {
                 throw IllegalStateException("Model returned an empty briefing.")
             }
         } catch (e: CancellationException) {
@@ -995,11 +1047,26 @@ class GeminiIntelligenceRepository {
         try {
             val accumulated = StringBuilder()
             withTimeout(60_000L) {
-                chat.sendMessageStream(message).collect { chunk ->
-                    val delta = chunk.text.orEmpty()
-                    if (delta.isNotEmpty()) {
-                        accumulated.append(delta)
-                        emit(accumulated.toString())
+                try {
+                    chat.sendMessageStream(message).collect { chunk ->
+                        val delta = chunk.text.orEmpty()
+                        if (delta.isNotEmpty()) {
+                            accumulated.append(delta)
+                            emit(accumulated.toString())
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (accumulated.isEmpty() && GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)) {
+                        Log.w(AI_TAG, "Chat SSE stream frame decode interrupted; retrying unary sendMessage()", e)
+                        val unaryText = chat.sendMessage(message).text.orEmpty()
+                        if (unaryText.isNotEmpty()) {
+                            accumulated.append(unaryText)
+                            emit(unaryText)
+                        }
+                    } else {
+                        throw e
                     }
                 }
             }
@@ -1018,17 +1085,12 @@ class GeminiIntelligenceRepository {
      */
     fun streamDeepThinkingAnalysis(prompt: String): Flow<String> = flow {
         try {
-            val accumulated = StringBuilder()
-            withTimeout(60_000L) {
-                deepThinkingModel.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text.orEmpty()
-                    if (delta.isNotEmpty()) {
-                        accumulated.append(delta)
-                        emit(accumulated.toString())
-                    }
+            val completed = withTimeout(60_000L) {
+                collectStreamOrUnary(deepThinkingModel, prompt) { partial ->
+                    emit(partial)
                 }
             }
-            if (accumulated.isBlank()) {
+            if (completed.isBlank()) {
                 throw IllegalStateException("Deep analysis returned an empty response.")
             }
         } catch (e: CancellationException) {
@@ -1341,11 +1403,7 @@ class GeminiIntelligenceRepository {
                 primary = primaryPhotoScanModel,
                 fallback = fallbackPhotoScanModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(promptContent).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, promptContent)
             }.trim()
 
             if (rawJson.isBlank()) {
@@ -1448,11 +1506,7 @@ class GeminiIntelligenceRepository {
                 primary = primaryItineraryModel,
                 fallback = fallbackItineraryModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, prompt)
             }.trim()
 
             if (rawJson.isBlank()) {

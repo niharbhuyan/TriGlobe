@@ -21,6 +21,7 @@ import com.example.data.remote.WorldClockSyncSnapshot
 import com.example.data.remote.WorldNewsRemoteSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class DomainSyncResult {
     UPDATED_LIVE,
@@ -100,17 +101,23 @@ class AutomatedDataIngestionEngine(
         onClockReceived: suspend (WorldClockSyncSnapshot) -> Unit = {}
     ): IngestionBatchReport = coroutineScope {
         val lowBandwidth = bandwidthTier == BandwidthTier.LOW_BANDWIDTH_SAVER
+        val perDomainTimeoutMs = when (bandwidthTier) {
+            BandwidthTier.LOW_BANDWIDTH_SAVER -> 14_000L
+            BandwidthTier.METERED_ADAPTIVE -> 20_000L
+            BandwidthTier.UNMETERED_HIGH -> 26_000L
+        }
 
         // 1. Launch External Clock Time API ingestion in parallel (encrypts & writes immediately upon receipt)
         val clockDeferred = async {
             if (skipClockIfFresh) {
-                return@async Triple(DomainSyncResult.SKIPPED_FRESH_CACHE, clockApi.loadCachedSnapshot(), 0)
+                return@async Triple(DomainSyncResult.SKIPPED_FRESH_CACHE, clockApi.loadCachedSnapshotForZone(country.zoneId), 0)
             }
-            val startMs = System.currentTimeMillis()
-            val res = clockApi.fetchAuthoritativeClock(
-                zoneId = country.zoneId,
-                lowBandwidthMode = lowBandwidth
-            )
+            withTimeoutOrNull(perDomainTimeoutMs) {
+                val startMs = System.currentTimeMillis()
+                val res = clockApi.fetchAuthoritativeClock(
+                    zoneId = country.zoneId,
+                    lowBandwidthMode = lowBandwidth
+                )
             val endMs = System.currentTimeMillis()
             res.fold(
                 onSuccess = { snapshot ->
@@ -165,9 +172,10 @@ class AutomatedDataIngestionEngine(
                             )
                         )
                     }
-                    Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, clockApi.loadCachedSnapshot(), 0)
+                    Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, clockApi.loadCachedSnapshotForZone(country.zoneId), 0)
                 }
             )
+            } ?: Triple(DomainSyncResult.FAILED_OFFLINE_FALLBACK, clockApi.loadCachedSnapshotForZone(country.zoneId), 0)
         }
 
         // 2. Launch Weather API ingestion in parallel (encrypts & writes to Room immediately upon receipt)
@@ -175,8 +183,9 @@ class AutomatedDataIngestionEngine(
             if (skipWeatherIfFresh) {
                 return@async WeatherRunResult(DomainSyncResult.SKIPPED_FRESH_CACHE, null, 0L, 0)
             }
-            val startMs = System.currentTimeMillis()
-            when (val outcome = weatherApi.fetchLiveWeatherAdaptive(country, bandwidthTier)) {
+            withTimeoutOrNull(perDomainTimeoutMs) {
+                val startMs = System.currentTimeMillis()
+                when (val outcome = weatherApi.fetchLiveWeatherAdaptive(country, bandwidthTier)) {
                 is WeatherFetchOutcome.Updated -> {
                     offlineRepo.cacheWeather(outcome.weather)
                     val sealed = runCatching {
@@ -241,6 +250,7 @@ class AutomatedDataIngestionEngine(
                     WeatherRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, null, 0L, 0)
                 }
             }
+            } ?: WeatherRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, null, 0L, 0)
         }
 
         // 3. Launch World News RSS ingestion in parallel (encrypts & merges into Room immediately upon receipt)
@@ -248,16 +258,17 @@ class AutomatedDataIngestionEngine(
             if (skipNewsIfFresh) {
                 return@async NewsRunResult(DomainSyncResult.SKIPPED_FRESH_CACHE, 0, 0L, 0)
             }
-            val startMs = System.currentTimeMillis()
-            when (
-                val outcome = newsApi.fetchCountryNewsAdaptive(
-                    country = country,
-                    category = category,
-                    bandwidthTier = bandwidthTier,
-                    stateName = stateName,
-                    languageCode = settings.languageCode
-                )
-            ) {
+            withTimeoutOrNull(perDomainTimeoutMs) {
+                val startMs = System.currentTimeMillis()
+                when (
+                    val outcome = newsApi.fetchCountryNewsAdaptive(
+                        country = country,
+                        category = category,
+                        bandwidthTier = bandwidthTier,
+                        stateName = stateName,
+                        languageCode = settings.languageCode
+                    )
+                ) {
                 is NewsFetchOutcome.Updated -> {
                     val merged = offlineRepo.cacheWorldNews(outcome.articles)
                     val sealed = runCatching {
@@ -331,6 +342,7 @@ class AutomatedDataIngestionEngine(
                     NewsRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, 0, 0L, 0)
                 }
             }
+            } ?: NewsRunResult(DomainSyncResult.FAILED_OFFLINE_FALLBACK, 0, 0L, 0)
         }
 
         val (clockOutcome, clockSnapshot, clockSealed) = clockDeferred.await()

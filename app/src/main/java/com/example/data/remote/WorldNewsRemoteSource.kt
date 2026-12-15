@@ -82,7 +82,8 @@ class WorldNewsRemoteSource(
                 countryCode = country.code,
                 category = category,
                 maxItems = limit,
-                useConditionalCache = useConditionalCache
+                useConditionalCache = useConditionalCache,
+                bandwidthTier = bandwidthTier
             )
         ) {
             is SingleFeedOutcome.Parsed -> {
@@ -111,7 +112,8 @@ class WorldNewsRemoteSource(
                         countryCode = country.code,
                         category = category,
                         maxItems = remaining,
-                        useConditionalCache = useConditionalCache && collected.isNotEmpty()
+                        useConditionalCache = useConditionalCache && collected.isNotEmpty(),
+                        bandwidthTier = bandwidthTier
                     )
                 ) {
                     is SingleFeedOutcome.Parsed -> {
@@ -156,13 +158,15 @@ class WorldNewsRemoteSource(
         countryCode: String,
         category: String,
         maxItems: Int,
-        useConditionalCache: Boolean
+        useConditionalCache: Boolean,
+        bandwidthTier: BandwidthTier? = null
     ): SingleFeedOutcome {
         return when (
             val http = LowBandwidthHttpClient.executeConditionalGet(
                 url = url,
                 userAgent = "TriGlobeAndroid/1.0",
                 bypassConditionalValidators = !useConditionalCache,
+                bandwidthTier = bandwidthTier,
                 httpClient = client,
                 store = cacheStore
             )

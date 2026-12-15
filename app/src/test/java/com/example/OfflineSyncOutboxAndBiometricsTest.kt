@@ -460,4 +460,94 @@ class OfflineSyncOutboxAndBiometricsTest {
         )
         assertEquals(CachePolicy.ENABLED, onlineReq.networkCachePolicy)
     }
+
+    @Test
+    fun `pending biometric login handoff authorizes matching UID once and fails closed on mismatch or expiry`() {
+        val now = 1_765_000_000_000L
+        com.example.security.PendingBiometricLoginHandoff.clear()
+
+        // Blank UID does not grant assertion
+        com.example.security.PendingBiometricLoginHandoff.grant("   ", now)
+        assertFalse(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_alice", now + 1_000L))
+
+        // Matching UID within 90s TTL succeeds exactly once (one-time consumption)
+        com.example.security.PendingBiometricLoginHandoff.grant("uid_alice", now)
+        assertTrue(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_alice", now + 10_000L))
+        assertFalse(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_alice", now + 10_500L))
+
+        // Mismatched UID fails closed and invalidates assertion
+        com.example.security.PendingBiometricLoginHandoff.grant("uid_alice", now)
+        assertFalse(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_mallory", now + 1_000L))
+        assertFalse(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_alice", now + 1_500L))
+
+        // Expired assertion (>90s) fails closed
+        com.example.security.PendingBiometricLoginHandoff.grant("uid_alice", now)
+        assertFalse(com.example.security.PendingBiometricLoginHandoff.consumeIfValidForUid("uid_alice", now + 95_000L))
+    }
+
+    @Test
+    fun `control view model defaults cloud sync locked until hydrated and preWarm recovers encrypted vault`() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val controlVm = ControlViewModel(
+            appContext = context,
+            prefsRepo = PreferencesRepository(context),
+            cloudSync = CloudSyncRepository(context),
+            currentUserId = "uid_hydrate_test"
+        )
+        // Must fail closed on initialization before DataStore/Vault hydration completes
+        assertTrue(controlVm.cloudSyncLocked.value)
+
+        // Verify OfflineNewsWeatherRepository.preWarmFromEncryptedVaultIfNeeded restores both tables cleanly
+        val weatherDao = db.weatherCacheDao()
+        val newsDao = db.worldNewsDao()
+        val vaultDao = db.encryptedIngestionDao()
+        val repo = OfflineNewsWeatherRepository(
+            worldNewsDao = newsDao,
+            weatherCacheDao = weatherDao,
+            encryptedIngestionDao = vaultDao
+        )
+        val weather = WeatherCacheEntity(
+            countryCode = "DE",
+            cityName = "Berlin",
+            latitude = 52.52,
+            longitude = 13.405,
+            tempCelsius = 8.4,
+            feelsLikeCelsius = 6.9,
+            weatherCode = 3,
+            conditionLabel = "Overcast",
+            humidityPct = 78,
+            windKph = 18.0,
+            uvIndex = 1.5,
+            severeAlertTitle = null,
+            severeAlertSeverity = null,
+            hourlyTempsCsv = "8,8,9",
+            fetchedAtMillis = 1_765_000_000_000L
+        )
+        val article = CachedArticleEntity(
+            id = "de_prewarm_1",
+            countryCode = "DE",
+            title = "European Grid Synchronization Milestone",
+            summary = "Cross-border HVDC interconnectors stabilized.",
+            offlineBody = "Detailed engineering update cached encrypted for offline reading.",
+            category = "Tech",
+            tagsCsv = "DE,Energy",
+            imageUrl = null,
+            videoUrl = null,
+            sourceName = "Berlin Tech Wire",
+            sourceUrl = "https://example.org/de-grid",
+            publishedAtMillis = 1_765_000_000_000L,
+            fetchedAtMillis = 1_765_000_000_000L,
+            bookmarked = false,
+            breaking = false
+        )
+        EncryptedIngestionVaultHelper.encryptAndStoreWeather(vaultDao, weather, "Open-Meteo", 900)
+        EncryptedIngestionVaultHelper.encryptAndStoreNews(vaultDao, "DE", listOf(article), "RSS", 600)
+        weatherDao.clearAllWeatherCache()
+        newsDao.clearAllArticles()
+
+        repo.preWarmFromEncryptedVaultIfNeeded("DE")
+        assertEquals("Berlin", weatherDao.getWeatherSync("DE")?.cityName)
+        assertEquals("de_prewarm_1", newsDao.observeArticlesByCountry("DE").first().firstOrNull()?.id)
+    }
 }
+

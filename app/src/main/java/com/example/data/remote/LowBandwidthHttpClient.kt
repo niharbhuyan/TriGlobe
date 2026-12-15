@@ -215,6 +215,23 @@ object LowBandwidthHttpClient {
             .also { sharedClient = it }
     }
 
+    fun clientFor(
+        bandwidthTier: BandwidthTier,
+        baseClient: OkHttpClient = client()
+    ): OkHttpClient {
+        val (connectSec, readSec, callSec) = when (bandwidthTier) {
+            BandwidthTier.LOW_BANDWIDTH_SAVER -> Triple(6L, 8L, 11L)
+            BandwidthTier.METERED_ADAPTIVE -> Triple(8L, 11L, 15L)
+            BandwidthTier.UNMETERED_HIGH -> Triple(10L, 14L, 20L)
+        }
+        return baseClient.newBuilder()
+            .connectTimeout(connectSec, TimeUnit.SECONDS)
+            .readTimeout(readSec, TimeUnit.SECONDS)
+            .callTimeout(callSec, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     fun cacheStore(): ConditionalCacheStore {
         return sharedStore ?: ConditionalCacheStore(null).also { sharedStore = it }
     }
@@ -257,14 +274,21 @@ object LowBandwidthHttpClient {
      * Executes a conditional GET using stored `ETag` and `Last-Modified` validators.
      * Returns [ConditionalHttpResult.NotModified304] when the upstream confirms the local Room
      * cache is already current, conserving mobile bandwidth on constrained networks.
+     * Falls back to RFC-7234 stale-if-error disk cache when live network fails or returns 5xx.
      */
     fun executeConditionalGet(
         url: String,
         userAgent: String = "TriGlobeAndroid/1.0",
         bypassConditionalValidators: Boolean = false,
+        bandwidthTier: BandwidthTier? = null,
         httpClient: OkHttpClient = client(),
         store: ConditionalCacheStore = cacheStore()
     ): ConditionalHttpResult {
+        val effectiveClient = if (bandwidthTier != null) {
+            clientFor(bandwidthTier, httpClient)
+        } else {
+            httpClient
+        }
         return try {
             val builder = Request.Builder()
                 .url(url)
@@ -282,7 +306,7 @@ object LowBandwidthHttpClient {
                 }
             }
 
-            httpClient.newCall(builder.build()).execute().use { response ->
+            effectiveClient.newCall(builder.build()).execute().use { response ->
                 val dateHeader = response.header("Date")
                 if (response.code == 304) {
                     val saved = store.recordNotModified304(url)
@@ -292,6 +316,9 @@ object LowBandwidthHttpClient {
                     )
                 }
                 if (!response.isSuccessful) {
+                    if (response.code >= 500) {
+                        tryDiskCacheFallback(url, userAgent, effectiveClient)?.let { return it }
+                    }
                     return ConditionalHttpResult.Failure(
                         error = IllegalStateException("HTTP ${response.code} for $url"),
                         statusCode = response.code
@@ -317,9 +344,46 @@ object LowBandwidthHttpClient {
                     servedFromDiskCache = response.networkResponse == null && response.cacheResponse != null
                 )
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(HTTP_CACHE_TAG, "Conditional GET failed for $url: ${e.message}")
+            tryDiskCacheFallback(url, userAgent, effectiveClient)?.let { return it }
             ConditionalHttpResult.Failure(e)
         }
+    }
+
+    private fun tryDiskCacheFallback(
+        url: String,
+        userAgent: String,
+        httpClient: OkHttpClient
+    ): ConditionalHttpResult.FreshContent? {
+        if (httpClient.cache == null) return null
+        return runCatching {
+            val cacheOnlyReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .cacheControl(
+                    CacheControl.Builder()
+                        .onlyIfCached()
+                        .maxStale(7, TimeUnit.DAYS)
+                        .build()
+                )
+                .build()
+            httpClient.newCall(cacheOnlyReq).execute().use { cachedResp ->
+                if (!cachedResp.isSuccessful) return@use null
+                val body = cachedResp.body?.string().orEmpty()
+                if (body.isBlank()) return@use null
+                ConditionalHttpResult.FreshContent(
+                    body = body,
+                    statusCode = cachedResp.code,
+                    bytesReceived = body.toByteArray(Charsets.UTF_8).size,
+                    dateHeader = cachedResp.header("Date"),
+                    etag = cachedResp.header("ETag"),
+                    lastModified = cachedResp.header("Last-Modified"),
+                    servedFromDiskCache = true
+                )
+            }
+        }.getOrNull()
     }
 }

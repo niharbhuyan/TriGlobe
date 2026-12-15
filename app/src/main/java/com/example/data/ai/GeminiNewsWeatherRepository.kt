@@ -203,11 +203,12 @@ class GeminiNewsWeatherRepository(
         )
 
     private val primaryNewsSummaryModel by lazy {
-        createNewsSummaryModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+        // Lightweight interactive feed summaries run fastest on Flash-Lite with MINIMAL thinking
+        createNewsSummaryModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
     }
 
     private val fallbackNewsSummaryModel by lazy {
-        createNewsSummaryModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+        createNewsSummaryModel("gemini-4-hydrogen", ThinkingLevel.LOW)
     }
 
     // --- 2. Structured JSON News Summary (primary + fallback) ---
@@ -446,14 +447,52 @@ class GeminiNewsWeatherRepository(
                 TRANSIENT_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
         }
         if (e is UnknownException || e is SerializationException) {
-            return causeChain.any {
-                it is java.io.IOException ||
-                    it is java.util.concurrent.TimeoutException ||
-                    it is SerializationException
-            } || TRANSIENT_HTTP_REGEX.containsMatchIn(combinedMessage) ||
+            return isStreamFrameDecodingFailure(e) ||
+                causeChain.any {
+                    it is java.io.IOException ||
+                        it is java.util.concurrent.TimeoutException ||
+                        it is SerializationException
+                } || TRANSIENT_HTTP_REGEX.containsMatchIn(combinedMessage) ||
                 TRANSIENT_ERROR_PHRASES.any { phrase -> phrase in combinedMessage }
         }
         return false
+    }
+
+    /**
+     * Streams content from [model] for low-TTFT UX; if the Firebase AI Android SDK SSE reader
+     * hits a multi-line JSON frame decoding failure (e.g., `Expected end of the object '}',
+     * but had 'EOF' instead ... JSON input: {`), seamlessly retries with unary `generateContent`
+     * on the same model so valid responses succeed and real server errors surface cleanly.
+     */
+    private suspend fun collectStreamOrUnary(
+        model: GenerativeModel,
+        prompt: String,
+        onPartial: suspend (String) -> Unit = {}
+    ): String {
+        val accumulated = StringBuilder()
+        return try {
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onPartial(accumulated.toString())
+                }
+            }
+            accumulated.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (accumulated.isEmpty() && isStreamFrameDecodingFailure(e)) {
+                Log.w(REPO_TAG, "SSE stream frame decode interrupted; retrying unary generateContent()", e)
+                val unaryText = model.generateContent(prompt).text.orEmpty()
+                if (unaryText.isNotEmpty()) {
+                    onPartial(unaryText)
+                }
+                unaryText
+            } else {
+                throw e
+            }
+        }
     }
 
     private suspend fun <T> runWithFallback(
@@ -479,8 +518,8 @@ class GeminiNewsWeatherRepository(
 
     /**
      * Streams a concise 3-bullet-point news article summary in [languageName] using Firebase AI Logic
-     * (`gemini-4-hydrogen` with automatic failover to `gemini-3.5-flash-lite`) and caches the final
-     * bullet-point summary in Room when [offlineCache] is configured.
+     * (`gemini-3.5-flash-lite` with automatic failover to `gemini-4-hydrogen` and unary SSE recovery)
+     * and caches the final bullet-point summary in Room when [offlineCache] is configured.
      */
     fun streamArticleSummary(
         article: CachedArticleEntity,
@@ -491,15 +530,9 @@ class GeminiNewsWeatherRepository(
             primary = primaryNewsSummaryModel,
             fallback = fallbackNewsSummaryModel
         ) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    emit(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
+            collectStreamOrUnary(model, prompt) { partial ->
+                emit(partial)
+            }.trim()
         }
         if (completed.isBlank()) {
             throw IllegalStateException("Gemini returned an empty article summary.")
@@ -511,7 +544,8 @@ class GeminiNewsWeatherRepository(
     }
 
     /**
-     * Generates a schema-enforced structured news summary using streaming JSON collection.
+     * Generates a schema-enforced structured news summary using streaming JSON collection
+     * with automatic unary fallback on SSE frame parsing errors.
      */
     suspend fun generateStructuredArticleSummary(
         article: CachedArticleEntity,
@@ -523,11 +557,7 @@ class GeminiNewsWeatherRepository(
                 primary = primaryStructuredNewsModel,
                 fallback = fallbackStructuredNewsModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, prompt)
             }
             if (rawJson.isBlank()) {
                 return Result.failure(IllegalStateException("Gemini returned empty structured summary JSON."))
@@ -567,15 +597,9 @@ class GeminiNewsWeatherRepository(
             primary = primaryWeatherInsightModel,
             fallback = fallbackWeatherInsightModel
         ) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    emit(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
+            collectStreamOrUnary(model, prompt) { partial ->
+                emit(partial)
+            }.trim()
         }
         if (completed.isBlank()) {
             throw IllegalStateException("Gemini returned an empty weather insight.")
@@ -584,7 +608,8 @@ class GeminiNewsWeatherRepository(
     }
 
     /**
-     * Generates a schema-enforced structured weather insight using streaming JSON collection.
+     * Generates a schema-enforced structured weather insight using streaming JSON collection
+     * with automatic unary fallback on SSE frame parsing errors.
      */
     suspend fun generateStructuredWeatherInsight(
         weather: WeatherCacheEntity,
@@ -598,11 +623,7 @@ class GeminiNewsWeatherRepository(
                 primary = primaryStructuredWeatherModel,
                 fallback = fallbackStructuredWeatherModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, prompt)
             }
             if (rawJson.isBlank()) {
                 return Result.failure(IllegalStateException("Gemini returned empty weather insight JSON."))
@@ -657,11 +678,7 @@ class GeminiNewsWeatherRepository(
                 primary = primaryAudioBriefingModel,
                 fallback = fallbackAudioBriefingModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, prompt)
             }
 
             if (rawJson.isBlank()) {
@@ -707,11 +724,7 @@ class GeminiNewsWeatherRepository(
                 primary = primaryDualCountryModel,
                 fallback = fallbackDualCountryModel
             ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
-                }
-                buffer.toString()
+                collectStreamOrUnary(model, prompt)
             }
             if (rawJson.isBlank()) {
                 return Result.failure(IllegalStateException("Firebase AI returned empty perspective comparison."))
@@ -733,6 +746,28 @@ class GeminiNewsWeatherRepository(
     }
 
     companion object {
+        fun isStreamFrameDecodingFailure(error: Throwable): Boolean {
+            val chain = generateSequence(error) { it.cause }.toList()
+            val combined = chain.mapNotNull { it.message }.joinToString(" ").lowercase()
+            if ("app check" in combined ||
+                "servicedisabled" in combined ||
+                "vertex ai in firebase api" in combined ||
+                NON_TRANSIENT_HTTP_REGEX.containsMatchIn(combined)
+            ) {
+                return false
+            }
+            return chain.any { t ->
+                val clsName = t::class.java.name
+                t is SerializationException ||
+                    clsName.contains("JsonDecodingException", ignoreCase = true) ||
+                    clsName.contains("kotlinx.serialization.SerializationException", ignoreCase = true)
+            } ||
+                "expected end of the object" in combined ||
+                "had 'eof'" in combined ||
+                "json input:" in combined ||
+                "unexpected json token" in combined
+        }
+
         fun isGlobalConfigurationFailure(error: Throwable): Boolean {
             val chain = generateSequence(error) { it.cause }.toList()
             val combined = chain.mapNotNull { it.message }.joinToString(" ").lowercase()
