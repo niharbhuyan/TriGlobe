@@ -47,7 +47,11 @@ data class UserSettingsState(
     val fxAlertsEnabled: Boolean = true,
     val travelRemindersEnabled: Boolean = true,
     val preferredNewsCategoriesCsv: String = "",
-    val worldClockConfigJson: String = ""
+    val worldClockConfigJson: String = "",
+    val maxAlertsPerDay: Int = 6,
+    val alertCooldownMinutes: Int = 60,
+    val weatherAlertMinSeverity: String = "ADVISORY",
+    val notificationDeliveryMode: String = "INSTANT"
 ) {
     fun watchlistKeywords(): List<String> =
         watchlistKeywordsCsv.split(",")
@@ -88,6 +92,10 @@ class PreferencesRepository(private val context: Context) {
         val TRAVEL_REMINDERS_ENABLED = booleanPreferencesKey("travel_reminders_enabled")
         val PREFERRED_NEWS_CATEGORIES = stringPreferencesKey("preferred_news_categories_csv")
         val WORLD_CLOCK_CONFIG_JSON = stringPreferencesKey("world_clock_config_json")
+        val MAX_ALERTS_PER_DAY = intPreferencesKey("max_alerts_per_day")
+        val ALERT_COOLDOWN_MINUTES = intPreferencesKey("alert_cooldown_minutes")
+        val WEATHER_ALERT_MIN_SEVERITY = stringPreferencesKey("weather_alert_min_severity")
+        val NOTIFICATION_DELIVERY_MODE = stringPreferencesKey("notification_delivery_mode")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.meridianDataStore.data.map { prefs ->
@@ -124,7 +132,11 @@ class PreferencesRepository(private val context: Context) {
             fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
             travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
             preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: "",
-            worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: ""
+            worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: "",
+            maxAlertsPerDay = prefs[Keys.MAX_ALERTS_PER_DAY] ?: 6,
+            alertCooldownMinutes = prefs[Keys.ALERT_COOLDOWN_MINUTES] ?: 60,
+            weatherAlertMinSeverity = prefs[Keys.WEATHER_ALERT_MIN_SEVERITY] ?: "ADVISORY",
+            notificationDeliveryMode = prefs[Keys.NOTIFICATION_DELIVERY_MODE] ?: "INSTANT"
         )
     }
 
@@ -168,7 +180,11 @@ class PreferencesRepository(private val context: Context) {
                     fxAlertsEnabled = prefs[Keys.FX_ALERTS_ENABLED] ?: true,
                     travelRemindersEnabled = prefs[Keys.TRAVEL_REMINDERS_ENABLED] ?: true,
                     preferredNewsCategoriesCsv = prefs[Keys.PREFERRED_NEWS_CATEGORIES] ?: "",
-                    worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: ""
+                    worldClockConfigJson = prefs[Keys.WORLD_CLOCK_CONFIG_JSON] ?: "",
+                    maxAlertsPerDay = prefs[Keys.MAX_ALERTS_PER_DAY] ?: 6,
+                    alertCooldownMinutes = prefs[Keys.ALERT_COOLDOWN_MINUTES] ?: 60,
+                    weatherAlertMinSeverity = prefs[Keys.WEATHER_ALERT_MIN_SEVERITY] ?: "ADVISORY",
+                    notificationDeliveryMode = prefs[Keys.NOTIFICATION_DELIVERY_MODE] ?: "INSTANT"
                 )
 
             val updatedRaw = transform(current)
@@ -178,7 +194,15 @@ class PreferencesRepository(private val context: Context) {
                 autoSyncIntervalMinutes = updatedRaw.autoSyncIntervalMinutes.coerceIn(15, 240),
                 aiImageResolution = updatedRaw.aiImageResolution.uppercase().takeIf {
                     it in setOf("1K", "2K", "4K")
-                } ?: "4K"
+                } ?: "4K",
+                maxAlertsPerDay = updatedRaw.maxAlertsPerDay.coerceIn(0, 50),
+                alertCooldownMinutes = updatedRaw.alertCooldownMinutes.coerceIn(0, 720),
+                weatherAlertMinSeverity = updatedRaw.weatherAlertMinSeverity.uppercase().takeIf {
+                    it in setOf("ALL", "ADVISORY", "CRITICAL_ONLY")
+                } ?: "ADVISORY",
+                notificationDeliveryMode = updatedRaw.notificationDeliveryMode.uppercase().takeIf {
+                    it in setOf("INSTANT", "DIGEST_BUNDLE", "CRITICAL_ONLY")
+                } ?: "INSTANT"
             )
 
             prefs[Keys.PREFERRED_COUNTRY] = updated.preferredCountry
@@ -205,6 +229,10 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TRAVEL_REMINDERS_ENABLED] = updated.travelRemindersEnabled
             prefs[Keys.PREFERRED_NEWS_CATEGORIES] = updated.preferredNewsCategoriesCsv
             prefs[Keys.WORLD_CLOCK_CONFIG_JSON] = updated.worldClockConfigJson
+            prefs[Keys.MAX_ALERTS_PER_DAY] = updated.maxAlertsPerDay
+            prefs[Keys.ALERT_COOLDOWN_MINUTES] = updated.alertCooldownMinutes
+            prefs[Keys.WEATHER_ALERT_MIN_SEVERITY] = updated.weatherAlertMinSeverity
+            prefs[Keys.NOTIFICATION_DELIVERY_MODE] = updated.notificationDeliveryMode
 
             // Encrypt full UserSettingsState snapshot via AndroidKeyStore AES-256-GCM + AAD
             val settingsJson = encodeSettingsJson(updated)
@@ -255,6 +283,10 @@ class PreferencesRepository(private val context: Context) {
             put("travelRemindersEnabled", state.travelRemindersEnabled)
             put("preferredNewsCategoriesCsv", state.preferredNewsCategoriesCsv)
             put("worldClockConfigJson", state.worldClockConfigJson)
+            put("maxAlertsPerDay", state.maxAlertsPerDay)
+            put("alertCooldownMinutes", state.alertCooldownMinutes)
+            put("weatherAlertMinSeverity", state.weatherAlertMinSeverity)
+            put("notificationDeliveryMode", state.notificationDeliveryMode)
         }.toString()
     }
 
@@ -286,7 +318,11 @@ class PreferencesRepository(private val context: Context) {
                 fxAlertsEnabled = obj.optBoolean("fxAlertsEnabled", true),
                 travelRemindersEnabled = obj.optBoolean("travelRemindersEnabled", true),
                 preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", ""),
-                worldClockConfigJson = obj.optString("worldClockConfigJson", "")
+                worldClockConfigJson = obj.optString("worldClockConfigJson", ""),
+                maxAlertsPerDay = obj.optInt("maxAlertsPerDay", 6).coerceIn(0, 50),
+                alertCooldownMinutes = obj.optInt("alertCooldownMinutes", 60).coerceIn(0, 720),
+                weatherAlertMinSeverity = obj.optString("weatherAlertMinSeverity", "ADVISORY").ifBlank { "ADVISORY" },
+                notificationDeliveryMode = obj.optString("notificationDeliveryMode", "INSTANT").ifBlank { "INSTANT" }
             )
         }.getOrNull()
     }

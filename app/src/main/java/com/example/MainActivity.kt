@@ -155,6 +155,11 @@ class MainActivity : FragmentActivity() {
                 batteryNotLow = initialPrefs.dataSaverMode,
                 replaceExisting = false
             )
+            if (initialPrefs.autoSyncEnabled) {
+                com.example.sync.AutomatedDataSyncService.startMonitoring(applicationContext)
+            }
+            com.example.sync.AlertFatigueGovernor.refreshSnapshot(applicationContext, initialPrefs)
+            com.example.sync.TriGlobeMessagingService.syncTopicSubscriptions(applicationContext, initialPrefs)
         }
 
         enableEdgeToEdge()
@@ -1279,7 +1284,8 @@ private fun MeridianMainShell(
                                     controlVm.clearMediaDiskCache {
                                         dashboardVm.refreshOfflineCacheDiagnostics()
                                     }
-                                }
+                                },
+                                onDeliverAlertDigest = controlVm::deliverAlertDigestNow
                             )
                         }
                     }

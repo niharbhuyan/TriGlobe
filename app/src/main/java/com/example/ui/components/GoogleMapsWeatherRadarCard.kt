@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.History
@@ -88,8 +89,12 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.CountryCatalog
 import com.example.data.local.CountryInfo
+import com.example.data.local.UserSettingsState
+import com.example.data.local.WeatherAlertLocation
+import com.example.data.local.WeatherAlertLocationStore
 import com.example.data.local.WeatherCacheEntity
 import com.example.data.local.WorldClockEntity
+import com.example.sync.AlertNotificationManager
 import com.example.data.remote.AnimatedPrecipitationCell
 import com.example.data.remote.GlobalRadarRegionPreset
 import com.example.data.remote.LiveRegionalWindPrecipSample
@@ -155,6 +160,7 @@ fun GoogleMapsWeatherRadarCard(
     isOnline: Boolean,
     onSelectCountry: (String) -> Unit,
     onRefreshWeather: () -> Unit = {},
+    userSettings: UserSettingsState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -232,6 +238,15 @@ fun GoogleMapsWeatherRadarCard(
     var isPlaying by remember { mutableStateOf(false) }
     var hasAutoStartedPlayback by remember { mutableStateOf(false) }
     var playbackSpeedIndex by remember { mutableIntStateOf(0) } // 0 = 1x, 1 = 2x, 2 = 4x
+
+    var alertLocations by remember {
+        mutableStateOf(WeatherAlertLocationStore.loadLocations(context))
+    }
+    var showAlertLocationPicker by remember { mutableStateOf(false) }
+    var pickerInitialLat by remember { mutableStateOf(activeCountry.latitude) }
+    var pickerInitialLon by remember { mutableStateOf(activeCountry.longitude) }
+    var editingAlertLocation by remember { mutableStateOf<WeatherAlertLocation?>(null) }
+    var focusedAlertLatLng by remember { mutableStateOf<LatLng?>(null) }
 
     LaunchedEffect(isOnline, isRobolectric, selectedRegionsList) {
         if (isOnline && !isRobolectric) {
@@ -459,30 +474,50 @@ fun GoogleMapsWeatherRadarCard(
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        onRefreshWeather()
-                        if (!isRobolectric) {
-                            scope.launch {
-                                isRefreshingRadar = true
-                                manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
-                                val refreshedMulti = WeatherRadarRemoteSource.fetchLiveWindAndPrecipForRegions(context, selectedRegionsList)
-                                if (refreshedMulti.isNotEmpty()) {
-                                    liveRegionalTelemetry = liveRegionalTelemetry + refreshedMulti
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            editingAlertLocation = null
+                            pickerInitialLat = focusedMarker?.latitude ?: activeCountry.latitude
+                            pickerInitialLon = focusedMarker?.longitude ?: activeCountry.longitude
+                            showAlertLocationPicker = true
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("radar_open_alert_picker_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddLocationAlt,
+                            contentDescription = stringResource(R.string.weather_radar_pick_alert_location),
+                            tint = Color(0xFFA855F7)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            onRefreshWeather()
+                            if (!isRobolectric) {
+                                scope.launch {
+                                    isRefreshingRadar = true
+                                    manifest = WeatherRadarRemoteSource.fetchAndCacheRadarManifest(context)
+                                    val refreshedMulti = WeatherRadarRemoteSource.fetchLiveWindAndPrecipForRegions(context, selectedRegionsList)
+                                    if (refreshedMulti.isNotEmpty()) {
+                                        liveRegionalTelemetry = liveRegionalTelemetry + refreshedMulti
+                                    }
+                                    isRefreshingRadar = false
                                 }
-                                isRefreshingRadar = false
                             }
-                        }
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("weather_radar_refresh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = stringResource(R.string.weather_radar_refresh_desc),
-                        tint = if (isRefreshingRadar) TriGlobeSkyCyan else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("weather_radar_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = stringResource(R.string.weather_radar_refresh_desc),
+                            tint = if (isRefreshingRadar) TriGlobeSkyCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -662,14 +697,15 @@ fun GoogleMapsWeatherRadarCard(
 
             // Interactive Google Map with Live RainViewer Radar TileOverlay + 24h Moving Precipitation Cells OR 4K Canvas
             if (useNativeGoogleMap && hasConfiguredMapsKey) {
-                val targetLat = focusedMarker?.latitude ?: activeCountry.latitude
-                val targetLon = focusedMarker?.longitude ?: activeCountry.longitude
+                val targetLat = focusedAlertLatLng?.latitude ?: focusedMarker?.latitude ?: activeCountry.latitude
+                val targetLon = focusedAlertLatLng?.longitude ?: focusedMarker?.longitude ?: activeCountry.longitude
+                val targetZoom = if (focusedAlertLatLng != null) 7.0f else 5.6f
                 val cameraPositionState = rememberCameraPositionState {
-                    position = CameraPosition.fromLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
+                    position = CameraPosition.fromLatLngZoom(LatLng(targetLat, targetLon), targetZoom)
                 }
-                LaunchedEffect(targetLat, targetLon) {
+                LaunchedEffect(targetLat, targetLon, targetZoom) {
                     cameraPositionState.animate(
-                        CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), 5.6f)
+                        CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), targetZoom)
                     )
                 }
                 LaunchedEffect(fitBoundsNonce) {
@@ -733,7 +769,19 @@ fun GoogleMapsWeatherRadarCard(
                             compassEnabled = true,
                             myLocationButtonEnabled = hasLocationPermission,
                             mapToolbarEnabled = false
-                        )
+                        ),
+                        onMapClick = { latLng ->
+                            editingAlertLocation = null
+                            pickerInitialLat = latLng.latitude
+                            pickerInitialLon = latLng.longitude
+                            showAlertLocationPicker = true
+                        },
+                        onMapLongClick = { latLng ->
+                            editingAlertLocation = null
+                            pickerInitialLat = latLng.latitude
+                            pickerInitialLon = latLng.longitude
+                            showAlertLocationPicker = true
+                        }
                     ) {
                         if (tileProvider != null) {
                             key(manifest.host, activeStep?.tilePath, selectedLayer) {
@@ -887,6 +935,49 @@ fun GoogleMapsWeatherRadarCard(
                                 )
                             }
                         }
+
+                        // Custom User-Picked Weather Alert Geofence Zones
+                        alertLocations.filter { it.enabled }.forEach { alertLoc ->
+                            val alertPos = LatLng(alertLoc.latitude, alertLoc.longitude)
+                            val alertState = remember(alertLoc.id, alertLoc.latitude, alertLoc.longitude) {
+                                MarkerState(position = alertPos)
+                            }
+                            val insideStorms = WeatherAlertLocationStore.findStormMarkersInsideGeofence(
+                                alertLoc,
+                                stormMarkers
+                            )
+                            val zoneThreat = insideStorms.isNotEmpty() || alertLoc.isAlertActive
+                            val zoneColor = if (zoneThreat) Color(0xFFEF4444) else Color(0xFFA855F7)
+
+                            Circle(
+                                center = alertPos,
+                                radius = alertLoc.radiusKm * 1000.0,
+                                fillColor = zoneColor.copy(alpha = if (zoneThreat) 0.22f else 0.15f),
+                                strokeColor = zoneColor.copy(alpha = 0.90f),
+                                strokeWidth = 3.5f,
+                                zIndex = 2.4f
+                            )
+                            Marker(
+                                state = alertState,
+                                title = "🔔 ${alertLoc.label} (${alertLoc.radiusKm} km)",
+                                snippet = if (insideStorms.isNotEmpty()) {
+                                    "ALERT: ${insideStorms.first().first.alertTitle}"
+                                } else {
+                                    "${alertLoc.threshold.label} • Tap to edit zone"
+                                },
+                                icon = BitmapDescriptorFactory.defaultMarker(
+                                    if (zoneThreat) BitmapDescriptorFactory.HUE_ROSE
+                                    else BitmapDescriptorFactory.HUE_VIOLET
+                                ),
+                                onClick = {
+                                    editingAlertLocation = alertLoc
+                                    pickerInitialLat = alertLoc.latitude
+                                    pickerInitialLon = alertLoc.longitude
+                                    showAlertLocationPicker = true
+                                    false
+                                }
+                            )
+                        }
                     }
 
                     RadarOverlayLegendBadge(
@@ -911,6 +1002,7 @@ fun GoogleMapsWeatherRadarCard(
                 // Interactive 4K Doppler Radar & 24h Animated Precipitation + Storm Track Canvas (Offline & Pre-API-Key Mode)
                 InteractiveRadarFallbackCanvas(
                     markers = stormMarkers,
+                    alertLocations = alertLocations,
                     precipitationCells = animatedPrecipitationCells,
                     windStreamlines = windStreamlines,
                     stormTracks = stormTracks,
@@ -926,8 +1018,15 @@ fun GoogleMapsWeatherRadarCard(
                     isLive = activeStep?.isExactLiveTile ?: manifest.isLive,
                     hasConfiguredMapsKey = hasConfiguredMapsKey,
                     onTapMarker = { marker ->
+                        focusedAlertLatLng = null
                         focusedMarkerCode = marker.countryCode
                         onSelectCountry(marker.countryCode)
+                    },
+                    onLongPressCoordinate = { lat, lon ->
+                        editingAlertLocation = null
+                        pickerInitialLat = lat
+                        pickerInitialLon = lon
+                        showAlertLocationPicker = true
                     }
                 )
                 RadarPrecipitationAndTrackLegend(
@@ -1061,7 +1160,79 @@ fun GoogleMapsWeatherRadarCard(
                     }
                 }
             }
+
+            // Custom Geofenced Weather Alert Zones (Interactive Map Picker + Live Storm Matching)
+            MonitoredWeatherAlertZonesSection(
+                alertLocations = alertLocations,
+                stormMarkers = stormMarkers,
+                tempUnit = tempUnit,
+                onAddAlertZone = {
+                    editingAlertLocation = null
+                    pickerInitialLat = focusedMarker?.latitude ?: activeCountry.latitude
+                    pickerInitialLon = focusedMarker?.longitude ?: activeCountry.longitude
+                    showAlertLocationPicker = true
+                },
+                onFocusAlertZone = { loc ->
+                    focusedAlertLatLng = LatLng(loc.latitude, loc.longitude)
+                    focusedMarkerCode = loc.countryCode
+                },
+                onEditAlertZone = { loc ->
+                    editingAlertLocation = loc
+                    pickerInitialLat = loc.latitude
+                    pickerInitialLon = loc.longitude
+                    showAlertLocationPicker = true
+                },
+                onToggleEnabled = { locId ->
+                    alertLocations = WeatherAlertLocationStore.toggleLocationEnabled(context, locId)
+                },
+                onDeleteAlertZone = { locId ->
+                    alertLocations = WeatherAlertLocationStore.removeLocation(context, locId)
+                    if (focusedAlertLatLng != null && alertLocations.none {
+                            it.latitude == focusedAlertLatLng?.latitude && it.longitude == focusedAlertLatLng?.longitude
+                        }
+                    ) {
+                        focusedAlertLatLng = null
+                    }
+                }
+            )
         }
+    }
+
+    if (showAlertLocationPicker) {
+        WeatherAlertLocationPickerDialog(
+            activeCountry = activeCountry,
+            initialLatitude = pickerInitialLat,
+            initialLongitude = pickerInitialLon,
+            editingLocation = editingAlertLocation,
+            existingLocations = alertLocations,
+            stormMarkers = stormMarkers,
+            radarHost = manifest.host,
+            activeTilePath = activeStep?.tilePath ?: manifest.radarFrames.lastOrNull()?.path,
+            hasConfiguredMapsKey = hasConfiguredMapsKey,
+            isOnline = isOnline,
+            tempUnit = tempUnit,
+            onDismiss = {
+                showAlertLocationPicker = false
+                editingAlertLocation = null
+            },
+            onSaveLocation = { saved ->
+                alertLocations = WeatherAlertLocationStore.upsertLocation(context, saved)
+                focusedAlertLatLng = LatLng(saved.latitude, saved.longitude)
+                showAlertLocationPicker = false
+                editingAlertLocation = null
+                if (saved.enabled && saved.isAlertActive && userSettings != null && !isRobolectric) {
+                    AlertNotificationManager.postSevereWeatherAlert(
+                        context = context,
+                        settings = userSettings,
+                        title = "Weather Alert Zone • ${saved.label}",
+                        body = saved.lastEvaluatedSummary.ifBlank {
+                            "Active weather alert inside your ${saved.radiusKm} km geofence."
+                        },
+                        bypassQuietHours = false
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -1450,6 +1621,7 @@ private fun RadarPrecipitationAndTrackLegend(
 @Composable
 private fun InteractiveRadarFallbackCanvas(
     markers: List<StormAlertMarker>,
+    alertLocations: List<WeatherAlertLocation>,
     precipitationCells: List<AnimatedPrecipitationCell>,
     windStreamlines: List<WindVectorStreamline>,
     stormTracks: List<StormTrackPath>,
@@ -1464,7 +1636,8 @@ private fun InteractiveRadarFallbackCanvas(
     frameLabel: String,
     isLive: Boolean,
     hasConfiguredMapsKey: Boolean,
-    onTapMarker: (StormAlertMarker) -> Unit
+    onTapMarker: (StormAlertMarker) -> Unit,
+    onLongPressCoordinate: (Double, Double) -> Unit
 ) {
     val targetPhase = if (totalSteps > 1) stepIndex.toFloat() / (totalSteps - 1).toFloat() else 0.5f
     val phaseFraction by animateFloatAsState(
@@ -1489,18 +1662,27 @@ private fun InteractiveRadarFallbackCanvas(
                 shape = RoundedCornerShape(18.dp)
             )
             .pointerInput(markers) {
-                detectTapGestures { tapOffset ->
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    val h = size.height.toFloat().coerceAtLeast(1f)
-                    val nearest = markers.minByOrNull { m ->
-                        val px = ((m.longitude + 180.0) / 360.0).toFloat() * w
-                        val py = ((90.0 - m.latitude) / 180.0).toFloat() * h
-                        hypot(tapOffset.x - px, tapOffset.y - py)
+                detectTapGestures(
+                    onTap = { tapOffset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val nearest = markers.minByOrNull { m ->
+                            val px = ((m.longitude + 180.0) / 360.0).toFloat() * w
+                            val py = ((90.0 - m.latitude) / 180.0).toFloat() * h
+                            hypot(tapOffset.x - px, tapOffset.y - py)
+                        }
+                        if (nearest != null) {
+                            onTapMarker(nearest)
+                        }
+                    },
+                    onLongPress = { offset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val lon = ((offset.x / w) * 360.0) - 180.0
+                        val lat = 90.0 - ((offset.y / h) * 180.0)
+                        onLongPressCoordinate(lat.coerceIn(-85.0, 85.0), lon.coerceIn(-180.0, 180.0))
                     }
-                    if (nearest != null) {
-                        onTapMarker(nearest)
-                    }
-                }
+                )
             }
             .testTag("weather_radar_fallback_canvas")
     ) {
@@ -1764,6 +1946,35 @@ private fun InteractiveRadarFallbackCanvas(
                     color = pinColor,
                     radius = if (isSelected) 5.5f else 4f,
                     center = Offset(mx, my)
+                )
+            }
+
+            // Plot User-Picked Custom Weather Alert Geofence Zones
+            alertLocations.filter { it.enabled }.forEach { loc ->
+                val ax = ((loc.longitude + 180.0) / 360.0).toFloat() * w
+                val ay = ((90.0 - loc.latitude) / 180.0).toFloat() * h
+                val ringR = (loc.radiusKm / 10f).coerceIn(11f, 28f)
+                val zoneColor = if (loc.isAlertActive) Color(0xFFEF4444) else Color(0xFFA855F7)
+                drawCircle(
+                    color = zoneColor.copy(alpha = 0.20f),
+                    radius = ringR,
+                    center = Offset(ax, ay)
+                )
+                drawCircle(
+                    color = zoneColor.copy(alpha = 0.90f),
+                    radius = ringR,
+                    center = Offset(ax, ay),
+                    style = Stroke(width = 1.8f)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 5.5f,
+                    center = Offset(ax, ay)
+                )
+                drawCircle(
+                    color = zoneColor,
+                    radius = 4f,
+                    center = Offset(ax, ay)
                 )
             }
         }

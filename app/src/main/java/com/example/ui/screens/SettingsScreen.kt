@@ -17,6 +17,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ai.ImageResolutionOption
 import com.example.data.local.UserSettingsState
@@ -97,6 +100,7 @@ import com.example.util.LocalUhdDisplayProfile
  * 2. Toggle notification preferences (Severe Weather Alerts, Breaking News Alerts, Quiet Hours, test alert).
  * 3. Inspect live Room SQLite cache row counts and safely clear cached Room database data.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: UserSettingsState,
@@ -112,9 +116,14 @@ fun SettingsScreen(
     pendingOutboxCount: Int = 0,
     onDownloadOfflineBundle: ((String) -> Unit) -> Unit = {},
     onClearMediaCache: (() -> Unit)? = null,
+    onDeliverAlertDigest: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(settings.maxAlertsPerDay) {
+        com.example.sync.AlertFatigueGovernor.refreshSnapshot(context, settings)
+    }
+    val fatigueSnapshot by com.example.sync.AlertFatigueGovernor.snapshotFlow.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     val effectiveDarkTheme = when (settings.themeMode.uppercase()) {
         "DARK" -> true
@@ -559,6 +568,207 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.settings_test_notification_action))
+                        }
+                    }
+                }
+            }
+
+            // 2b. Anti-Fatigue & Real-Time Push Governance Card
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_fatigue_governance_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_fatigue_section_heading),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        // Delivery Mode (Instant, Smart Digest, Critical Only)
+                        Text(
+                            text = stringResource(R.string.settings_delivery_mode_label),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.example.sync.NotificationDeliveryMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.notificationDeliveryMode.equals(mode.id, ignoreCase = true),
+                                    onClick = {
+                                        onUpdateSetting { it.copy(notificationDeliveryMode = mode.id) }
+                                    },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_delivery_mode_${mode.id.lowercase()}")
+                                )
+                            }
+                        }
+                        val activeDeliveryMode = com.example.sync.NotificationDeliveryMode.fromId(settings.notificationDeliveryMode)
+                        Text(
+                            text = activeDeliveryMode.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        // Daily Alert Budget Cap
+                        Text(
+                            text = stringResource(R.string.settings_daily_cap_label),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        val dailyCaps = remember {
+                            listOf(
+                                3 to "3/day",
+                                6 to "6/day",
+                                12 to "12/day",
+                                0 to "Unlimited"
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            dailyCaps.forEach { (cap, label) ->
+                                FilterChip(
+                                    selected = settings.maxAlertsPerDay == cap,
+                                    onClick = {
+                                        onUpdateSetting { it.copy(maxAlertsPerDay = cap) }
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_daily_cap_$cap")
+                                )
+                            }
+                        }
+
+                        // Repeat Alert Cooldown
+                        Text(
+                            text = stringResource(R.string.settings_cooldown_label),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        val cooldownPresets = remember {
+                            listOf(
+                                0 to "Off",
+                                30 to "30m",
+                                60 to "1h",
+                                180 to "3h",
+                                360 to "6h"
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            cooldownPresets.forEach { (mins, label) ->
+                                FilterChip(
+                                    selected = settings.alertCooldownMinutes == mins,
+                                    onClick = {
+                                        onUpdateSetting { it.copy(alertCooldownMinutes = mins) }
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_cooldown_$mins")
+                                )
+                            }
+                        }
+
+                        // Minimum Weather Severity Threshold
+                        Text(
+                            text = stringResource(R.string.settings_weather_severity_label),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        val severityOptions = remember {
+                            listOf(
+                                "ALL" to "All Alerts",
+                                "ADVISORY" to "Watch & Up",
+                                "CRITICAL_ONLY" to "Critical Only"
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            severityOptions.forEach { (key, label) ->
+                                FilterChip(
+                                    selected = settings.weatherAlertMinSeverity.equals(key, ignoreCase = true),
+                                    onClick = {
+                                        onUpdateSetting { it.copy(weatherAlertMinSeverity = key) }
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_weather_severity_${key.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2c. Live Push & Anti-Fatigue Status Telemetry Card
+            item {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_fatigue_status_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val budgetText = if (settings.maxAlertsPerDay == 0) {
+                            "${fatigueSnapshot.alertsSentToday} sent today (Unlimited)"
+                        } else {
+                            "${fatigueSnapshot.alertsSentToday}/${settings.maxAlertsPerDay} sent today"
+                        }
+                        Text(
+                            text = "$budgetText • ${fatigueSnapshot.suppressedToday} filtered • ${fatigueSnapshot.bundledPendingCount} in digest",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val topicSummary = if (fatigueSnapshot.fcmSubscribedTopics.isEmpty()) {
+                            "Push topics ready (${settings.preferredCountry})"
+                        } else {
+                            "FCM Topics: ${fatigueSnapshot.fcmSubscribedTopics.joinToString(", ")}"
+                        }
+                        Text(
+                            text = topicSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (fatigueSnapshot.bundledPendingCount > 0 && onDeliverAlertDigest != null) {
+                            FilledTonalButton(
+                                onClick = { runWithNotificationPermission(onDeliverAlertDigest) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_deliver_digest_button")
+                            ) {
+                                Text(
+                                    "${stringResource(R.string.settings_deliver_digest_action)} (${fatigueSnapshot.bundledPendingCount})"
+                                )
+                            }
                         }
                     }
                 }

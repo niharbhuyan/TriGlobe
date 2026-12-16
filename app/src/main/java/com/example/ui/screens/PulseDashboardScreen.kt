@@ -1045,7 +1045,8 @@ private fun DashboardFeedColumn(
                 nowMillis = nowMillis,
                 isOnline = isOnline,
                 onSelectCountry = onSelectCountry,
-                onRefreshWeather = onRefresh
+                onRefreshWeather = onRefresh,
+                userSettings = settings
             )
         }
 

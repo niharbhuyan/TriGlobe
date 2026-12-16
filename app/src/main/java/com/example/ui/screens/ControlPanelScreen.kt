@@ -397,6 +397,19 @@ fun ControlPanelScreen(
             )
         }
 
+        // 0d. Automated Real-Time Data Sync Service & Poor-Network Offline Caching Control
+        item {
+            com.example.ui.components.AutomatedSyncServiceCard(
+                dataSaverMode = settings.dataSaverMode,
+                conditional304Hits = syncSnapshot.conditional304Hits,
+                estimatedBytesSaved = syncSnapshot.estimatedBytesSaved,
+                onSyncNow = onSyncNow,
+                onTogglePoorNetworkSaver = {
+                    onUpdateSetting { it.copy(dataSaverMode = !it.dataSaverMode) }
+                }
+            )
+        }
+
         // 1. Background Offline Sync (WorkManager) Card
         item {
             Card(

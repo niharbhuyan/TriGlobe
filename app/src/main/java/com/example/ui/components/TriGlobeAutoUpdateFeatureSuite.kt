@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.cloud.ArticlePollUiState
 import com.example.data.local.CachedArticleEntity
 import com.example.data.local.CountryCatalog
@@ -638,6 +639,7 @@ fun WatchlistAlertsAndQuietHoursCard(
     val inQuietHours = remember(settings.quietHoursStart, settings.quietHoursEnd, homeZoneHour) {
         AlertNotificationManager.isInQuietHours(settings, currentHour = homeZoneHour)
     }
+    val fatigueSnapshot by com.example.sync.AlertFatigueGovernor.snapshotFlow.collectAsStateWithLifecycle()
 
     var watchedCountryCodes by remember(activeCountry.code, pinnedClocks.size) {
         val codes = (listOf(activeCountry.code) + pinnedClocks.map { it.countryCode }).distinct().take(6)
@@ -682,7 +684,9 @@ fun WatchlistAlertsAndQuietHoursCard(
                             context = context,
                             settings = settings,
                             title = "TriGlobe Weather Watch • ${topWeatherAlert.cityName}",
-                            body = "$alertTitle • Wind ${topWeatherAlert.windKph.roundToInt()} km/h"
+                            body = "$alertTitle • Wind ${topWeatherAlert.windKph.roundToInt()} km/h",
+                            severity = topWeatherAlert.severeAlertSeverity ?: "ADVISORY",
+                            dedupeKey = "watchlist_weather_${topWeatherAlert.countryCode}_${alertTitle.hashCode()}"
                         )
                     }
                     "Auto-Alert Dispatched: $alertTitle (${topWeatherAlert.cityName})"
@@ -696,7 +700,8 @@ fun WatchlistAlertsAndQuietHoursCard(
                             context = context,
                             settings = settings,
                             title = "Breaking in ${topBreaking.countryCode}",
-                            body = topBreaking.title
+                            body = topBreaking.title,
+                            dedupeKey = "watchlist_breaking_${topBreaking.id}"
                         )
                     }
                     "Auto-Alert Dispatched: ${topBreaking.title}"
@@ -849,13 +854,15 @@ fun WatchlistAlertsAndQuietHoursCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val modeLabel = com.example.sync.NotificationDeliveryMode.fromId(settings.notificationDeliveryMode).label
+                        val capLabel = if (settings.maxAlertsPerDay == 0) "Unlimited" else "${fatigueSnapshot.alertsSentToday}/${settings.maxAlertsPerDay} today"
                         Text(
-                            text = "Home Time-Zone Quiet Hours (${String.format(Locale.US, "%02d:00–%02d:00", settings.quietHoursStart, settings.quietHoursEnd)})",
+                            text = "Home Quiet Hours (${String.format(Locale.US, "%02d:00–%02d:00", settings.quietHoursStart, settings.quietHoursEnd)}) • $modeLabel • $capLabel",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Automatically silences non-critical alerts during overnight hours in ${activeCountry.capitalCity}",
+                            text = "Silences non-critical alerts overnight & throttles duplicates (${settings.alertCooldownMinutes}m cooldown) in ${activeCountry.capitalCity}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -871,7 +878,10 @@ fun WatchlistAlertsAndQuietHoursCard(
                                 settings = settings.copy(severeWeatherAlerts = true),
                                 title = title,
                                 body = body,
-                                bypassQuietHours = true
+                                bypassQuietHours = true,
+                                severity = "CRITICAL",
+                                dedupeKey = "watchlist_manual_${activeCountry.code}",
+                                bypassFatigueGuard = true
                             )
                             lastAutoAlertBanner = "Sent instant watchlist alert for ${activeCountry.capitalCity}."
                         },

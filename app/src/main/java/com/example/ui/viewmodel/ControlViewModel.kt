@@ -248,7 +248,11 @@ class ControlViewModel(
                 travelRemindersEnabled = decryptedEnvelope?.travelRemindersEnabled ?: current.travelRemindersEnabled,
                 preferredNewsCategoriesCsv = decryptedEnvelope?.preferredNewsCategoriesCsv
                     ?: current.preferredNewsCategoriesCsv,
-                preferredDistrict = decryptedEnvelope?.preferredDistrict ?: current.preferredDistrict
+                preferredDistrict = decryptedEnvelope?.preferredDistrict ?: current.preferredDistrict,
+                maxAlertsPerDay = decryptedEnvelope?.maxAlertsPerDay ?: current.maxAlertsPerDay,
+                alertCooldownMinutes = decryptedEnvelope?.alertCooldownMinutes ?: current.alertCooldownMinutes,
+                weatherAlertMinSeverity = decryptedEnvelope?.weatherAlertMinSeverity ?: current.weatherAlertMinSeverity,
+                notificationDeliveryMode = decryptedEnvelope?.notificationDeliveryMode ?: current.notificationDeliveryMode
             )
         }
     }
@@ -481,8 +485,9 @@ class ControlViewModel(
     }
 
     fun triggerBackgroundSyncNow() {
+        com.example.sync.AutomatedDataSyncService.triggerImmediateSync(appContext)
         AutoSyncWorker.enqueueImmediateSync(appContext)
-        _statusBanner.value = "Background WorkManager sync started for news & weather."
+        _statusBanner.value = "Live data sync service & WorkManager triggered for news, weather & clock."
     }
 
     fun updateSetting(transform: (UserSettingsState) -> UserSettingsState) {
@@ -496,7 +501,14 @@ class ControlViewModel(
                 batteryNotLow = updated.dataSaverMode,
                 replaceExisting = true
             )
+            if (updated.autoSyncEnabled) {
+                com.example.sync.AutomatedDataSyncService.startMonitoring(appContext)
+            } else {
+                com.example.sync.AutomatedDataSyncService.stopMonitoring(appContext)
+            }
             TriGlobeWidgetProvider.refreshAllWidgets(appContext)
+            com.example.sync.AlertFatigueGovernor.refreshSnapshot(appContext, updated)
+            com.example.sync.TriGlobeMessagingService.syncTopicSubscriptions(appContext, updated)
             if (isSignedIn) {
                 outboxManager.enqueueProfileSync(currentUserId)
                 if (_cloudSyncLocked.value) {
@@ -522,8 +534,11 @@ class ControlViewModel(
             context = appContext,
             settings = current,
             title = "Severe Weather Alert • ${current.preferredCountry}",
-            body = "Real-time alert channel verified. Severe storm & breaking updates are active.",
-            bypassQuietHours = true
+            body = "Real-time alert channel verified. Anti-fatigue rules & push topics active.",
+            bypassQuietHours = true,
+            severity = "CRITICAL",
+            dedupeKey = "manual_test_${current.preferredCountry}",
+            bypassFatigueGuard = true
         )
         _statusBanner.value = if (posted) {
             "Urgent alert notification dispatched."
@@ -540,6 +555,15 @@ class ControlViewModel(
                     detailLabel = "Alert Verification"
                 )
             }
+        }
+    }
+
+    fun deliverAlertDigestNow() {
+        val count = AlertNotificationManager.postBundledAlertDigest(appContext, settings.value)
+        _statusBanner.value = if (count > 0) {
+            "Delivered Smart Digest with $count bundled alert${if (count == 1) "" else "s"}."
+        } else {
+            "No bundled alerts waiting in queue."
         }
     }
 

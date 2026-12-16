@@ -204,10 +204,15 @@ fun ArticleReaderContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+            val readerBadgeContext = LocalContext.current
+            val coverCachedLocally = remember(article.imageUrl) {
+                com.example.data.remote.CoilCacheProvider.isImageCachedOnDisk(readerBadgeContext, article.imageUrl)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     color = MeridianEmeraldAccent.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(999.dp)
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.testTag("reader_offline_status_pill")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -220,8 +225,14 @@ fun ArticleReaderContent(
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                        val offlineLabel = when {
+                            article.bookmarked && coverCachedLocally -> "OFFLINE PINNED • TEXT + MEDIA"
+                            article.bookmarked -> "OFFLINE PINNED • FULL TEXT"
+                            coverCachedLocally -> "CACHED • TEXT + MEDIA"
+                            else -> "CACHED • INSTANT OFFLINE"
+                        }
                         Text(
-                            text = if (article.bookmarked) "OFFLINE PINNED" else "CACHED SNAPSHOT",
+                            text = offlineLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MeridianEmeraldAccent
                         )

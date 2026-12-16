@@ -115,7 +115,9 @@ class AutoSyncWorker(
                             settings = settings,
                             title = "Severe Weather • ${primaryCountry.capitalCity}",
                             body = primaryWeather.severeAlertTitle,
-                            bypassQuietHours = primaryWeather.severeAlertSeverity == "CRITICAL"
+                            bypassQuietHours = primaryWeather.severeAlertSeverity == "CRITICAL",
+                            severity = primaryWeather.severeAlertSeverity ?: "ADVISORY",
+                            dedupeKey = "wm_weather_${primaryCountry.code}_${primaryWeather.severeAlertTitle.hashCode()}"
                         )
                     }
                 },
@@ -127,7 +129,8 @@ class AutoSyncWorker(
                             context = applicationContext,
                             settings = settings,
                             title = "Breaking • ${primaryCountry.name}",
-                            body = breakingStory.title
+                            body = breakingStory.title,
+                            dedupeKey = "wm_breaking_${breakingStory.id}"
                         )
                     }
                 }
@@ -325,7 +328,9 @@ class AutoSyncWorker(
                             settings = settings,
                             title = "Barometric Shift Alert • ${bioReport.cityName}",
                             body = bioReport.migraineAdvisory,
-                            bypassQuietHours = false
+                            bypassQuietHours = false,
+                            severity = "ADVISORY",
+                            dedupeKey = "wm_bio_${country.code}_${bioReport.migraineRiskLevel}"
                         )
                     }
                 }
@@ -378,8 +383,38 @@ class AutoSyncWorker(
                             criticalTrack.translationSpeedKph,
                             criticalTrack.peakWindKph
                         ),
-                        bypassQuietHours = true
+                        bypassQuietHours = true,
+                        severity = "CRITICAL",
+                        dedupeKey = "wm_storm_${criticalTrack.countryCode}_${criticalTrack.stormTitle.hashCode()}"
                     )
+                }
+                // Check user-pinned custom weather alert geofence zones against active storms
+                val customAlertZones = com.example.data.local.WeatherAlertLocationStore
+                    .loadLocations(applicationContext)
+                    .filter { it.enabled }
+                for (zone in customAlertZones) {
+                    val inside = com.example.data.local.WeatherAlertLocationStore
+                        .findStormMarkersInsideGeofence(zone, stormMarkers)
+                    if (inside.isNotEmpty()) {
+                        val (nearestStorm, distKm) = inside.first()
+                        AlertNotificationManager.postSevereWeatherAlert(
+                            context = applicationContext,
+                            settings = settings,
+                            title = "Alert Zone Triggered • ${zone.label}",
+                            body = String.format(
+                                Locale.US,
+                                "%s detected %.0f km from your %d km geofence (%s).",
+                                nearestStorm.alertTitle,
+                                distKm,
+                                zone.radiusKm,
+                                zone.threshold.label
+                            ),
+                            bypassQuietHours = nearestStorm.severity == com.example.data.remote.StormSeverity.CRITICAL,
+                            severity = if (nearestStorm.severity == com.example.data.remote.StormSeverity.CRITICAL) "CRITICAL" else "ADVISORY",
+                            dedupeKey = "wm_geofence_${zone.id}_${nearestStorm.countryCode}"
+                        )
+                        break
+                    }
                 }
                 apiIngestionDao.insertLog(
                     com.example.data.local.ApiIngestionLogEntity(

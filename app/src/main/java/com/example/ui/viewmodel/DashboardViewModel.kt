@@ -42,8 +42,11 @@ import com.example.sync.AlertNotificationManager
 import com.example.sync.AutomatedDataIngestionEngine
 import com.example.sync.DomainSyncResult
 import com.example.sync.NetworkConnectivityState
+import com.example.sync.NetworkQualityLevel
 import com.example.sync.RealtimeSyncSnapshot
+import com.example.sync.ResilientCacheStrategyEngine
 import com.example.sync.SyncConsistencyStatus
+import com.example.sync.SyncDataDomain
 import com.example.sync.observeNetworkConnectivityState
 import com.example.util.LocalizedStrings
 import com.example.widget.TriGlobeWidgetProvider
@@ -494,6 +497,7 @@ class DashboardViewModel(
                         )
                     }
                     if (needsReconnectSync) {
+                        com.example.sync.ResilientCacheStrategyEngine.Default.resetAllCircuitsOnNetworkRecovery()
                         if (isSignedIn && !_cloudSyncLocked.value) {
                             reconcileOfflineCacheToCloud()
                         }
@@ -1026,6 +1030,23 @@ class DashboardViewModel(
                 offlineNewsWeatherRepo.preWarmFromEncryptedVaultIfNeeded(country.code)
             }
 
+            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
+                context = appContext,
+                dataSaverMode = settings.dataSaverMode,
+                isUnmeteredOverride = net.isUnmetered,
+                downstreamKbpsOverride = net.downstreamKbps.takeIf { it > 0 }
+            )
+            val networkQuality = ResilientCacheStrategyEngine.Default.classifyNetworkQuality(
+                connectivity = net,
+                dataSaverMode = settings.dataSaverMode
+            )
+            val effectiveWeatherTtlMs = ResilientCacheStrategyEngine.Default
+                .effectiveCacheTtlMs(SyncDataDomain.WEATHER, networkQuality)
+            val effectiveNewsTtlMs = ResilientCacheStrategyEngine.Default
+                .effectiveCacheTtlMs(SyncDataDomain.WORLD_NEWS, networkQuality)
+            val effectiveClockTtlMs = ResilientCacheStrategyEngine.Default
+                .effectiveCacheTtlMs(SyncDataDomain.WORLD_CLOCK, networkQuality)
+
             val nowCheck = System.currentTimeMillis()
             val cachedWeather = dao.getWeatherSync(country.code)
             val weatherCityMatch = cachedWeather?.cityName?.contains(
@@ -1036,7 +1057,7 @@ class DashboardViewModel(
                 !isReconnectReconciliation &&
                 cachedWeather != null &&
                 weatherCityMatch &&
-                (nowCheck - cachedWeather.fetchedAtMillis) < WEATHER_CACHE_TTL_MS
+                (nowCheck - cachedWeather.fetchedAtMillis) < effectiveWeatherTtlMs
 
             val cachedCountryArticles = dao.getArticlesByCountrySync(country.code)
             val preferredCustomCategories = CountryCatalog.parsePreferredCategoriesCsv(settings.preferredNewsCategoriesCsv)
@@ -1055,19 +1076,12 @@ class DashboardViewModel(
                 activeStateName.isBlank() &&
                 activeDistrictName.isBlank() &&
                 matchingCategoryArticles.isNotEmpty() &&
-                (nowCheck - latestCategoryFetch) < NEWS_CACHE_TTL_MS
+                (nowCheck - latestCategoryFetch) < effectiveNewsTtlMs
 
             val isClockFresh = !forceRefresh &&
                 !isReconnectReconciliation &&
                 _syncSnapshot.value.clockLastSyncedMillis > 0L &&
-                (nowCheck - _syncSnapshot.value.clockLastSyncedMillis) < CLOCK_CACHE_TTL_MS
-
-            val bandwidthTier = LowBandwidthHttpClient.evaluateBandwidthTier(
-                context = appContext,
-                dataSaverMode = settings.dataSaverMode,
-                isUnmeteredOverride = net.isUnmetered,
-                downstreamKbpsOverride = net.downstreamKbps.takeIf { it > 0 }
-            )
+                (nowCheck - _syncSnapshot.value.clockLastSyncedMillis) < effectiveClockTtlMs
 
             if (isWeatherFresh && isNewsFresh && isClockFresh) {
                 val stats = LowBandwidthHttpClient.cacheStore().stats()
@@ -1088,7 +1102,11 @@ class DashboardViewModel(
                 _filterState.update {
                     it.copy(
                         isRefreshing = false,
-                        syncStatusMessage = null
+                        syncStatusMessage = if (networkQuality == NetworkQualityLevel.POOR_CONSTRAINED) {
+                            "Slow network • Serving fast offline Room cache."
+                        } else {
+                            null
+                        }
                     )
                 }
                 ensureMorningDailyNewsDigest(settings = settings)
@@ -1129,12 +1147,14 @@ class DashboardViewModel(
                 stateName = effectiveStateOrDistrict,
                 settings = settings,
                 bandwidthTier = bandwidthTier,
+                networkQuality = networkQuality,
                 triggerTag = triggerTag,
+                forceBypassCircuitBreaker = forceRefresh,
                 skipWeatherIfFresh = isWeatherFresh,
                 skipNewsIfFresh = isNewsFresh,
                 skipClockIfFresh = isClockFresh,
-                weatherTtlSeconds = (WEATHER_CACHE_TTL_MS / 1000L).toInt(),
-                newsTtlSeconds = (NEWS_CACHE_TTL_MS / 1000L).toInt(),
+                weatherTtlSeconds = (effectiveWeatherTtlMs / 1000L).toInt().coerceAtLeast(300),
+                newsTtlSeconds = (effectiveNewsTtlMs / 1000L).toInt().coerceAtLeast(300),
                 onClockReceived = { clockSnap ->
                     _clockDriftMillis.value = clockSnap.clockDriftMillis
                     _syncSnapshot.update { cur ->
@@ -1160,7 +1180,10 @@ class DashboardViewModel(
                             context = appContext,
                             settings = settings,
                             title = "Severe Weather • ${country.capitalCity}",
-                            body = weather.severeAlertTitle
+                            body = weather.severeAlertTitle,
+                            bypassQuietHours = weather.severeAlertSeverity == "CRITICAL",
+                            severity = weather.severeAlertSeverity ?: "ADVISORY",
+                            dedupeKey = "dash_weather_${country.code}_${weather.severeAlertTitle.hashCode()}"
                         )
                     }
                 },
@@ -1170,7 +1193,8 @@ class DashboardViewModel(
                             context = appContext,
                             settings = settings,
                             title = "Breaking • ${country.name}",
-                            body = breaking.title
+                            body = breaking.title,
+                            dedupeKey = "dash_breaking_${breaking.id}"
                         )
                     }
                 }

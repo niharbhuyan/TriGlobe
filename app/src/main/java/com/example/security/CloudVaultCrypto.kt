@@ -47,7 +47,11 @@ object CloudVaultCrypto {
         val fxAlertsEnabled: Boolean = true,
         val travelRemindersEnabled: Boolean = true,
         val preferredNewsCategoriesCsv: String = "",
-        val preferredDistrict: String = ""
+        val preferredDistrict: String = "",
+        val maxAlertsPerDay: Int = 6,
+        val alertCooldownMinutes: Int = 60,
+        val weatherAlertMinSeverity: String = "ADVISORY",
+        val notificationDeliveryMode: String = "INSTANT"
     )
 
     data class DecryptedBookmarkEnvelope(
@@ -135,6 +139,10 @@ object CloudVaultCrypto {
             put("fxAlertsEnabled", settings.fxAlertsEnabled)
             put("travelRemindersEnabled", settings.travelRemindersEnabled)
             put("preferredNewsCategoriesCsv", settings.preferredNewsCategoriesCsv)
+            put("maxAlertsPerDay", settings.maxAlertsPerDay)
+            put("alertCooldownMinutes", settings.alertCooldownMinutes)
+            put("weatherAlertMinSeverity", settings.weatherAlertMinSeverity)
+            put("notificationDeliveryMode", settings.notificationDeliveryMode)
         }
         return encryptForCloud(userId, "users:$userId", json.toString())
     }
@@ -161,7 +169,11 @@ object CloudVaultCrypto {
                 fxAlertsEnabled = obj.optBoolean("fxAlertsEnabled", true),
                 travelRemindersEnabled = obj.optBoolean("travelRemindersEnabled", true),
                 preferredNewsCategoriesCsv = obj.optString("preferredNewsCategoriesCsv", ""),
-                preferredDistrict = obj.optString("preferredDistrict", "")
+                preferredDistrict = obj.optString("preferredDistrict", ""),
+                maxAlertsPerDay = obj.optInt("maxAlertsPerDay", 6).coerceIn(0, 50),
+                alertCooldownMinutes = obj.optInt("alertCooldownMinutes", 60).coerceIn(0, 720),
+                weatherAlertMinSeverity = obj.optString("weatherAlertMinSeverity", "ADVISORY").ifBlank { "ADVISORY" },
+                notificationDeliveryMode = obj.optString("notificationDeliveryMode", "INSTANT").ifBlank { "INSTANT" }
             )
         }.getOrNull()
     }
