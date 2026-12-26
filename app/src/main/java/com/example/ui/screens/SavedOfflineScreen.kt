@@ -45,7 +45,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -103,6 +107,7 @@ private enum class VaultSortOrder(val label: String) {
     UNREAD_FIRST("Unread First")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SavedOfflineScreen(
     bookmarks: List<CachedArticleEntity>,
@@ -144,7 +149,9 @@ fun SavedOfflineScreen(
     weatherBookmarks: List<BookmarkedWeatherReportEntity> = emptyList(),
     onRemoveWeatherBookmark: (BookmarkedWeatherReportEntity) -> Unit = {},
     onToggleWeatherReadStatus: (String, Boolean) -> Unit = { _, _ -> },
-    onSaveWeatherNote: (String, String) -> Unit = { _, _ -> }
+    onSaveWeatherNote: (String, String) -> Unit = { _, _ -> },
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val audioRadio = rememberAudioBriefingRadio(context)
@@ -251,11 +258,32 @@ fun SavedOfflineScreen(
     val bookmarksJumpIndex = 8 + (if (cloudSync != null) 1 else 0) + (if (!isSignedIn) 1 else 0)
 
     val uhdProfile = LocalUhdDisplayProfile.current
+    val pullToRefreshState = rememberPullToRefreshState()
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            state = pullToRefreshState,
+            contentAlignment = Alignment.TopCenter,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = isRefreshing,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .testTag("saved_pull_refresh_indicator")
+                )
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("saved_pull_to_refresh")
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -833,6 +861,7 @@ fun SavedOfflineScreen(
                     }
                 }
             }
+        }
         }
 
         AnimatedVisibility(

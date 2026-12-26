@@ -89,6 +89,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +100,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -573,11 +576,25 @@ private fun DashboardFeedColumn(
     }
     val uhdProfile = LocalUhdDisplayProfile.current
 
+    val pullToRefreshState = rememberPullToRefreshState()
+
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = filterState.isRefreshing,
             onRefresh = onRefresh,
+            state = pullToRefreshState,
             contentAlignment = Alignment.TopCenter,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = filterState.isRefreshing,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .testTag("pulse_pull_refresh_indicator")
+                )
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("pulse_pull_to_refresh")
@@ -601,6 +618,9 @@ private fun DashboardFeedColumn(
                         regionLabel = activeCountry.code
                     )
 
+                    val autoUpdateHubState by com.example.sync.FeatureAutoUpdateOrchestrator.hubState.collectAsStateWithLifecycle()
+                    val liveSyncServiceState by com.example.sync.AutomatedSyncServiceHub.serviceState.collectAsStateWithLifecycle()
+
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -608,12 +628,15 @@ private fun DashboardFeedColumn(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val jumpTargets = listOf(
-                            "News Feed" to 9,
+                            "News Feed" to 18,
                             "Sky & Clock" to 3,
-                            "7-Day & AQI" to 5,
-                            "AI Briefing" to 6,
-                            "Decision Rubric" to 7,
-                            "Perspectives" to 16
+                            "Live Radar" to 7,
+                            "7-Day & AQI" to 6,
+                            "Audio Radio" to 5,
+                            "AI Briefing" to 9,
+                            "Alerts" to 12,
+                            "Meeting Planner" to 14,
+                            "Perspectives" to 17
                         )
                         items(jumpTargets, key = { it.first }) { (label, targetIndex) ->
                             AssistChip(
@@ -627,6 +650,56 @@ private fun DashboardFeedColumn(
                             )
                         }
                     }
+
+                    com.example.ui.components.FeatureAutoUpdateCommandHubCard(
+                        hubState = autoUpdateHubState,
+                        serviceState = liveSyncServiceState,
+                        isOnline = isOnline,
+                        isRefreshingCore = filterState.isRefreshing,
+                        autoSyncEnabled = settings.autoSyncEnabled,
+                        intervalMinutes = settings.autoSyncIntervalMinutes,
+                        nowMillis = nowMillis,
+                        onToggleAutoUpdate = { enabled ->
+                            onUpdateSetting { it.copy(autoSyncEnabled = enabled) }
+                            com.example.sync.FeatureAutoUpdateOrchestrator.updateNextPlannedCycle(
+                                intervalMinutes = settings.autoSyncIntervalMinutes,
+                                enabled = enabled
+                            )
+                            if (enabled) {
+                                com.example.sync.AutoSyncWorker.enqueueImmediateSync(context)
+                                jumpScope.launch {
+                                    com.example.sync.FeatureAutoUpdateOrchestrator.refreshAllSecondarySuites(
+                                        context = context,
+                                        countryCode = activeCountry.code,
+                                        settings = settings.copy(autoSyncEnabled = true),
+                                        isOnline = isOnline,
+                                        triggerLabel = "AUTO_ENABLED"
+                                    )
+                                }
+                            }
+                        },
+                        onSelectIntervalMinutes = { mins ->
+                            onUpdateSetting { it.copy(autoSyncIntervalMinutes = mins, autoSyncEnabled = true) }
+                            com.example.sync.FeatureAutoUpdateOrchestrator.updateNextPlannedCycle(
+                                intervalMinutes = mins,
+                                enabled = true
+                            )
+                        },
+                        onUpdateAllNow = {
+                            onRefresh()
+                            com.example.sync.AutomatedDataSyncService.triggerImmediateSync(context)
+                            com.example.sync.AutoSyncWorker.enqueueImmediateSync(context)
+                            jumpScope.launch {
+                                com.example.sync.FeatureAutoUpdateOrchestrator.refreshAllSecondarySuites(
+                                    context = context,
+                                    countryCode = activeCountry.code,
+                                    settings = settings,
+                                    isOnline = isOnline,
+                                    triggerLabel = "MANUAL_ALL"
+                                )
+                            }
+                        }
+                    )
 
                     if (currentUser == null && biometricQuickLoginAvailable) {
                         Surface(

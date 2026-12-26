@@ -376,6 +376,8 @@ class DashboardViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
     private val autoSummaryAttemptedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var autoSummaryCooldownUntilMillis: Long = 0L
     private var autoSummaryBatchJob: kotlinx.coroutines.Job? = null
 
     init {
@@ -1949,6 +1951,7 @@ class DashboardViewModel(
         maxBatchSize: Int = 3
     ) {
         if (!connectivityState.value.isOnline) return
+        if (System.currentTimeMillis() < autoSummaryCooldownUntilMillis) return
         val candidates = articles
             .filter { art ->
                 art.aiConciseSummary.isBlank() &&
@@ -1965,8 +1968,11 @@ class DashboardViewModel(
         val previousJob = autoSummaryBatchJob
         autoSummaryBatchJob = viewModelScope.launch {
             previousJob?.join()
-            for (article in candidates) {
-                if (!connectivityState.value.isOnline) break
+            for ((index, article) in candidates.withIndex()) {
+                if (!connectivityState.value.isOnline || System.currentTimeMillis() < autoSummaryCooldownUntilMillis) {
+                    candidates.drop(index).forEach { autoSummaryAttemptedIds.remove(it.id) }
+                    break
+                }
                 _inlineArticleSummaries.update { it + (article.id to AiTextUiState.Loading) }
                 try {
                     var latest = ""
@@ -1982,10 +1988,13 @@ class DashboardViewModel(
                         }
                     }
                 } catch (e: TimeoutCancellationException) {
-                    Log.e(DASH_TAG, "Auto bullet summary timed out for ${article.id}", e)
+                    Log.w(DASH_TAG, "Auto bullet summary timed out for ${article.id}")
+                    autoSummaryCooldownUntilMillis = System.currentTimeMillis() + 60_000L
                     _inlineArticleSummaries.update {
                         it + (article.id to AiTextUiState.Error("Auto-summary timed out. Tap Retry to try again."))
                     }
+                    candidates.drop(index + 1).forEach { autoSummaryAttemptedIds.remove(it.id) }
+                    break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1993,14 +2002,26 @@ class DashboardViewModel(
                         error = e,
                         fallback = "Failed to auto-summarize article."
                     )
-                    Log.e(DASH_TAG, "Auto bullet summary failed for ${article.id}: $errorMsg", e)
-                    _inlineArticleSummaries.update {
-                        it + (article.id to AiTextUiState.Error(errorMsg))
-                    }
-                    if (GeminiNewsWeatherRepository.isGlobalConfigurationFailure(e) ||
-                        GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)
-                    ) {
+                    val isOverloaded = GeminiNewsWeatherRepository.isServiceOverloadedOrRateLimited(e)
+                    if (isOverloaded) {
+                        Log.w(DASH_TAG, "Auto bullet summary deferred for ${article.id} (API overloaded); cooling down 2m")
+                        autoSummaryCooldownUntilMillis = System.currentTimeMillis() + 120_000L
+                        candidates.drop(index).forEach { autoSummaryAttemptedIds.remove(it.id) }
+                        _inlineArticleSummaries.update {
+                            it + (article.id to AiTextUiState.Error(errorMsg))
+                        }
                         break
+                    } else {
+                        Log.e(DASH_TAG, "Auto bullet summary failed for ${article.id}: $errorMsg", e)
+                        _inlineArticleSummaries.update {
+                            it + (article.id to AiTextUiState.Error(errorMsg))
+                        }
+                        if (GeminiNewsWeatherRepository.isGlobalConfigurationFailure(e) ||
+                            GeminiNewsWeatherRepository.isStreamFrameDecodingFailure(e)
+                        ) {
+                            candidates.drop(index + 1).forEach { autoSummaryAttemptedIds.remove(it.id) }
+                            break
+                        }
                     }
                 }
             }
@@ -2060,7 +2081,7 @@ class DashboardViewModel(
                     }
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(DASH_TAG, "Concise article summary timed out", e)
+                Log.w(DASH_TAG, "Concise article summary timed out for ${article.id}")
                 _inlineArticleSummaries.update {
                     it + (article.id to AiTextUiState.Error("Summary timed out. Tap Retry to try again."))
                 }
@@ -2071,7 +2092,11 @@ class DashboardViewModel(
                     error = e,
                     fallback = "Failed to generate concise summary."
                 )
-                Log.e(DASH_TAG, "Concise article summary failed: $errorMsg", e)
+                if (GeminiNewsWeatherRepository.isServiceOverloadedOrRateLimited(e)) {
+                    Log.w(DASH_TAG, "Concise article summary deferred for ${article.id}: $errorMsg")
+                } else {
+                    Log.e(DASH_TAG, "Concise article summary failed: $errorMsg", e)
+                }
                 _inlineArticleSummaries.update {
                     it + (article.id to AiTextUiState.Error(errorMsg))
                 }

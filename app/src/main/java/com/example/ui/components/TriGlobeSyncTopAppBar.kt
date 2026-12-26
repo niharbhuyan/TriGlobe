@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -402,6 +403,21 @@ fun TopBarSyncStatusBadge(
             )
 
             if (onOpenSettings != null) {
+                DropdownMenuItem(
+                    text = { Text("Alert & Fatigue Preferences") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = MeridianEmeraldAccent
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.testTag("top_bar_open_alerts_menu_item")
+                )
                 DropdownMenuItem(
                     text = { Text(stringResource(id = R.string.settings_title)) },
                     leadingIcon = {

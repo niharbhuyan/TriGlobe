@@ -85,6 +85,25 @@ object AutomatedSyncServiceHub {
                 lastReceiptHeadline = "${event.domain.shortLabel}: ${event.resolutionMode.label} (${event.latencyMs}ms) • ${event.summary}"
             )
         }
+        val moduleId = when (event.domain) {
+            SyncDataDomain.WORLD_NEWS -> AutoUpdateModuleId.NEWS
+            SyncDataDomain.WEATHER -> AutoUpdateModuleId.WEATHER
+            SyncDataDomain.WORLD_CLOCK -> AutoUpdateModuleId.CLOCKS
+        }
+        val state = when (event.resolutionMode) {
+            CacheResolutionMode.LIVE_IMMEDIATE_RECEIPT -> ModuleSyncState.LIVE
+            CacheResolutionMode.CONDITIONAL_304_REVALIDATED,
+            CacheResolutionMode.FRESH_CACHE_HIT,
+            CacheResolutionMode.STALE_WHILE_REVALIDATE_ROOM,
+            CacheResolutionMode.ENCRYPTED_VAULT_FALLBACK -> ModuleSyncState.CACHED
+            CacheResolutionMode.CIRCUIT_OPEN_OFFLINE_CACHE -> ModuleSyncState.OFFLINE
+        }
+        FeatureAutoUpdateOrchestrator.recordModuleStatus(
+            moduleId = moduleId,
+            state = state,
+            detail = "${event.resolutionMode.label} (${event.latencyMs}ms) • ${event.countryCode}",
+            timestampMillis = event.receivedAtMillis
+        )
     }
 }
 

@@ -27,6 +27,7 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -500,19 +501,24 @@ class GeminiNewsWeatherRepository(
         fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
+        var backoffMs = 400L
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(REPO_TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(REPO_TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) {
                 throw e
             }
-            Log.w(REPO_TAG, "Primary model hit transient error; falling back", e)
+            if (isServiceOverloadedOrRateLimited(e)) {
+                backoffMs = 1_500L
+            }
+            Log.w(REPO_TAG, "Primary model hit transient error (${e.message}); backing off ${backoffMs}ms before fallback")
         }
+        delay(backoffMs)
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
@@ -781,7 +787,24 @@ class GeminiNewsWeatherRepository(
                 "vertex ai in firebase api" in combined
         }
 
+        fun isServiceOverloadedOrRateLimited(error: Throwable): Boolean {
+            val chain = generateSequence(error) { it.cause }.toList()
+            val combined = chain.mapNotNull { it.message }.joinToString(" ").lowercase()
+            return chain.any { it is ServerException || it is QuotaExceededException } ||
+                "overloaded" in combined ||
+                "high demand" in combined ||
+                "resource exhausted" in combined ||
+                "resource_exhausted" in combined ||
+                "rate limit" in combined ||
+                "too many requests" in combined ||
+                "unavailable" in combined ||
+                TRANSIENT_HTTP_REGEX.containsMatchIn(combined)
+        }
+
         fun formatAiErrorMessage(error: Throwable, fallback: String = "Gemini request failed."): String {
+            if (isServiceOverloadedOrRateLimited(error)) {
+                return "AI summary service is temporarily busy. Please try again in a moment."
+            }
             val chain = generateSequence(error) { it.cause }.toList()
             val unknownCauseMsg = if (error is UnknownException) {
                 chain.drop(1)

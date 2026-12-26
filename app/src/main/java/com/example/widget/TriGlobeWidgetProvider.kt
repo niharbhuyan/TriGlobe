@@ -334,7 +334,7 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
             ) {
                 prefsClockConfig
             } else {
-                WorldClockWidgetConfig.fromJson(settings?.worldClockConfigJson)
+                WorldClockWidgetConfig.fromJson(settings.worldClockConfigJson)
             }
             val use12Hour = clockConfig.use12Hour
 

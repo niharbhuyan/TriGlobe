@@ -226,6 +226,7 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
 
             runCatching {
                 val fcm = FirebaseMessaging.getInstance()
+                @Suppress("DEPRECATION")
                 fcm.token.addOnSuccessListener { token ->
                     if (!token.isNullOrBlank()) {
                         AlertFatigueGovernor.updatePushRegistration(

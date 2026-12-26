@@ -158,6 +158,10 @@ class MainActivity : FragmentActivity() {
             if (initialPrefs.autoSyncEnabled) {
                 com.example.sync.AutomatedDataSyncService.startMonitoring(applicationContext)
             }
+            com.example.sync.FeatureAutoUpdateOrchestrator.updateNextPlannedCycle(
+                intervalMinutes = initialPrefs.autoSyncIntervalMinutes,
+                enabled = initialPrefs.autoSyncEnabled
+            )
             com.example.sync.AlertFatigueGovernor.refreshSnapshot(applicationContext, initialPrefs)
             com.example.sync.TriGlobeMessagingService.syncTopicSubscriptions(applicationContext, initialPrefs)
         }
@@ -547,23 +551,42 @@ private fun MeridianMainShell(
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            TriGlobeSyncTopAppBar(
-                sectionSubtitle = currentSectionSubtitle,
-                isOnline = isOnline,
-                isRefreshing = filterState.isRefreshing,
-                syncSnapshot = syncSnapshot,
-                persistedLastSyncMillis = settings.lastSyncMillis,
-                nowMillis = nowMillis,
-                currentUser = currentUser,
-                isSigningIn = isSigningIn,
-                onRefreshClick = {
-                    dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
-                    controlVm.triggerBackgroundSyncNow()
-                },
-                onGoogleSignIn = triggerGoogleSignIn,
-                onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) },
-                onOpenSettings = openSettingsScreen
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TriGlobeSyncTopAppBar(
+                    sectionSubtitle = currentSectionSubtitle,
+                    isOnline = isOnline,
+                    isRefreshing = filterState.isRefreshing,
+                    syncSnapshot = syncSnapshot,
+                    persistedLastSyncMillis = settings.lastSyncMillis,
+                    nowMillis = nowMillis,
+                    currentUser = currentUser,
+                    isSigningIn = isSigningIn,
+                    onRefreshClick = {
+                        dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                        controlVm.triggerBackgroundSyncNow()
+                    },
+                    onGoogleSignIn = triggerGoogleSignIn,
+                    onOpenAccountSettings = { navigateTo(ROUTE_CONTROL) },
+                    onOpenSettings = openSettingsScreen
+                )
+                if (currentRoute == ROUTE_PULSE || currentRoute == ROUTE_EXPLORE || currentRoute == ROUTE_SAVED) {
+                    com.example.ui.components.MinimalistCountryNavStrip(
+                        selectedCountryCode = filterState.selectedCountryCode,
+                        pinnedClocks = pinnedClocks,
+                        allWeather = allWeather,
+                        tempUnit = settings.temperatureUnit,
+                        nowMillis = nowMillis,
+                        alertsEnabled = settings.severeWeatherAlerts || settings.breakingNewsAlerts,
+                        maxAlertsPerDay = settings.maxAlertsPerDay,
+                        onSelectCountry = { code ->
+                            dashboardVm.selectCountry(code, settings)
+                            controlVm.updateSetting { it.copy(preferredCountry = code, preferredState = "", preferredDistrict = "") }
+                        },
+                        onOpenAllCountries = { navigateTo(ROUTE_EXPLORE) },
+                        onOpenAlertPreferences = openSettingsScreen
+                    )
+                }
+            }
         },
         bottomBar = {
             if (!useNavigationRail) {
@@ -744,7 +767,18 @@ private fun MeridianMainShell(
                             onSelectCategory = { cat -> dashboardVm.selectCategory(cat, settings) },
                             onSearchQueryChange = dashboardVm::updateSearchQuery,
                             onToggleTag = dashboardVm::toggleTagFilter,
-                            onRefresh = { dashboardVm.refreshCurrentCountry(settings, forceRefresh = true) },
+                            onRefresh = {
+                                dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                                scope.launch {
+                                    com.example.sync.FeatureAutoUpdateOrchestrator.refreshAllSecondarySuites(
+                                        context = context,
+                                        countryCode = filterState.selectedCountryCode,
+                                        settings = settings,
+                                        isOnline = isOnline,
+                                        triggerLabel = "PULL_REFRESH"
+                                    )
+                                }
+                            },
                             onDismissAlert = dashboardVm::dismissAlert,
                             onToggleBookmark = dashboardVm::toggleBookmark,
                             onArticleOpened = { art ->
@@ -858,6 +892,7 @@ private fun MeridianMainShell(
                             perspectiveState = perspectiveState,
                             languageCode = settings.languageCode,
                             isOnline = isOnline,
+                            isRefreshing = filterState.isRefreshing,
                             currentUser = currentUser,
                             cloudSync = cloudSync,
                             onSelectCountry = { code ->
@@ -896,7 +931,19 @@ private fun MeridianMainShell(
                             onRemoveClockFromMap = dashboardVm::removeClockFromMap,
                             onReorderClock = dashboardVm::reorderPinnedClock,
                             onUpdateClockLabel = dashboardVm::updateClockCustomLabel,
-                            onRefreshAllWeather = dashboardVm::refreshWeatherForAllPinned,
+                            onRefreshAllWeather = {
+                                dashboardVm.refreshWeatherForAllPinned()
+                                dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                                scope.launch {
+                                    com.example.sync.FeatureAutoUpdateOrchestrator.refreshAllSecondarySuites(
+                                        context = context,
+                                        countryCode = filterState.selectedCountryCode,
+                                        settings = settings,
+                                        isOnline = isOnline,
+                                        triggerLabel = "EXPLORE_PULL_REFRESH"
+                                    )
+                                }
+                            },
                             onFetchMapsInsight = { country ->
                                 dashboardVm.fetchRegionalMapsInsight(country, settings.languageCode)
                             },
@@ -1019,7 +1066,13 @@ private fun MeridianMainShell(
                             weatherBookmarks = weatherBookmarks,
                             onRemoveWeatherBookmark = dashboardVm::removeWeatherReportBookmark,
                             onToggleWeatherReadStatus = dashboardVm::toggleWeatherBookmarkReadStatus,
-                            onSaveWeatherNote = dashboardVm::saveWeatherBookmarkNote
+                            onSaveWeatherNote = dashboardVm::saveWeatherBookmarkNote,
+                            isRefreshing = filterState.isRefreshing,
+                            onRefresh = {
+                                dashboardVm.refreshCurrentCountry(settings, forceRefresh = true)
+                                dashboardVm.refreshWeatherForAllPinned()
+                                dashboardVm.refreshOfflineCacheDiagnostics()
+                            }
                             )
                         }
                     }

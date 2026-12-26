@@ -429,6 +429,17 @@ fun ArticleReaderContent(
             }
         }
 
+        if (!article.videoUrl.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            com.example.ui.components.ArticleVideoPlayerCard(
+                videoUrl = article.videoUrl,
+                posterImageUrl = article.imageUrl,
+                title = article.title,
+                isOnline = isOnline,
+                dataSaverMode = dataSaverMode
+            )
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
 
         Row(

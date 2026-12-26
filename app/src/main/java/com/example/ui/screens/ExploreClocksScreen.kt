@@ -57,7 +57,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -111,6 +115,7 @@ import com.example.util.LocalizedUiCopy
 import com.example.util.WorldClockFormatter
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreClocksScreen(
     selectedCountryCode: String,
@@ -125,6 +130,7 @@ fun ExploreClocksScreen(
     perspectiveState: DualCountryPerspectiveUiState = DualCountryPerspectiveUiState.Idle,
     languageCode: String = "en",
     isOnline: Boolean = true,
+    isRefreshing: Boolean = false,
     currentUser: com.google.firebase.auth.FirebaseUser? = null,
     cloudSync: com.example.data.cloud.CloudSyncRepository? = null,
     onSelectCountry: (String) -> Unit,
@@ -209,11 +215,32 @@ fun ExploreClocksScreen(
     }
 
     val uhdProfile = LocalUhdDisplayProfile.current
+    val pullToRefreshState = rememberPullToRefreshState()
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefreshAllWeather,
+            state = pullToRefreshState,
+            contentAlignment = Alignment.TopCenter,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = isRefreshing,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .testTag("explore_pull_refresh_indicator")
+                )
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("explore_pull_to_refresh")
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -926,6 +953,7 @@ fun ExploreClocksScreen(
                     }
                 }
             }
+        }
         }
     }
 

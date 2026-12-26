@@ -228,6 +228,23 @@ class AutoSyncWorker(
                     if (triggeredIds.isNotEmpty()) {
                         alertsRepo.markAlertsTriggered(triggeredIds, now)
                     }
+                    FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                        moduleId = AutoUpdateModuleId.CURRENCY,
+                        state = ModuleSyncState.LIVE,
+                        detail = "${snapshot.rates.size} FX rates synced"
+                    )
+                }
+            } else {
+                // Keep FX rates live even when no alert thresholds crossed
+                runCatching {
+                    CurrencyAndHazardRemoteSource().fetchLiveUsdRates().onSuccess { snapshot ->
+                        anySuccess = true
+                        FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                            moduleId = AutoUpdateModuleId.CURRENCY,
+                            state = ModuleSyncState.LIVE,
+                            detail = "${snapshot.rates.size} FX rates synced"
+                        )
+                    }
                 }
             }
 
@@ -244,6 +261,13 @@ class AutoSyncWorker(
                     airportHolidayApi.fetchUpcomingHolidays(region.code).onSuccess { schedule ->
                         anySuccess = true
                         travelSuiteRepo.saveHolidaySchedule(schedule)
+                        if (region.code == primaryCountry.code) {
+                            FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                                moduleId = AutoUpdateModuleId.EVENTS,
+                                state = ModuleSyncState.LIVE,
+                                detail = "${schedule.holidays.size} holidays (${region.code})"
+                            )
+                        }
                     }
                 }
             }.onFailure { if (it is CancellationException) throw it }
@@ -349,6 +373,11 @@ class AutoSyncWorker(
                         radar = radarSnapshot,
                         ttlSeconds = 600,
                         triggerSource = "AUTO_WORKMANAGER"
+                    )
+                    FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                        moduleId = AutoUpdateModuleId.RADAR,
+                        state = ModuleSyncState.LIVE,
+                        detail = "${radarSnapshot.radarFrames.size + radarSnapshot.satelliteFrames.size} live frames"
                     )
                 }
                 val radarEndMs = System.currentTimeMillis()
@@ -493,6 +522,11 @@ class AutoSyncWorker(
                 )
                 if (refreshedFlights.isNotEmpty()) {
                     anySuccess = true
+                    FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                        moduleId = AutoUpdateModuleId.TRAVEL,
+                        state = ModuleSyncState.LIVE,
+                        detail = "${refreshedFlights.size} live flights (${primaryCountry.code})"
+                    )
                 }
                 if (settings.travelRemindersEnabled && !AlertNotificationManager.isInQuietHours(settings)) {
                     refreshedFlights.firstOrNull {
@@ -516,9 +550,18 @@ class AutoSyncWorker(
 
             // 4. Refresh Home Screen World Pulse Widget
             TriGlobeWidgetProvider.refreshAllWidgets(applicationContext)
+            FeatureAutoUpdateOrchestrator.recordModuleStatus(
+                moduleId = AutoUpdateModuleId.WIDGET,
+                state = ModuleSyncState.LIVE,
+                detail = "Home widget refreshed (${primaryCountry.code})"
+            )
 
             if (anySuccess) {
                 prefsRepo.recordLastSync()
+                FeatureAutoUpdateOrchestrator.updateNextPlannedCycle(
+                    intervalMinutes = settings.autoSyncIntervalMinutes,
+                    enabled = settings.autoSyncEnabled
+                )
                 Log.d(WORK_TAG, "Background offline sync completed for ${primaryCountry.code} (${countriesToSyncWeather.size} weather zones)")
                 Result.success()
             } else if (runAttemptCount < 3) {
