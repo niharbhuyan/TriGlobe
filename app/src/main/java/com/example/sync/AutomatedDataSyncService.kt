@@ -1,20 +1,11 @@
 package com.example.sync
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.local.CountryCatalog
 import com.example.data.local.MeridianDatabase
 import com.example.data.local.OfflineNewsWeatherRepository
@@ -44,8 +35,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private const val SYNC_SERVICE_TAG = "AutomatedDataSyncSvc"
-private const val CHANNEL_DATA_SYNC = "triglobe_live_data_sync"
-private const val NOTIFICATION_ID_DATA_SYNC = 4901
 
 /**
  * Live observable state of the automated real-time data synchronization service.
@@ -108,9 +97,10 @@ object AutomatedSyncServiceHub {
 }
 
 /**
- * Play-Policy-compliant Android Foreground Data Synchronization Service (`foregroundServiceType="dataSync"`).
+ * Play-Policy-compliant Android Data Synchronization Service backed by in-process monitoring
+ * while the app is active and [AutoSyncWorker] (WorkManager) for deferrable background sync.
  *
- * Continuously monitors network quality transitions via `ConnectivityManager.NetworkCallback`,
+ * Monitors network quality transitions via `ConnectivityManager.NetworkCallback`,
  * automatically pulls World News, Weather, and External World Clock updates on an adaptive schedule
  * or immediately upon network recovery, persists each source payload to Room & the AES-256-GCM
  * offline vault **immediately upon receipt**, and switches gracefully to Stale-While-Revalidate /
@@ -122,7 +112,6 @@ class AutomatedDataSyncService : Service() {
     private val syncMutex = Mutex()
     private var monitorJob: Job? = null
     private var pollLoopJob: Job? = null
-    private var foregroundPromoted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -131,7 +120,6 @@ class AutomatedDataSyncService : Service() {
         CoilCacheProvider.initialize(applicationContext)
         LowBandwidthHttpClient.initialize(applicationContext)
         AlertNotificationManager.ensureChannels(applicationContext)
-        ensureSyncChannel()
         AutomatedSyncServiceHub.updateState {
             it.copy(isServiceRunning = true, lastTriggerSource = "Service Started")
         }
@@ -144,7 +132,6 @@ class AutomatedDataSyncService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteForegroundIfPermitted("Monitoring live news, weather & clock sources")
         startConnectivityAndPollingCoordinator()
 
         if (action == ACTION_SYNC_NOW) {
@@ -152,7 +139,7 @@ class AutomatedDataSyncService : Service() {
                 executeSyncPass(triggerTag = "SERVICE_IMMEDIATE", force = true)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -301,7 +288,6 @@ class AutomatedDataSyncService : Service() {
                 lastTriggerSource = triggerTag
             )
         }
-        updateForegroundNotification("Syncing ${country.capitalCity} news, weather & clock (${quality.label})")
 
         return@withLock try {
             val weatherApi = WeatherApiService()
@@ -383,9 +369,6 @@ class AutomatedDataSyncService : Service() {
                     lastTriggerSource = triggerTag
                 )
             }
-            updateForegroundNotification(
-                "Offline cache ready • ${country.capitalCity} (${quality.label})"
-            )
             report
         } catch (ce: CancellationException) {
             throw ce
@@ -393,68 +376,6 @@ class AutomatedDataSyncService : Service() {
             Log.w(SYNC_SERVICE_TAG, "Automated sync pass error ($triggerTag): ${e.message}")
             AutomatedSyncServiceHub.updateState { it.copy(isSyncingNow = false) }
             null
-        }
-    }
-
-    private fun ensureSyncChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channel = NotificationChannel(
-            CHANNEL_DATA_SYNC,
-            "Live Data Synchronization",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Keeps TriGlobe world news, weather, and world clock offline caches up to date."
-            setShowBadge(false)
-        }
-        nm.createNotificationChannel(channel)
-    }
-
-    private fun buildSyncNotification(statusText: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingOpen = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_DATA_SYNC)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("TriGlobe Live Sync Active")
-            .setContentText(statusText)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(pendingOpen)
-            .build()
-    }
-
-    private fun promoteForegroundIfPermitted(statusText: String) {
-        if (foregroundPromoted) return
-        runCatching {
-            val notification = buildSyncNotification(statusText)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID_DATA_SYNC,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIFICATION_ID_DATA_SYNC, notification)
-            }
-            foregroundPromoted = true
-        }.onFailure { err ->
-            Log.w(SYNC_SERVICE_TAG, "Foreground promotion deferred: ${err.message}")
-        }
-    }
-
-    private fun updateForegroundNotification(statusText: String) {
-        if (!foregroundPromoted) return
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIFICATION_ID_DATA_SYNC, buildSyncNotification(statusText))
         }
     }
 
@@ -470,9 +391,9 @@ class AutomatedDataSyncService : Service() {
                 action = ACTION_START_MONITORING
             }
             runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
+                appCtx.startService(intent)
             }.onFailure { err ->
-                Log.w(SYNC_SERVICE_TAG, "FGS start deferred to WorkManager: ${err.message}")
+                Log.w(SYNC_SERVICE_TAG, "In-app sync monitor deferred to WorkManager: ${err.message}")
                 AutoSyncWorker.enqueueImmediateSync(appCtx)
             }
         }
@@ -484,9 +405,9 @@ class AutomatedDataSyncService : Service() {
                 action = ACTION_SYNC_NOW
             }
             runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
+                appCtx.startService(intent)
             }.onFailure { err ->
-                Log.w(SYNC_SERVICE_TAG, "Immediate FGS sync deferred to WorkManager: ${err.message}")
+                Log.w(SYNC_SERVICE_TAG, "Immediate sync deferred to WorkManager: ${err.message}")
                 AutoSyncWorker.enqueueImmediateSync(appCtx)
             }
         }
