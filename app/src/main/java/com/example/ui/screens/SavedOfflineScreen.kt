@@ -107,6 +107,13 @@ private enum class VaultSortOrder(val label: String) {
     UNREAD_FIRST("Unread First")
 }
 
+private enum class VaultQueueFilter(val label: String) {
+    ANY("All lengths"),
+    VIDEO("Video"),
+    QUICK("Quick ≤3m"),
+    LONG("Long >3m")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SavedOfflineScreen(
@@ -163,6 +170,7 @@ fun SavedOfflineScreen(
     var readFilter by remember { mutableStateOf(VaultReadFilter.ALL) }
     var selectedCategory by remember { mutableStateOf("All") }
     var sortOrder by remember { mutableStateOf(VaultSortOrder.RECENTLY_SAVED) }
+    var queueFilter by remember { mutableStateOf(VaultQueueFilter.ANY) }
     var readingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     var editingNoteArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
     var sharingArticle by remember { mutableStateOf<CachedArticleEntity?>(null) }
@@ -187,7 +195,7 @@ fun SavedOfflineScreen(
         if (cats.size > 1) listOf("All") + cats else emptyList()
     }
 
-    val filteredArticlesList = remember(bookmarks, filterQuery, contentFilter, readFilter, selectedCategory, sortOrder) {
+    val filteredArticlesList = remember(bookmarks, filterQuery, contentFilter, readFilter, selectedCategory, sortOrder, queueFilter) {
         if (contentFilter == VaultContentFilter.WEATHER) return@remember emptyList()
         val q = filterQuery.trim()
         val matched = bookmarks.filter { item ->
@@ -195,6 +203,13 @@ fun SavedOfflineScreen(
                 VaultReadFilter.ALL -> true
                 VaultReadFilter.UNREAD -> !item.isReadOffline
                 VaultReadFilter.READ -> item.isReadOffline
+            }
+            val estMinutes = (item.offlineBody.trim().split(Regex("\\s+")).count { it.isNotBlank() } / 200.0).coerceAtLeast(1.0)
+            val queueMatch = when (queueFilter) {
+                VaultQueueFilter.ANY -> true
+                VaultQueueFilter.VIDEO -> !item.videoUrl.isNullOrBlank()
+                VaultQueueFilter.QUICK -> estMinutes <= 3.0
+                VaultQueueFilter.LONG -> estMinutes > 3.0
             }
             val catMatch = selectedCategory == "All" ||
                 item.category.equals(selectedCategory, ignoreCase = true)
@@ -206,7 +221,7 @@ fun SavedOfflineScreen(
                 item.offlineBody.contains(q, ignoreCase = true) ||
                 item.sourceName.contains(q, ignoreCase = true) ||
                 item.personalNote.contains(q, ignoreCase = true)
-            statusMatch && catMatch && queryMatch
+            statusMatch && queueMatch && catMatch && queryMatch
         }
         when (sortOrder) {
             VaultSortOrder.RECENTLY_SAVED -> matched.sortedByDescending {
@@ -616,6 +631,23 @@ fun SavedOfflineScreen(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("vault_queue_filter_row")
+                    ) {
+                        items(VaultQueueFilter.entries) { qOption ->
+                            FilterChip(
+                                selected = queueFilter == qOption,
+                                onClick = { queueFilter = qOption },
+                                label = { Text(qOption.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("vault_queue_${qOption.name.lowercase()}")
+                            )
                         }
                     }
                 }

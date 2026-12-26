@@ -548,6 +548,17 @@ class AutoSyncWorker(
                 offlineRepo.pruneExpiredCaches()
             }.onFailure { if (it is CancellationException) throw it }
 
+            // 3i. Auto-update Next-Gen Suite (USGS Earthquakes + Open-Meteo AQI/Smoke, Morning Audio Digest, Timelines, Pocket Cards, Watch Glance)
+            runCatching {
+                val updatedNextGen = FeatureAutoUpdateOrchestrator.refreshNextGenSuite(
+                    context = applicationContext,
+                    activeCountry = primaryCountry,
+                    settings = settings,
+                    pinnedClocks = pinnedClockEntities
+                )
+                if (updatedNextGen) anySuccess = true
+            }.onFailure { if (it is CancellationException) throw it }
+
             // 4. Refresh Home Screen World Pulse Widget
             TriGlobeWidgetProvider.refreshAllWidgets(applicationContext)
             FeatureAutoUpdateOrchestrator.recordModuleStatus(

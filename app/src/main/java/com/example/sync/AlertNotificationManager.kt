@@ -229,6 +229,42 @@ object AlertNotificationManager {
         return notifyInternal(context, CHANNEL_TRAVEL_REMINDERS, notificationId, title, body, false)
     }
 
+    fun updateWatchGlanceNotification(
+        context: Context,
+        enabled: Boolean,
+        title: String,
+        body: String
+    ) {
+        val notifId = 4601
+        if (!enabled) {
+            runCatching { NotificationManagerCompat.from(context).cancel(notifId) }
+            return
+        }
+        ensureChannels(context)
+        if (!hasNotificationPermission(context)) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ALERT_DIGEST)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
+    }
+
     private fun notifyInternal(
         context: Context,
         channelId: String,

@@ -1594,6 +1594,21 @@ private fun DashboardFeedColumn(
                 }
             }
         }
+
+        item(key = "next_gen_suite_section") {
+            com.example.ui.components.NextGenIntelligenceSuiteSection(
+                activeCountry = activeCountry,
+                activeWeather = weather,
+                allWeather = allWeather,
+                pinnedClocks = pinnedClocks,
+                allArticles = articles,
+                settings = settings,
+                nowMillis = nowMillis,
+                isExpandedScreen = uhdProfile.isExpandedScreen,
+                onOpenArticle = onOpenArticle,
+                onSelectCountry = onSelectCountry
+            )
+        }
     }
     }
 

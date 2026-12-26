@@ -33,7 +33,12 @@ enum class AutoUpdateModuleId(val label: String, val shortLabel: String) {
     CURRENCY("Currency FX Rates", "FX"),
     TRAVEL("Flights, Airports & Transit", "Travel"),
     EVENTS("Holidays & Bio-Comfort", "Events"),
-    WIDGET("Home Screen Widget", "Widget")
+    WIDGET("Home Screen Widget", "Widget"),
+    AUDIO_DIGEST("Morning Audio Digest", "Digest"),
+    TIMELINES("Story Timelines", "Timelines"),
+    HAZARDS("Quakes, Smoke & AQI", "Hazards"),
+    POCKET_CARDS("Country Pocket Cards", "Pocket"),
+    WATCH_GLANCE("Watch Tile & Glance", "Watch")
 }
 
 enum class ModuleSyncState(val label: String) {
@@ -155,7 +160,12 @@ object FeatureAutoUpdateOrchestrator {
             AutoUpdateModuleId.CURRENCY,
             AutoUpdateModuleId.TRAVEL,
             AutoUpdateModuleId.EVENTS,
-            AutoUpdateModuleId.WIDGET
+            AutoUpdateModuleId.WIDGET,
+            AutoUpdateModuleId.AUDIO_DIGEST,
+            AutoUpdateModuleId.TIMELINES,
+            AutoUpdateModuleId.HAZARDS,
+            AutoUpdateModuleId.POCKET_CARDS,
+            AutoUpdateModuleId.WATCH_GLANCE
         )
         _hubState.update { current ->
             val updated = current.modules.toMutableMap()
@@ -293,6 +303,10 @@ object FeatureAutoUpdateOrchestrator {
                 recordModuleStatus(AutoUpdateModuleId.WIDGET, ModuleSyncState.CACHED, "Widget pending launcher update")
             }
 
+            if (refreshNextGenSuite(appCtx, activeCountry, settings, pinnedClocks)) {
+                succeededModules++
+            }
+
             val endMs = System.currentTimeMillis()
             val prefsInterval = runCatching {
                 PreferencesRepository(appCtx).settingsFlow.first().autoSyncIntervalMinutes
@@ -315,5 +329,178 @@ object FeatureAutoUpdateOrchestrator {
             inFlight.set(false)
         }
         succeededModules
+    }
+
+    /**
+     * Auto-updates the 5 Next-Gen features together: USGS Earthquakes + Open-Meteo AQI/Smoke,
+     * Offline Morning Audio Digest, Story Timelines 24h delta (+ 1 daily bundled alert),
+     * saved Country Pocket Cards snapshots, and Watch Tile / Lock-Screen Live Glance.
+     */
+    suspend fun refreshNextGenSuite(
+        context: Context,
+        activeCountry: com.example.data.local.CountryInfo,
+        settings: UserSettingsState,
+        pinnedClocks: List<com.example.data.local.WorldClockEntity>
+    ): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val suiteRepo = com.example.data.local.NewFeaturesRepository(appCtx)
+        val currentSuite = runCatching { suiteRepo.stateFlow.first() }.getOrDefault(com.example.data.local.NextGenSuiteState())
+        val db = MeridianDatabase.getInstance(appCtx)
+        val allWeather = runCatching { db.meridianDao().observeAllWeather().first() }.getOrDefault(emptyList())
+        val weatherByCode = allWeather.associateBy { it.countryCode }
+        val targetCountries = (listOf(activeCountry) + pinnedClocks.map { CountryCatalog.byCode(it.countryCode) })
+            .distinctBy { it.code }
+            .take(4)
+        val allArticles = runCatching {
+            val collected = mutableListOf<com.example.data.local.CachedArticleEntity>()
+            targetCountries.forEach { c ->
+                collected.addAll(db.meridianDao().getArticlesByCountrySync(c.code))
+            }
+            collected.addAll(db.meridianDao().getBookmarkedArticlesSync())
+            collected.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+
+        var anyLive = false
+
+        // 1. Real USGS Earthquakes & Open-Meteo AQI / Smoke Plumes
+        runCatching {
+            val hazardRes = com.example.data.remote.SeismicAndSmokeRemoteSource().fetchLiveHazards(
+                targetCountries = targetCountries,
+                dataSaverMode = settings.dataSaverMode
+            )
+            hazardRes.onSuccess { snap ->
+                anyLive = true
+                suiteRepo.saveHazardSnapshot(snap)
+                recordModuleStatus(
+                    AutoUpdateModuleId.HAZARDS,
+                    ModuleSyncState.LIVE,
+                    "${snap.earthquakes.size} quakes • ${snap.smokeReadings.size} AQI (${snap.sourceLabel})"
+                )
+                val significantQuake = snap.earthquakes.firstOrNull { eq ->
+                    eq.magnitude >= currentSuite.minQuakeMagnitude &&
+                        com.example.data.remote.SeismicAndSmokeRemoteSource.haversineKm(
+                            activeCountry.latitude, activeCountry.longitude, eq.latitude, eq.longitude
+                        ) <= 1500.0
+                }
+                if (significantQuake != null) {
+                    AlertNotificationManager.postSevereWeatherAlert(
+                        context = appCtx,
+                        settings = settings,
+                        title = "Seismic Alert M${"%.1f".format(significantQuake.magnitude)}",
+                        body = significantQuake.place,
+                        bypassQuietHours = significantQuake.magnitude >= 6.0,
+                        severity = if (significantQuake.magnitude >= 5.5) "CRITICAL" else "ADVISORY",
+                        dedupeKey = "eq_${significantQuake.id}"
+                    )
+                }
+                val smokeAlert = snap.smokeReadings.firstOrNull { it.usAqi >= currentSuite.aqiAlertThreshold }
+                if (smokeAlert != null) {
+                    AlertNotificationManager.postSevereWeatherAlert(
+                        context = appCtx,
+                        settings = settings,
+                        title = "Smoke / AQI Alert • ${smokeAlert.cityName}",
+                        body = "US AQI ${smokeAlert.usAqi} (${smokeAlert.smokeRiskLevel}) • PM2.5 ${"%.1f".format(smokeAlert.pm25)}",
+                        bypassQuietHours = false,
+                        severity = if (smokeAlert.usAqi >= 200) "CRITICAL" else "ADVISORY",
+                        dedupeKey = "aqi_${smokeAlert.countryCode}_${smokeAlert.usAqi / 25}"
+                    )
+                }
+            }.onFailure {
+                recordModuleStatus(AutoUpdateModuleId.HAZARDS, ModuleSyncState.CACHED, "Cached seismic & AQI data")
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 2. Offline Morning Audio Digest
+        runCatching {
+            val (script, summary, segments) = com.example.data.local.NewFeaturesRepository.buildMorningDigestScript(
+                countries = targetCountries,
+                weatherByCode = weatherByCode,
+                articles = allArticles,
+                tempUnit = settings.temperatureUnit
+            )
+            suiteRepo.saveAudioDigest(script, summary, segments, now)
+            recordModuleStatus(AutoUpdateModuleId.AUDIO_DIGEST, ModuleSyncState.LIVE, "$segments regions cached for TTS")
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 3. Story Timelines 24h delta + 1 bundled daily notification
+        runCatching {
+            val dayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+            val cutoff = now - java.util.concurrent.TimeUnit.HOURS.toMillis(24)
+            val topicUpdates = currentSuite.followedTopics.mapNotNull { topic ->
+                val count = allArticles.count { art ->
+                    art.publishedAtMillis >= cutoff && (
+                        art.title.contains(topic, true) || art.summary.contains(topic, true)
+                        )
+                }
+                if (count > 0) "$topic ($count)" else null
+            }
+            if (topicUpdates.isNotEmpty() && currentSuite.lastTimelineNotifyDayKey != dayKey && !AlertNotificationManager.isInQuietHours(settings)) {
+                AlertNotificationManager.postBreakingNewsAlert(
+                    context = appCtx,
+                    settings = settings,
+                    title = "Daily Story Timeline Update",
+                    body = "New in last 24h: ${topicUpdates.joinToString(", ")}",
+                    dedupeKey = "timeline_digest_$dayKey"
+                )
+                suiteRepo.markTimelineNotifiedForDay(dayKey)
+            }
+            recordModuleStatus(
+                AutoUpdateModuleId.TIMELINES,
+                ModuleSyncState.LIVE,
+                "${currentSuite.followedTopics.size} tracked • ${topicUpdates.size} updated today"
+            )
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 4. Refresh saved Airplane-Mode Country Pocket Cards
+        runCatching {
+            currentSuite.savedPocketCards.forEach { card ->
+                val country = CountryCatalog.byCode(card.countryCode)
+                val w = weatherByCode[country.code]
+                val weatherLine = w?.let {
+                    "${com.example.util.WorldClockFormatter.formatTemperature(it.tempCelsius, settings.temperatureUnit)} ${it.conditionLabel}"
+                } ?: card.weatherLine
+                val topHeadline = allArticles.firstOrNull { it.countryCode.equals(country.code, true) }?.title ?: card.topHeadline
+                suiteRepo.upsertSavedPocketCard(
+                    card.copy(weatherLine = weatherLine, topHeadline = topHeadline, savedAtMillis = now)
+                )
+            }
+            recordModuleStatus(
+                AutoUpdateModuleId.POCKET_CARDS,
+                ModuleSyncState.LIVE,
+                "${currentSuite.savedPocketCards.size} saved offline"
+            )
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 5. Watch Tile & Lock-Screen Live Glance sync
+        runCatching {
+            val activeW = weatherByCode[activeCountry.code]
+            val (activeClock, _, _) = com.example.util.WorldClockFormatter.formatClock(activeCountry.zoneId, now)
+            val tempStr = activeW?.let {
+                com.example.util.WorldClockFormatter.formatTemperature(it.tempCelsius, settings.temperatureUnit)
+            } ?: "--"
+            val summary = "${activeCountry.flagEmoji} ${activeCountry.code} ${activeClock.take(5)} • $tempStr"
+            suiteRepo.saveWatchGlance(lastSyncedMillis = now, activeSummary = summary)
+            val bodyLine = buildString {
+                append(summary)
+                pinnedClocks.filterNot { it.countryCode.equals(activeCountry.code, true) }.take(2).forEach { c ->
+                    val ci = CountryCatalog.byCode(c.countryCode)
+                    val (t, _, _) = com.example.util.WorldClockFormatter.formatClock(ci.zoneId, now)
+                    append("  |  ${ci.code} ${t.take(5)}")
+                }
+                if (!activeW?.severeAlertTitle.isNullOrBlank()) {
+                    append("  • Alert active")
+                }
+            }
+            AlertNotificationManager.updateWatchGlanceNotification(
+                context = appCtx,
+                enabled = currentSuite.watchGlance.lockScreenGlanceEnabled,
+                title = "TriGlobe Live Glance",
+                body = bodyLine
+            )
+            recordModuleStatus(AutoUpdateModuleId.WATCH_GLANCE, ModuleSyncState.LIVE, summary)
+        }.onFailure { if (it is CancellationException) throw it }
+
+        anyLive
     }
 }

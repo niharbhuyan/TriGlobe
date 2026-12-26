@@ -54,12 +54,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material3.FilterChip
+import com.example.data.local.FocusReaderPrefs
+import com.example.data.local.FocusReaderTheme
+import com.example.data.local.NewFeaturesRepository
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,9 +177,32 @@ fun ArticleReaderContent(
     onRequestSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val suiteRepo = remember(context) { NewFeaturesRepository(context.applicationContext) }
+    val suiteState by suiteRepo.stateFlow.collectAsStateWithLifecycle(initialValue = com.example.data.local.NextGenSuiteState())
+    val readerPrefs = suiteState.focusReader
+    val readerScope = rememberCoroutineScope()
     val audioRadio = rememberAudioBriefingRadio(context)
     var showShareSheet by remember(article.id) { mutableStateOf(false) }
-    var bodyFontScale by remember(article.id) { mutableFloatStateOf(1.0f) }
+    var bodyFontScale by remember(article.id) { mutableFloatStateOf(readerPrefs.fontScale) }
+    LaunchedEffect(readerPrefs.fontScale) {
+        bodyFontScale = readerPrefs.fontScale
+    }
+    val readerBgColor = when (readerPrefs.theme) {
+        FocusReaderTheme.SYSTEM -> MaterialTheme.colorScheme.surface
+        FocusReaderTheme.SEPIA -> Color(0xFFF6EFE2)
+        FocusReaderTheme.AMOLED -> Color(0xFF000000)
+    }
+    val readerInkColor = when (readerPrefs.theme) {
+        FocusReaderTheme.SYSTEM -> MaterialTheme.colorScheme.onSurface
+        FocusReaderTheme.SEPIA -> Color(0xFF2E2417)
+        FocusReaderTheme.AMOLED -> Color(0xFFF2F2F2)
+    }
+    val readerMutedColor = when (readerPrefs.theme) {
+        FocusReaderTheme.SYSTEM -> MaterialTheme.colorScheme.onSurfaceVariant
+        FocusReaderTheme.SEPIA -> Color(0xFF6B5B47)
+        FocusReaderTheme.AMOLED -> Color(0xFFA8B0BC)
+    }
+    val readerFontFamily = if (readerPrefs.useSerif) FontFamily.Serif else FontFamily.SansSerif
     val scrollState = rememberScrollState()
     val readProgress by remember {
         derivedStateOf {
@@ -182,7 +215,11 @@ fun ArticleReaderContent(
         max(1, (words / 200.0).roundToInt())
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(readerBgColor)
+    ) {
         LinearProgressIndicator(
             progress = { readProgress },
             modifier = Modifier
@@ -307,8 +344,8 @@ fun ArticleReaderContent(
 
         Text(
             text = article.title,
-            style = MaterialTheme.typography.headlineLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            style = MaterialTheme.typography.headlineLarge.copy(fontFamily = readerFontFamily),
+            color = readerInkColor
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -321,12 +358,16 @@ fun ArticleReaderContent(
             Text(
                 text = "${article.sourceName} • ${article.countryCode} • ~$estimatedMinutes min read • ${WorldClockFormatter.relativeTime(article.publishedAtMillis)}",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = readerMutedColor,
                 modifier = Modifier.weight(1f)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { bodyFontScale = (bodyFontScale - 0.1f).coerceAtLeast(0.85f) },
+                    onClick = {
+                        val next = (bodyFontScale - 0.1f).coerceAtLeast(0.85f)
+                        bodyFontScale = next
+                        readerScope.launch { suiteRepo.saveFocusReaderPrefs(readerPrefs.copy(fontScale = next)) }
+                    },
                     enabled = bodyFontScale > 0.86f,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -335,6 +376,7 @@ fun ArticleReaderContent(
                     Icon(
                         imageVector = Icons.Filled.TextDecrease,
                         contentDescription = "Decrease article text size",
+                        tint = readerInkColor,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -345,8 +387,12 @@ fun ArticleReaderContent(
                     modifier = Modifier.testTag("reader_font_scale_label")
                 )
                 IconButton(
-                    onClick = { bodyFontScale = (bodyFontScale + 0.1f).coerceAtMost(1.35f) },
-                    enabled = bodyFontScale < 1.34f,
+                    onClick = {
+                        val next = (bodyFontScale + 0.1f).coerceAtMost(1.45f)
+                        bodyFontScale = next
+                        readerScope.launch { suiteRepo.saveFocusReaderPrefs(readerPrefs.copy(fontScale = next)) }
+                    },
+                    enabled = bodyFontScale < 1.44f,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("reader_font_increase")
@@ -354,10 +400,46 @@ fun ArticleReaderContent(
                     Icon(
                         imageVector = Icons.Filled.TextIncrease,
                         contentDescription = "Increase article text size",
+                        tint = readerInkColor,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reader_focus_mode_controls")
+        ) {
+            FocusReaderTheme.entries.forEach { theme ->
+                FilterChip(
+                    selected = readerPrefs.theme == theme,
+                    onClick = {
+                        readerScope.launch {
+                            suiteRepo.saveFocusReaderPrefs(readerPrefs.copy(theme = theme))
+                        }
+                    },
+                    label = { Text(theme.label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reader_theme_${theme.name.lowercase()}")
+                )
+            }
+            FilterChip(
+                selected = readerPrefs.useSerif,
+                onClick = {
+                    readerScope.launch {
+                        suiteRepo.saveFocusReaderPrefs(readerPrefs.copy(useSerif = !readerPrefs.useSerif))
+                    }
+                },
+                label = { Text(if (readerPrefs.useSerif) "Serif" else "Sans", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("reader_serif_toggle")
+            )
         }
 
         val readerContext = LocalContext.current
@@ -623,10 +705,11 @@ fun ArticleReaderContent(
         Text(
             text = article.offlineBody,
             style = baseBodyStyle.copy(
+                fontFamily = readerFontFamily,
                 fontSize = baseBodyStyle.fontSize * bodyFontScale,
                 lineHeight = baseBodyStyle.lineHeight * bodyFontScale
             ),
-            color = MaterialTheme.colorScheme.onSurface
+            color = readerInkColor
         )
 
         val tags = article.tagList()

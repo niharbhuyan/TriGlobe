@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.os.Build
+import android.util.Rational
 import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
@@ -25,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DataSaverOn
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
@@ -340,21 +347,58 @@ fun ArticleVideoPlayerCard(
                     )
                 }
 
-                TextButton(
-                    onClick = openExternally,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("article_video_open_external_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Open", style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPlayingInline && directStream && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        TextButton(
+                            onClick = {
+                                val act = context.findHostActivity()
+                                if (act != null) {
+                                    runCatching {
+                                        val params = PictureInPictureParams.Builder()
+                                            .setAspectRatio(Rational(16, 9))
+                                            .build()
+                                        act.enterPictureInPictureMode(params)
+                                    }.onFailure {
+                                        Toast.makeText(context, "PiP unavailable on this device.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("article_video_pip_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureInPictureAlt,
+                                contentDescription = "Enter Picture-in-Picture mode",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("PiP", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    TextButton(
+                        onClick = openExternally,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("article_video_open_external_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Open", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
     }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }
