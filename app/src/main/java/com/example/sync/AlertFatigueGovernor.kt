@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 enum class AlertCategory(val label: String) {
     SEVERE_WEATHER("Severe Weather"),
     BREAKING_NEWS("Breaking News"),
+    URGENT_UPDATE("Urgent Update"),
     FX_RATE("FX Rate"),
     TRAVEL_REMINDER("Travel Prep")
 }
@@ -189,6 +190,7 @@ object AlertFatigueGovernor {
             val channelEnabled = when (category) {
                 AlertCategory.SEVERE_WEATHER -> settings.severeWeatherAlerts
                 AlertCategory.BREAKING_NEWS -> settings.breakingNewsAlerts
+                AlertCategory.URGENT_UPDATE -> settings.urgentUpdatesAlerts
                 AlertCategory.FX_RATE -> settings.fxAlertsEnabled
                 AlertCategory.TRAVEL_REMINDER -> settings.travelRemindersEnabled
             }
@@ -270,10 +272,11 @@ object AlertFatigueGovernor {
 
             // 4. Delivery mode (CRITICAL_ONLY or DIGEST_BUNDLE)
             val deliveryMode = NotificationDeliveryMode.fromId(settings.notificationDeliveryMode)
-            val isCriticalWeatherEmergency =
-                category == AlertCategory.SEVERE_WEATHER && severity == AlertSeverity.CRITICAL
+            val isCriticalEmergency =
+                (category == AlertCategory.SEVERE_WEATHER || category == AlertCategory.URGENT_UPDATE) &&
+                    severity == AlertSeverity.CRITICAL
 
-            if (deliveryMode == NotificationDeliveryMode.CRITICAL_ONLY && !isCriticalWeatherEmergency) {
+            if (deliveryMode == NotificationDeliveryMode.CRITICAL_ONLY && !isCriticalEmergency) {
                 return recordSuppressedLocked(
                     sp = sp,
                     settings = settings,
@@ -288,7 +291,7 @@ object AlertFatigueGovernor {
                 )
             }
 
-            if (deliveryMode == NotificationDeliveryMode.DIGEST_BUNDLE && !isCriticalWeatherEmergency) {
+            if (deliveryMode == NotificationDeliveryMode.DIGEST_BUNDLE && !isCriticalEmergency) {
                 return recordSuppressedLocked(
                     sp = sp,
                     settings = settings,

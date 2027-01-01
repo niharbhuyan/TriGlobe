@@ -124,15 +124,13 @@ class AutoSyncWorker(
                 onNewsReceived = { mergedArticles ->
                     val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
                     dao.purgeStaleEphemeralArticles(cutoff)
-                    mergedArticles.firstOrNull { it.breaking }?.let { breakingStory ->
-                        AlertNotificationManager.postBreakingNewsAlert(
-                            context = applicationContext,
-                            settings = settings,
-                            title = "Breaking • ${primaryCountry.name}",
-                            body = breakingStory.title,
-                            dedupeKey = "wm_breaking_${breakingStory.id}"
-                        )
-                    }
+                    AlertNotificationManager.dispatchAlertsForIncomingNews(
+                        context = applicationContext,
+                        settings = settings,
+                        countryName = primaryCountry.name,
+                        articles = mergedArticles,
+                        dedupePrefix = "wm"
+                    )
                 }
             )
             if (primaryReport.anySuccess) {

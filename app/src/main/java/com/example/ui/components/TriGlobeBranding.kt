@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -24,7 +26,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -33,7 +37,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,13 +75,21 @@ fun TriGlobeLogoBadge(
     )
 }
 
+enum class TriGlobePillar(val tagSuffix: String, val accessibleLabel: String) {
+    CLOCK("clock", "World clock updates section"),
+    WEATHER("weather", "Live weather updates section"),
+    NEWS("news", "World news feed section")
+}
+
 @Composable
 fun TriGlobePillarBar(
     liveTime: String,
     tempDisplay: String,
     storyCount: Int,
     regionLabel: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activePillar: TriGlobePillar? = null,
+    onSelectPillar: ((TriGlobePillar) -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -99,29 +115,38 @@ fun TriGlobePillarBar(
                 ),
                 shape = RoundedCornerShape(16.dp)
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         PillarMetricItem(
+            pillar = TriGlobePillar.CLOCK,
             label = "TIME • $regionLabel",
             value = liveTime.take(5),
             accent = MeridianGoldAccent,
             icon = Icons.Filled.Schedule,
+            isActive = activePillar == TriGlobePillar.CLOCK,
+            onClick = onSelectPillar?.let { cb -> { cb(TriGlobePillar.CLOCK) } },
             modifier = Modifier.weight(1f)
         )
         PillarMetricItem(
+            pillar = TriGlobePillar.WEATHER,
             label = "SKY • LIVE",
             value = tempDisplay,
             accent = TriGlobeSkyCyan,
             icon = Icons.Filled.WbSunny,
+            isActive = activePillar == TriGlobePillar.WEATHER,
+            onClick = onSelectPillar?.let { cb -> { cb(TriGlobePillar.WEATHER) } },
             modifier = Modifier.weight(1f)
         )
         PillarMetricItem(
+            pillar = TriGlobePillar.NEWS,
             label = "STORY • FEED",
             value = "$storyCount Dispatches",
             accent = MeridianEmeraldAccent,
             icon = Icons.Filled.AutoStories,
+            isActive = activePillar == TriGlobePillar.NEWS,
+            onClick = onSelectPillar?.let { cb -> { cb(TriGlobePillar.NEWS) } },
             modifier = Modifier.weight(1f)
         )
     }
@@ -129,32 +154,66 @@ fun TriGlobePillarBar(
 
 @Composable
 private fun PillarMetricItem(
+    pillar: TriGlobePillar,
     label: String,
     value: String,
     accent: Color,
     icon: ImageVector,
+    isActive: Boolean,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (isActive) accent.copy(alpha = 0.22f) else Color.Transparent,
+        label = "pillarBg_${pillar.tagSuffix}"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isActive) accent.copy(alpha = 0.72f) else Color.Transparent,
+        label = "pillarBorder_${pillar.tagSuffix}"
+    )
+
+    val interactiveModifier = if (onClick != null) {
+        Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(
+                role = Role.Tab,
+                onClickLabel = "Switch to ${pillar.accessibleLabel}",
+                onClick = onClick
+            )
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = modifier
-            .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 4.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .then(interactiveModifier)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "${pillar.accessibleLabel}: $value"
+                if (onClick != null) {
+                    selected = isActive
+                }
+            }
+            .testTag("pillar_nav_${pillar.tagSuffix}")
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            color = accent.copy(alpha = 0.18f),
+            color = accent.copy(alpha = if (isActive) 0.28f else 0.18f),
             shape = RoundedCornerShape(8.dp)
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = accent,
                 modifier = Modifier
-                    .padding(6.dp)
+                    .padding(5.dp)
                     .size(15.dp)
             )
         }
-        Spacer(modifier = Modifier.width(7.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Column {
             Text(
                 text = label,

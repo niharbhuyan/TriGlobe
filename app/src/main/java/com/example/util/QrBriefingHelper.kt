@@ -118,7 +118,7 @@ object QrBriefingHelper {
         }
     }.getOrNull()
 
-    fun decodeQrFromBitmap(bitmap: Bitmap): Result<QrBriefingPayload> = runCatching {
+    fun decodeRawQrTextFromBitmap(bitmap: Bitmap): Result<String> = runCatching {
         val scaled = if (bitmap.width > 800 || bitmap.height > 800) {
             val ratio = minOf(800f / bitmap.width, 800f / bitmap.height)
             bitmap.scale(
@@ -143,11 +143,10 @@ object QrBriefingHelper {
             DecodeHintType.TRY_HARDER to true,
             DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)
         )
-        val rawText = MultiFormatReader().decode(binaryBitmap, hints).text
-        decodePayloadString(rawText).getOrThrow()
+        MultiFormatReader().decode(binaryBitmap, hints).text
     }
 
-    fun decodeQrFromUri(context: Context, uri: Uri): Result<QrBriefingPayload> = runCatching {
+    fun decodeRawQrTextFromUri(context: Context, uri: Uri): Result<String> = runCatching {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOpts)
@@ -161,7 +160,17 @@ object QrBriefingHelper {
         val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: error("Unable to open selected image")
-        decodeQrFromBitmap(bmp).getOrThrow()
+        decodeRawQrTextFromBitmap(bmp).getOrThrow()
+    }
+
+    fun decodeQrFromBitmap(bitmap: Bitmap): Result<QrBriefingPayload> = runCatching {
+        val rawText = decodeRawQrTextFromBitmap(bitmap).getOrThrow()
+        decodePayloadString(rawText).getOrThrow()
+    }
+
+    fun decodeQrFromUri(context: Context, uri: Uri): Result<QrBriefingPayload> = runCatching {
+        val rawText = decodeRawQrTextFromUri(context, uri).getOrThrow()
+        decodePayloadString(rawText).getOrThrow()
     }
 
     fun shareQrBitmap(context: Context, bitmap: Bitmap, title: String): Boolean {

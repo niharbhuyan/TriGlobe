@@ -238,6 +238,7 @@ class ControlViewModel(
                 biometricLockEnabled = remoteProfile.biometricLockEnabled,
                 severeWeatherAlerts = remoteProfile.severeWeatherAlerts,
                 breakingNewsAlerts = remoteProfile.breakingNewsAlerts,
+                urgentUpdatesAlerts = decryptedEnvelope?.urgentUpdatesAlerts ?: current.urgentUpdatesAlerts,
                 dataSaverMode = remoteProfile.dataSaverMode,
                 temperatureUnit = remoteProfile.temperatureUnit,
                 quietHoursStart = remoteProfile.quietHoursStart.toInt(),
@@ -255,6 +256,17 @@ class ControlViewModel(
                 notificationDeliveryMode = decryptedEnvelope?.notificationDeliveryMode ?: current.notificationDeliveryMode
             )
         }
+        val synced = prefsRepo.settingsFlow.first()
+        com.example.sync.AlertFatigueGovernor.refreshSnapshot(appContext, synced)
+        com.example.sync.TriGlobeMessagingService.syncTopicSubscriptions(appContext, synced)
+        AutoSyncWorker.schedule(
+            context = appContext,
+            intervalMinutes = synced.autoSyncIntervalMinutes,
+            enabled = synced.autoSyncEnabled,
+            batteryNotLow = synced.dataSaverMode,
+            replaceExisting = false
+        )
+        TriGlobeWidgetProvider.refreshAllWidgets(appContext)
     }
 
     fun syncPreferencesToCloudNow(onResult: ((Boolean) -> Unit)? = null) {

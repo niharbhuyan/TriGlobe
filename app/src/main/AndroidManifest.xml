@@ -73,6 +73,44 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/triglobe_widget_info" />
         </receiver>
+        <receiver
+            android:name=".widget.WorldClockStripWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_clock_strip_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_STRIP_TOGGLE_FORMAT" />
+                <action android:name="com.example.widget.ACTION_STRIP_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/world_clock_strip_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.SevereWeatherAqiWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_weather_aqi_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_WEATHER_AQI_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/weather_aqi_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.BreakingNewsTickerWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_ticker_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_TICKER_NEXT" />
+                <action android:name="com.example.widget.ACTION_TICKER_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/breaking_ticker_widget_info" />
+        </receiver>
         <service
             android:name=".sync.AutomatedDataSyncService"
             android:exported="false" />

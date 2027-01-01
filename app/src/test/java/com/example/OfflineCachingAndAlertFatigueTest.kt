@@ -436,8 +436,54 @@ class OfflineCachingAndAlertFatigueTest {
                 watchedCountries = listOf("US", "JP")
             )
             assertTrue(topics.contains("triglobe_weather_GB"))
+            assertTrue(topics.contains("triglobe_urgent_GB"))
             assertTrue(topics.contains("triglobe_breaking_GB"))
             assertTrue(topics.contains("triglobe_weather_US"))
+            assertTrue(topics.contains("triglobe_urgent_US"))
+
+            // Verify urgent update FCM payload persists offline and posts on CHANNEL_URGENT_UPDATES even in CRITICAL_ONLY mode
+            prefsRepo.updateSettings {
+                it.copy(
+                    urgentUpdatesAlerts = true,
+                    notificationDeliveryMode = "CRITICAL_ONLY",
+                    quietHoursStart = 0,
+                    quietHoursEnd = 23
+                )
+            }
+            val urgentDelivered = TriGlobeMessagingService.handlePushPayload(
+                context = context,
+                data = mapOf(
+                    "type" to "urgent_update",
+                    "countryCode" to "GB",
+                    "articleId" to "fcm_gb_urgent_902",
+                    "title" to "Urgent Rail Corridor Closure",
+                    "body" to "Emergency engineering halt affecting commuter routes.",
+                    "severity" to "CRITICAL"
+                )
+            )
+            assertTrue(urgentDelivered)
+            val cachedUrgent = MeridianDatabase.getInstance(context)
+                .worldNewsDao()
+                .getArticleById("fcm_gb_urgent_902")
+            assertNotNull(cachedUrgent)
+            assertTrue(cachedUrgent!!.tagsCsv.contains("UrgentUpdate"))
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val shadowNm = Shadows.shadowOf(nm)
+            assertTrue(shadowNm.allNotifications.any {
+                it.channelId == AlertNotificationManager.CHANNEL_URGENT_UPDATES
+            })
+
+            // Verify urgentUpdatesAlerts round-trips through cross-device encrypted profile envelope
+            val updatedLocal = prefsRepo.settingsFlow.first().copy(urgentUpdatesAlerts = false)
+            val updatedBlob = CloudVaultCrypto.encryptUserSettingsEnvelope(
+                userId = "uid_fcm_test",
+                settings = updatedLocal,
+                displayName = "Push Tester",
+                email = "push@triglobe.app"
+            )
+            val decryptedUpdated = CloudVaultCrypto.decryptUserSettingsEnvelope("uid_fcm_test", updatedBlob)!!
+            assertFalse(decryptedUpdated.urgentUpdatesAlerts)
         } finally {
             prefsRepo.updateSettings { originalSettings }
         }
@@ -540,5 +586,114 @@ class OfflineCachingAndAlertFatigueTest {
         composeTestRule.onNodeWithTag("reader_offline_status_pill").assertIsDisplayed()
         composeTestRule.onNodeWithText("OFFLINE PINNED • FULL TEXT").assertIsDisplayed()
         composeTestRule.onNodeWithText(sampleArticle.offlineBody).assertIsDisplayed()
+    }
+
+    @Test
+    fun `dispatchAlertsForIncomingNews routes urgent updates and breaking news without duplicate notifications`() {
+        val now = System.currentTimeMillis()
+        val settings = UserSettingsState(
+            preferredCountry = "US",
+            severeWeatherAlerts = true,
+            breakingNewsAlerts = true,
+            urgentUpdatesAlerts = true,
+            quietHoursStart = 0,
+            quietHoursEnd = 0,
+            maxAlertsPerDay = 10,
+            alertCooldownMinutes = 60,
+            notificationDeliveryMode = "INSTANT"
+        )
+        val urgentBreaking = CachedArticleEntity(
+            id = "art_urgent_1",
+            countryCode = "US",
+            title = "URGENT: Coastal Evacuation Order Issued",
+            summary = "Immediate evacuation advisory for low-lying zones.",
+            offlineBody = "Full emergency notice.",
+            category = "Urgent",
+            tagsCsv = "UrgentUpdate,Emergency,US",
+            imageUrl = null,
+            videoUrl = null,
+            sourceName = "Wire",
+            sourceUrl = null,
+            publishedAtMillis = now,
+            fetchedAtMillis = now,
+            breaking = true
+        )
+        val breakingStory = CachedArticleEntity(
+            id = "art_break_2",
+            countryCode = "US",
+            title = "Major Infrastructure Bill Passes Vote",
+            summary = "Senate clears funding package.",
+            offlineBody = "Full article.",
+            category = "Politics",
+            tagsCsv = "Breaking,US",
+            imageUrl = null,
+            videoUrl = null,
+            sourceName = "Wire",
+            sourceUrl = null,
+            publishedAtMillis = now,
+            fetchedAtMillis = now,
+            breaking = true
+        )
+
+        val dispatched = AlertNotificationManager.dispatchAlertsForIncomingNews(
+            context = context,
+            settings = settings,
+            countryName = "United States",
+            articles = listOf(urgentBreaking, breakingStory),
+            dedupePrefix = "unit_receipt",
+            nowMillis = now
+        )
+        assertEquals(2, dispatched)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notifications = Shadows.shadowOf(nm).allNotifications
+        assertTrue(notifications.any {
+            it.channelId == AlertNotificationManager.CHANNEL_URGENT_UPDATES &&
+                it.extras.getString("android.text")?.contains("Evacuation") == true
+        })
+        assertTrue(notifications.any {
+            it.channelId == AlertNotificationManager.CHANNEL_BREAKING &&
+                it.extras.getString("android.text")?.contains("Infrastructure") == true
+        })
+        // Urgent story must NOT be duplicated on the breaking channel
+        assertFalse(notifications.any {
+            it.channelId == AlertNotificationManager.CHANNEL_BREAKING &&
+                it.extras.getString("android.text")?.contains("Evacuation") == true
+        })
+    }
+
+    @Test
+    fun `interactive pillar bar switches smoothly between clock weather and news sections`() {
+        val selected = mutableListOf<com.example.ui.components.TriGlobePillar>()
+        var active by mutableStateOf(com.example.ui.components.TriGlobePillar.CLOCK)
+
+        composeTestRule.setContent {
+            MeridianPulseTheme {
+                com.example.ui.components.TriGlobePillarBar(
+                    liveTime = "09:42:10",
+                    tempDisplay = "21°C",
+                    storyCount = 14,
+                    regionLabel = "US",
+                    activePillar = active,
+                    onSelectPillar = { pillar ->
+                        selected.add(pillar)
+                        active = pillar
+                    }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("pillar_nav_weather").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("pillar_nav_news").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("pillar_nav_clock").assertIsDisplayed().performClick()
+
+        assertEquals(
+            listOf(
+                com.example.ui.components.TriGlobePillar.WEATHER,
+                com.example.ui.components.TriGlobePillar.NEWS,
+                com.example.ui.components.TriGlobePillar.CLOCK
+            ),
+            selected
+        )
     }
 }

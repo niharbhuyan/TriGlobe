@@ -611,11 +611,29 @@ private fun DashboardFeedColumn(
             // 1. Signature 3-Pillar Triad Bar + Quick Section-Jump Pills
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val activePillar by remember {
+                        derivedStateOf {
+                            when (listState.firstVisibleItemIndex) {
+                                in 0..4 -> com.example.ui.components.TriGlobePillar.CLOCK
+                                in 5..8 -> com.example.ui.components.TriGlobePillar.WEATHER
+                                else -> com.example.ui.components.TriGlobePillar.NEWS
+                            }
+                        }
+                    }
                     TriGlobePillarBar(
                         liveTime = liveTime,
                         tempDisplay = tempDisplay,
                         storyCount = articles.size,
-                        regionLabel = activeCountry.code
+                        regionLabel = activeCountry.code,
+                        activePillar = activePillar,
+                        onSelectPillar = { pillar ->
+                            val targetIdx = when (pillar) {
+                                com.example.ui.components.TriGlobePillar.CLOCK -> 4
+                                com.example.ui.components.TriGlobePillar.WEATHER -> 6
+                                com.example.ui.components.TriGlobePillar.NEWS -> 18
+                            }
+                            jumpScope.launch { listState.animateScrollToItem(targetIdx) }
+                        }
                     )
 
                     val autoUpdateHubState by com.example.sync.FeatureAutoUpdateOrchestrator.hubState.collectAsStateWithLifecycle()

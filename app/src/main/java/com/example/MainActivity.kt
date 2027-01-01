@@ -576,7 +576,7 @@ private fun MeridianMainShell(
                         allWeather = allWeather,
                         tempUnit = settings.temperatureUnit,
                         nowMillis = nowMillis,
-                        alertsEnabled = settings.severeWeatherAlerts || settings.breakingNewsAlerts,
+                        alertsEnabled = settings.severeWeatherAlerts || settings.breakingNewsAlerts || settings.urgentUpdatesAlerts,
                         maxAlertsPerDay = settings.maxAlertsPerDay,
                         onSelectCountry = { code ->
                             dashboardVm.selectCountry(code, settings)

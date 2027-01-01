@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
@@ -39,15 +40,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ArticleHighlight
 import com.example.data.local.CachedArticleEntity
+import com.example.data.local.FollowedEntityItem
+import com.example.data.local.FollowedEntityKind
 import com.example.ui.theme.MeridianEmeraldAccent
+import com.example.ui.theme.MeridianGoldAccent
 import com.example.util.WorldClockFormatter
 import java.util.concurrent.TimeUnit
 
 /**
- * Multi-country Story Timeline & "What Changed?" tracker.
- * Scans cached stories across all synced countries for each followed keyword and highlights
- * new developments from the past 24 hours without generating alert spam.
+ * Multi-country Story Timeline, Entity Follow Tracker (Topic / Person / Organization),
+ * and Reader Highlights Locker.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -57,11 +61,24 @@ fun StoryTimelineCard(
     onAddTopic: (String) -> Unit,
     onRemoveTopic: (String) -> Unit,
     onOpenArticle: (CachedArticleEntity) -> Unit,
+    followedEntities: List<FollowedEntityItem> = emptyList(),
+    highlights: List<ArticleHighlight> = emptyList(),
+    onAddEntity: (String, FollowedEntityKind) -> Unit = { name, _ -> onAddTopic(name) },
+    onRemoveEntity: (String) -> Unit = onRemoveTopic,
+    onRemoveHighlight: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedTopic by remember(followedTopics) {
-        mutableStateOf(followedTopics.firstOrNull().orEmpty())
+    val combinedNames = remember(followedTopics, followedEntities) {
+        if (followedEntities.isNotEmpty()) {
+            followedEntities
+        } else {
+            followedTopics.map { FollowedEntityItem(name = it, kind = FollowedEntityKind.TOPIC) }
+        }
     }
+    var selectedTopic by remember(combinedNames) {
+        mutableStateOf(combinedNames.firstOrNull()?.name.orEmpty())
+    }
+    var selectedKind by remember { mutableStateOf(FollowedEntityKind.TOPIC) }
     var newTopicInput by remember { mutableStateOf("") }
 
     val matchingArticles = remember(selectedTopic, allArticles) {
@@ -69,6 +86,7 @@ fun StoryTimelineCard(
         allArticles.filter { art ->
             art.title.contains(selectedTopic, ignoreCase = true) ||
                 art.summary.contains(selectedTopic, ignoreCase = true) ||
+                art.offlineBody.contains(selectedTopic, ignoreCase = true) ||
                 art.category.contains(selectedTopic, ignoreCase = true)
         }.sortedByDescending { it.publishedAtMillis }.take(8)
     }
@@ -101,12 +119,12 @@ fun StoryTimelineCard(
                 )
                 Column {
                     Text(
-                        text = "Story Timelines & What Changed?",
+                        text = "Story Timelines, Entities & Highlights",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Track developing stories across countries with 1 daily bundled update",
+                        text = "Track topics, people & organizations across borders + saved reader quotes",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -114,6 +132,22 @@ fun StoryTimelineCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FollowedEntityKind.entries.forEach { kind ->
+                    FilterChip(
+                        selected = selectedKind == kind,
+                        onClick = { selectedKind = kind },
+                        label = { Text(kind.label) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("timeline_entity_kind_${kind.name.lowercase()}")
+                    )
+                }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -123,7 +157,7 @@ fun StoryTimelineCard(
                 OutlinedTextField(
                     value = newTopicInput,
                     onValueChange = { newTopicInput = it },
-                    label = { Text("Follow topic (e.g. Election, AI, Storm)") },
+                    label = { Text("Follow ${selectedKind.label} (e.g. United Nations, Climate)") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)
@@ -133,7 +167,7 @@ fun StoryTimelineCard(
                     onClick = {
                         val clean = newTopicInput.trim()
                         if (clean.isNotEmpty()) {
-                            onAddTopic(clean)
+                            onAddEntity(clean, selectedKind)
                             selectedTopic = clean
                             newTopicInput = ""
                         }
@@ -144,35 +178,43 @@ fun StoryTimelineCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
-                        contentDescription = "Add followed story topic",
+                        contentDescription = "Add followed entity or topic",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
 
-            if (followedTopics.isNotEmpty()) {
+            if (combinedNames.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    followedTopics.forEach { topic ->
+                    combinedNames.forEach { entity ->
                         FilterChip(
-                            selected = topic.equals(selectedTopic, ignoreCase = true),
-                            onClick = { selectedTopic = topic },
-                            label = { Text(topic) },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Unfollow $topic",
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onRemoveTopic(topic) }
+                            selected = entity.name.equals(selectedTopic, ignoreCase = true),
+                            onClick = { selectedTopic = entity.name },
+                            label = {
+                                Text(
+                                    if (entity.kind == FollowedEntityKind.TOPIC) entity.name
+                                    else "${entity.kind.label}: ${entity.name}"
                                 )
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { onRemoveEntity(entity.name) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Unfollow ${entity.name}",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("timeline_topic_chip_${topic.lowercase().replace(" ", "_")}")
+                                .testTag("timeline_topic_chip_${entity.name.lowercase().replace(" ", "_")}")
                         )
                     }
                 }
@@ -188,9 +230,9 @@ fun StoryTimelineCard(
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         text = if (selectedTopic.isBlank()) {
-                            "Follow a topic above to generate a live timeline."
+                            "Follow a topic, person, or organization above."
                         } else {
-                            "What changed in the last 24h for \"$selectedTopic\""
+                            "Cross-border tracker for \"$selectedTopic\""
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -200,7 +242,7 @@ fun StoryTimelineCard(
                         text = if (matchingArticles.isEmpty()) {
                             "No cached matches yet. Auto-sync scans incoming world headlines continuously."
                         } else {
-                            "$last24hCount new update(s) • ${matchingArticles.size} total • Reported from: ${reportingCountries.joinToString(", ")}"
+                            "$last24hCount update(s) in 24h • ${matchingArticles.size} stories • Regions: ${reportingCountries.joinToString(", ")}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MeridianEmeraldAccent
@@ -246,6 +288,76 @@ fun StoryTimelineCard(
                     }
                     if (idx < minOf(3, matchingArticles.lastIndex)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                    }
+                }
+            }
+
+            if (highlights.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FormatQuote,
+                        contentDescription = null,
+                        tint = MeridianGoldAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Saved Reader Highlights (${highlights.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MeridianGoldAccent
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    highlights.take(3).forEach { hl ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MeridianGoldAccent.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, MeridianGoldAccent.copy(alpha = 0.30f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("saved_highlight_card_${hl.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "\"${hl.quoteText}\"",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${hl.countryCode} • ${hl.articleTitle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveHighlight(hl.id) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Remove highlight",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

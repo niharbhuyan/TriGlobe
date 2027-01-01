@@ -490,6 +490,24 @@ fun SettingsScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
                         SettingsSwitchItem(
+                            title = stringResource(R.string.settings_urgent_updates_title),
+                            subtitle = stringResource(R.string.settings_urgent_updates_subtitle),
+                            checked = settings.urgentUpdatesAlerts,
+                            switchTestTag = "settings_toggle_urgent_updates",
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    runWithNotificationPermission {
+                                        onUpdateSetting { it.copy(urgentUpdatesAlerts = true) }
+                                    }
+                                } else {
+                                    onUpdateSetting { it.copy(urgentUpdatesAlerts = false) }
+                                }
+                            }
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        SettingsSwitchItem(
                             title = stringResource(R.string.settings_fx_alerts_title),
                             subtitle = stringResource(R.string.settings_fx_alerts_subtitle),
                             checked = settings.fxAlertsEnabled,

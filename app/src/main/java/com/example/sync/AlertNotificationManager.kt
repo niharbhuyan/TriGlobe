@@ -13,13 +13,16 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.local.CachedArticleEntity
 import com.example.data.local.UserSettingsState
 import java.util.Calendar
+import java.util.Locale
 
 object AlertNotificationManager {
 
     const val CHANNEL_WEATHER = "severe_weather_alerts"
     const val CHANNEL_BREAKING = "breaking_news_alerts"
+    const val CHANNEL_URGENT_UPDATES = "urgent_updates_alerts"
     const val CHANNEL_FX_ALERTS = "fx_rate_alerts"
     const val CHANNEL_TRAVEL_REMINDERS = "travel_prep_reminders"
     const val CHANNEL_ALERT_DIGEST = "smart_alert_digest"
@@ -62,8 +65,16 @@ object AlertNotificationManager {
             ).apply {
                 description = "Calm bundled summaries of queued alerts to prevent notification fatigue."
             }
+            val urgentChannel = NotificationChannel(
+                CHANNEL_URGENT_UPDATES,
+                "Urgent Updates",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Time-sensitive regional advisories, safety notices, and urgent global updates."
+            }
             nm.createNotificationChannel(weatherChannel)
             nm.createNotificationChannel(newsChannel)
+            nm.createNotificationChannel(urgentChannel)
             nm.createNotificationChannel(fxChannel)
             nm.createNotificationChannel(travelChannel)
             nm.createNotificationChannel(digestChannel)
@@ -161,6 +172,100 @@ object AlertNotificationManager {
         if (!decision.allowedImmediate) return false
         val notifId = 4200 + ((decision.dedupeKey.hashCode() and 0x7F))
         return notifyInternal(context, CHANNEL_BREAKING, notifId, title, body, false)
+    }
+
+    fun postUrgentUpdateAlert(
+        context: Context,
+        settings: UserSettingsState,
+        title: String,
+        body: String,
+        bypassQuietHours: Boolean = false,
+        severity: String = "CRITICAL",
+        dedupeKey: String? = null,
+        bypassFatigueGuard: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        val parsedSeverity = AlertSeverity.fromString(severity)
+        val decision = AlertFatigueGovernor.evaluateAndRecord(
+            context = context,
+            settings = settings,
+            category = AlertCategory.URGENT_UPDATE,
+            severity = parsedSeverity,
+            title = title,
+            body = body,
+            dedupeKey = dedupeKey,
+            bypassQuietHours = bypassQuietHours,
+            bypassFatigueGuard = bypassFatigueGuard,
+            nowMillis = nowMillis
+        )
+        if (!decision.allowedImmediate) return false
+        val notifId = 4250 + ((decision.dedupeKey.hashCode() and 0x2F))
+        return notifyInternal(
+            context = context,
+            channelId = CHANNEL_URGENT_UPDATES,
+            notificationId = notifId,
+            title = title,
+            body = body,
+            highPriority = true
+        )
+    }
+
+    /**
+     * Classifies incoming world news stories immediately upon receipt and dispatches
+     * urgent updates on [CHANNEL_URGENT_UPDATES] and breaking headlines on [CHANNEL_BREAKING]
+     * without double-notifying the same article ID.
+     */
+    fun dispatchAlertsForIncomingNews(
+        context: Context,
+        settings: UserSettingsState,
+        countryName: String,
+        articles: List<CachedArticleEntity>,
+        dedupePrefix: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (articles.isEmpty()) return 0
+        var dispatched = 0
+        val urgentStory = articles.firstOrNull { isUrgentArticle(it) }
+        if (urgentStory != null) {
+            val sent = postUrgentUpdateAlert(
+                context = context,
+                settings = settings,
+                title = "Urgent Update • $countryName",
+                body = urgentStory.title,
+                bypassQuietHours = true,
+                severity = "CRITICAL",
+                dedupeKey = "${dedupePrefix}_urgent_${urgentStory.id}",
+                nowMillis = nowMillis
+            )
+            if (sent) dispatched++
+        }
+        val breakingStory = articles.firstOrNull {
+            it.breaking && it.id != urgentStory?.id
+        }
+        if (breakingStory != null) {
+            val sent = postBreakingNewsAlert(
+                context = context,
+                settings = settings,
+                title = "Breaking • $countryName",
+                body = breakingStory.title,
+                dedupeKey = "${dedupePrefix}_breaking_${breakingStory.id}",
+                nowMillis = nowMillis
+            )
+            if (sent) dispatched++
+        }
+        return dispatched
+    }
+
+    fun isUrgentArticle(article: CachedArticleEntity): Boolean {
+        if (article.category.equals("Urgent", ignoreCase = true)) return true
+        val tagsLower = article.tagsCsv.lowercase(Locale.US)
+        if (tagsLower.contains("urgentupdate") || tagsLower.contains("emergency")) return true
+        val titleLower = article.title.lowercase(Locale.US)
+        return titleLower.startsWith("urgent:") ||
+            titleLower.startsWith("emergency:") ||
+            titleLower.contains("evacuation order") ||
+            titleLower.contains("state of emergency")
     }
 
     fun postBundledAlertDigest(

@@ -384,6 +384,7 @@ class DashboardViewModel(
         seedDefaultClocksIfNeeded()
         observePendingOutboxCount()
         observeConnectivityAndReconcile()
+        observeLiveBackgroundReceipts()
         startAdaptiveForegroundSyncLoop()
         startAutoArticleBulletSummarizer()
         refreshOfflineCacheDiagnostics()
@@ -462,6 +463,42 @@ class DashboardViewModel(
             outboxManager.observePendingCount(currentUserId).collect { pendingCount ->
                 _syncSnapshot.update { current ->
                     current.copy(pendingMutationsCount = pendingCount)
+                }
+            }
+        }
+    }
+
+    private fun observeLiveBackgroundReceipts() {
+        viewModelScope.launch {
+            com.example.sync.AutomatedSyncServiceHub.cacheEngine.receiptEvents.collect { event ->
+                if (!event.countryCode.equals(_filterState.value.selectedCountryCode, ignoreCase = true)) {
+                    return@collect
+                }
+                if (event.domain == SyncDataDomain.WORLD_CLOCK &&
+                    event.resolutionMode == com.example.sync.CacheResolutionMode.LIVE_IMMEDIATE_RECEIPT
+                ) {
+                    val zoneId = CountryCatalog.byCode(event.countryCode).zoneId
+                    val latestClock = clockApi.loadCachedSnapshotForZone(zoneId)
+                    if (latestClock.syncedAtMillis > 0L) {
+                        _clockDriftMillis.value = latestClock.clockDriftMillis
+                        _syncSnapshot.update { cur ->
+                            cur.copy(
+                                clockDriftMillis = latestClock.clockDriftMillis,
+                                clockProviderName = latestClock.providerName,
+                                clockLastSyncedMillis = maxOf(cur.clockLastSyncedMillis, latestClock.syncedAtMillis)
+                            )
+                        }
+                    }
+                }
+                if (event.resolutionMode == com.example.sync.CacheResolutionMode.LIVE_IMMEDIATE_RECEIPT ||
+                    event.resolutionMode == com.example.sync.CacheResolutionMode.CONDITIONAL_304_REVALIDATED
+                ) {
+                    _syncSnapshot.update { cur ->
+                        cur.copy(
+                            lastSuccessfulSyncMillis = maxOf(cur.lastSuccessfulSyncMillis, event.receivedAtMillis),
+                            status = SyncConsistencyStatus.LIVE_CONSISTENT
+                        )
+                    }
                 }
             }
         }
@@ -1190,15 +1227,13 @@ class DashboardViewModel(
                     }
                 },
                 onNewsReceived = { merged ->
-                    merged.firstOrNull { it.breaking }?.let { breaking ->
-                        AlertNotificationManager.postBreakingNewsAlert(
-                            context = appContext,
-                            settings = settings,
-                            title = "Breaking • ${country.name}",
-                            body = breaking.title,
-                            dedupeKey = "dash_breaking_${breaking.id}"
-                        )
-                    }
+                    AlertNotificationManager.dispatchAlertsForIncomingNews(
+                        context = appContext,
+                        settings = settings,
+                        countryName = country.name,
+                        articles = merged,
+                        dedupePrefix = "dash"
+                    )
                 }
             )
 

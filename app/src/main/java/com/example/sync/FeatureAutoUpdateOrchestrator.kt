@@ -38,7 +38,9 @@ enum class AutoUpdateModuleId(val label: String, val shortLabel: String) {
     TIMELINES("Story Timelines", "Timelines"),
     HAZARDS("Quakes, Smoke & AQI", "Hazards"),
     POCKET_CARDS("Country Pocket Cards", "Pocket"),
-    WATCH_GLANCE("Watch Tile & Glance", "Watch")
+    WATCH_GLANCE("Watch Tile & Glance", "Watch"),
+    PREFLIGHT("Pre-Flight Swing & Prefetch", "PreFlight"),
+    SAFETY_RELAY("Offline Safety Relay", "Relay")
 }
 
 enum class ModuleSyncState(val label: String) {
@@ -165,7 +167,9 @@ object FeatureAutoUpdateOrchestrator {
             AutoUpdateModuleId.TIMELINES,
             AutoUpdateModuleId.HAZARDS,
             AutoUpdateModuleId.POCKET_CARDS,
-            AutoUpdateModuleId.WATCH_GLANCE
+            AutoUpdateModuleId.WATCH_GLANCE,
+            AutoUpdateModuleId.PREFLIGHT,
+            AutoUpdateModuleId.SAFETY_RELAY
         )
         _hubState.update { current ->
             val updated = current.modules.toMutableMap()
@@ -411,7 +415,7 @@ object FeatureAutoUpdateOrchestrator {
             }
         }.onFailure { if (it is CancellationException) throw it }
 
-        // 2. Offline Morning Audio Digest
+        // 2. Offline Morning Audio Digest + Scheduled Commute Prepare
         runCatching {
             val (script, summary, segments) = com.example.data.local.NewFeaturesRepository.buildMorningDigestScript(
                 countries = targetCountries,
@@ -420,17 +424,42 @@ object FeatureAutoUpdateOrchestrator {
                 tempUnit = settings.temperatureUnit
             )
             suiteRepo.saveAudioDigest(script, summary, segments, now)
-            recordModuleStatus(AutoUpdateModuleId.AUDIO_DIGEST, ModuleSyncState.LIVE, "$segments regions cached for TTS")
+            val digestState = currentSuite.audioDigest
+            val dayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+            if (digestState.scheduledEnabled && digestState.lastScheduledDayKey != dayKey) {
+                val localCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(activeCountry.zoneId)).apply {
+                    timeInMillis = now
+                }
+                val nowMins = localCal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + localCal.get(java.util.Calendar.MINUTE)
+                val targetMins = digestState.scheduledHour * 60 + digestState.scheduledMinute
+                if (kotlin.math.abs(nowMins - targetMins) <= 45) {
+                    AlertNotificationManager.postTravelReminderAlert(
+                        context = appCtx,
+                        title = "Morning Commute Briefing Ready ($segments regions)",
+                        body = "Compiled offline for ${digestState.countriesSummary.ifBlank { activeCountry.name }}. Tap to listen hands-free.",
+                        notificationId = 4465
+                    )
+                    suiteRepo.markAudioSchedulePreparedForDay(dayKey)
+                }
+            }
+            val schedTag = if (digestState.scheduledEnabled) {
+                String.format(java.util.Locale.US, " • Sched %02d:%02d", digestState.scheduledHour, digestState.scheduledMinute)
+            } else ""
+            recordModuleStatus(AutoUpdateModuleId.AUDIO_DIGEST, ModuleSyncState.LIVE, "$segments regions cached for TTS$schedTag")
         }.onFailure { if (it is CancellationException) throw it }
 
-        // 3. Story Timelines 24h delta + 1 bundled daily notification
+        // 3. Story Timelines & Entity Follow Tracker (24h delta + 1 bundled daily notification)
         runCatching {
             val dayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
             val cutoff = now - java.util.concurrent.TimeUnit.HOURS.toMillis(24)
-            val topicUpdates = currentSuite.followedTopics.mapNotNull { topic ->
+            val allTrackedNames = (currentSuite.followedTopics + currentSuite.followedEntities.map { it.name })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+            val topicUpdates = allTrackedNames.mapNotNull { topic ->
                 val count = allArticles.count { art ->
                     art.publishedAtMillis >= cutoff && (
-                        art.title.contains(topic, true) || art.summary.contains(topic, true)
+                        art.title.contains(topic, true) || art.summary.contains(topic, true) || art.offlineBody.contains(topic, true)
                         )
                 }
                 if (count > 0) "$topic ($count)" else null
@@ -439,8 +468,8 @@ object FeatureAutoUpdateOrchestrator {
                 AlertNotificationManager.postBreakingNewsAlert(
                     context = appCtx,
                     settings = settings,
-                    title = "Daily Story Timeline Update",
-                    body = "New in last 24h: ${topicUpdates.joinToString(", ")}",
+                    title = "Daily Story & Entity Digest",
+                    body = "Updated across regions (24h): ${topicUpdates.take(4).joinToString(", ")}",
                     dedupeKey = "timeline_digest_$dayKey"
                 )
                 suiteRepo.markTimelineNotifiedForDay(dayKey)
@@ -448,7 +477,7 @@ object FeatureAutoUpdateOrchestrator {
             recordModuleStatus(
                 AutoUpdateModuleId.TIMELINES,
                 ModuleSyncState.LIVE,
-                "${currentSuite.followedTopics.size} tracked • ${topicUpdates.size} updated today"
+                "${allTrackedNames.size} entities/topics • ${currentSuite.highlights.size} highlights"
             )
         }.onFailure { if (it is CancellationException) throw it }
 
@@ -472,7 +501,7 @@ object FeatureAutoUpdateOrchestrator {
             )
         }.onFailure { if (it is CancellationException) throw it }
 
-        // 5. Watch Tile & Lock-Screen Live Glance sync
+        // 5. Watch Tile & Lock-Screen Live Glance + DST Transition Watch
         runCatching {
             val activeW = weatherByCode[activeCountry.code]
             val (activeClock, _, _) = com.example.util.WorldClockFormatter.formatClock(activeCountry.zoneId, now)
@@ -499,6 +528,163 @@ object FeatureAutoUpdateOrchestrator {
                 body = bodyLine
             )
             recordModuleStatus(AutoUpdateModuleId.WATCH_GLANCE, ModuleSyncState.LIVE, summary)
+
+            val clockCities = (listOf(activeCountry) + pinnedClocks.map { CountryCatalog.byCode(it.countryCode) }).distinctBy { it.zoneId }
+            val dstWarnings = com.example.util.MeetingIcsAndDstHelper.inspectUpcomingDstShifts(
+                cities = clockCities,
+                referenceEpochMillis = now,
+                daysAhead = 7
+            )
+            val clockDetail = if (dstWarnings.isNotEmpty()) {
+                dstWarnings.first().warningMessage
+            } else {
+                "${clockCities.size} world zones DST-synced"
+            }
+            recordModuleStatus(AutoUpdateModuleId.CLOCKS, ModuleSyncState.LIVE, clockDetail)
+            if (dstWarnings.isNotEmpty() && dstWarnings.first().daysUntilTransition <= 3 && settings.travelRemindersEnabled) {
+                val soon = dstWarnings.first()
+                AlertNotificationManager.postTravelReminderAlert(
+                    context = appCtx,
+                    title = "Upcoming Clock Shift (${soon.daysUntilTransition}d)",
+                    body = "${soon.warningMessage}. Check Meeting Overlap Planner for adjusted call windows.",
+                    notificationId = 4470 + (soon.zoneId.hashCode() and 0x1F)
+                )
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 6. Pre-Flight Forecast Swing Alerts & Auto-Prefetch
+        runCatching {
+            val dao = db.meridianDao()
+            val expRepo = com.example.data.local.TravelExperienceRepository(appCtx)
+            val upcomingTrips = expRepo.tripCountdownsFlow.first().filter { it.daysRemaining(now) <= 7 }
+            val weatherApi = com.example.data.remote.WeatherApiService()
+            val newsApi = com.example.data.remote.WorldNewsRemoteSource()
+            val bandwidthTier = com.example.data.remote.LowBandwidthHttpClient.evaluateBandwidthTier(appCtx, settings.dataSaverMode)
+            var swingAlertsTriggered = 0
+            upcomingTrips.take(3).forEach { trip ->
+                val destCountry = CountryCatalog.byCode(trip.countryCode)
+                var destWeather = dao.getWeatherSync(destCountry.code)
+                if (destWeather == null || (now - destWeather.fetchedAtMillis) > 900_000L) {
+                    val outcome = weatherApi.fetchLiveWeatherAdaptive(destCountry, bandwidthTier)
+                    if (outcome is com.example.data.remote.WeatherFetchOutcome.Updated) {
+                        destWeather = outcome.weather
+                        dao.upsertWeather(outcome.weather)
+                        anyLive = true
+                    }
+                }
+                val prevSwing = currentSuite.preFlightSwings.firstOrNull { it.tripId == trip.id }
+                val latestTempC = destWeather?.tempCelsius ?: prevSwing?.latestTempC ?: 20.0
+                val baselineTempC = prevSwing?.baselineTempC ?: latestTempC
+                val deltaC = latestTempC - baselineTempC
+                val condLabel = destWeather?.conditionLabel ?: "Forecast cached"
+                val severeTitle = destWeather?.severeAlertTitle.orEmpty()
+                val stormRisk = severeTitle.isNotBlank() ||
+                    condLabel.contains("storm", true) ||
+                    condLabel.contains("heavy", true) ||
+                    condLabel.contains("snow", true)
+                val significantTempSwing = kotlin.math.abs(deltaC) >= 5.0
+                val daysLeft = trip.daysRemaining(now)
+                val shouldPrefetch = daysLeft <= 2 || significantTempSwing || stormRisk || prevSwing == null
+
+                var cachedCount = dao.getArticlesByCountrySync(destCountry.code).size
+                var pocketCached = currentSuite.savedPocketCards.any { it.countryCode.equals(destCountry.code, true) }
+                if (shouldPrefetch) {
+                    newsApi.fetchCountryNews(
+                        country = destCountry,
+                        category = "All",
+                        dataSaverMode = settings.dataSaverMode,
+                        languageCode = settings.languageCode
+                    ).onSuccess { fetched ->
+                        if (fetched.isNotEmpty()) {
+                            dao.upsertArticles(fetched)
+                            cachedCount = fetched.size
+                        }
+                    }
+                    val topHeadline = dao.getArticlesByCountrySync(destCountry.code).firstOrNull()?.title
+                        ?: "Destination travel & weather brief cached"
+                    val weatherLine = destWeather?.let {
+                        "${com.example.util.WorldClockFormatter.formatTemperature(it.tempCelsius, settings.temperatureUnit)} ${it.conditionLabel}"
+                    } ?: "Offline weather pending"
+                    suiteRepo.upsertSavedPocketCard(
+                        com.example.data.local.SavedPocketCardSnapshot(
+                            countryCode = destCountry.code,
+                            countryName = destCountry.name,
+                            weatherLine = weatherLine,
+                            topHeadline = topHeadline,
+                            savedAtMillis = now
+                        )
+                    )
+                    pocketCached = true
+                    if (!trip.offlinePackChecked && daysLeft <= 2) {
+                        expRepo.toggleTripChecklist(trip.id, "offline")
+                    }
+                }
+
+                val swingSummary = when {
+                    severeTitle.isNotBlank() -> "Weather alert in ${destCountry.capitalCity}: $severeTitle"
+                    significantTempSwing -> {
+                        val sign = if (deltaC > 0) "+" else ""
+                        String.format(java.util.Locale.US, "Forecast shifted %s%.0f°C in %s (%s)", sign, deltaC, destCountry.capitalCity, condLabel)
+                    }
+                    stormRisk -> "Rain/storm risk in ${destCountry.capitalCity} ($condLabel)"
+                    daysLeft <= 2 -> "Departure in ${daysLeft}d — offline bundle synced (${cachedCount} stories)"
+                    else -> "Forecast steady in ${destCountry.capitalCity} ($condLabel)"
+                }
+
+                if ((significantTempSwing || stormRisk) && settings.travelRemindersEnabled) {
+                    swingAlertsTriggered++
+                    AlertNotificationManager.postTravelReminderAlert(
+                        context = appCtx,
+                        title = "Pre-Flight Weather Swing • ${destCountry.flagEmoji} ${trip.title}",
+                        body = "$swingSummary. Offline pocket card & $cachedCount stories auto-cached.",
+                        notificationId = 4480 + (trip.id.hashCode() and 0x1F)
+                    )
+                }
+
+                suiteRepo.upsertPreFlightSwingSnapshot(
+                    com.example.data.local.PreFlightSwingSnapshot(
+                        tripId = trip.id,
+                        tripTitle = trip.title,
+                        countryCode = destCountry.code,
+                        baselineTempC = baselineTempC,
+                        latestTempC = latestTempC,
+                        tempDeltaC = deltaC,
+                        conditionLabel = condLabel,
+                        swingSummary = swingSummary,
+                        hasForecastSwingAlert = significantTempSwing || stormRisk,
+                        prefetchedAtMillis = now,
+                        articlesCachedCount = cachedCount,
+                        weatherCached = destWeather != null,
+                        pocketCardCached = pocketCached
+                    )
+                )
+            }
+            recordModuleStatus(
+                AutoUpdateModuleId.PREFLIGHT,
+                ModuleSyncState.LIVE,
+                if (upcomingTrips.isEmpty()) "Monitoring trip countdowns" else "${upcomingTrips.size} trips guarded • $swingAlertsTriggered swings"
+            )
+        }.onFailure { if (it is CancellationException) throw it }
+
+        // 7. Arm SHA-256 Offline Safety Relay Packet automatically
+        runCatching {
+            val activeW = weatherByCode[activeCountry.code]
+            val refreshedHazards = runCatching { suiteRepo.stateFlow.first().hazardSnapshot }.getOrDefault(currentSuite.hazardSnapshot)
+            val topStoryTitle = allArticles.firstOrNull { it.countryCode.equals(activeCountry.code, true) }?.title
+            val (packet, rawPayload) = com.example.util.OfflineSafetyRelayCodec.buildSignedPacket(
+                country = activeCountry,
+                weather = activeW,
+                hazardSnapshot = refreshedHazards,
+                topHeadline = topStoryTitle,
+                tempUnit = settings.temperatureUnit,
+                nowMillis = now
+            )
+            suiteRepo.saveArmedSafetyPacket(rawPayload, packet.checksum, now)
+            recordModuleStatus(
+                AutoUpdateModuleId.SAFETY_RELAY,
+                ModuleSyncState.LIVE,
+                "Packet ${packet.countryCode} #${packet.checksum} armed offline"
+            )
         }.onFailure { if (it is CancellationException) throw it }
 
         anyLive

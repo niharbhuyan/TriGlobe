@@ -90,8 +90,10 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
             val severity = data["severity"]?.trim()?.uppercase(Locale.US) ?: "ADVISORY"
             val title = data["title"]?.takeIf { it.isNotBlank() }
                 ?: notificationTitle?.takeIf { it.isNotBlank() }
-                ?: if (rawType.contains("weather")) {
+                ?: if (rawType.contains("weather") || rawType.contains("storm")) {
                     "Severe Weather • ${country.capitalCity}"
+                } else if (rawType.contains("urgent") || rawType.contains("emergency") || rawType.contains("critical")) {
+                    "Urgent Update • ${country.name}"
                 } else {
                     "Breaking • ${country.name}"
                 }
@@ -112,6 +114,9 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
             )
 
             val isWeatherAlert = rawType.contains("weather") || rawType.contains("storm")
+            val isUrgentUpdate = !isWeatherAlert && (
+                rawType.contains("urgent") || rawType.contains("emergency") || rawType.contains("critical")
+            )
 
             if (isWeatherAlert) {
                 // Persist pushed severe alert onto local Room weather snapshot for offline visibility
@@ -150,19 +155,25 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
                     nowMillis = nowMillis
                 )
             } else {
-                // Persist pushed breaking headline into Room immediately for offline reading
+                // Persist pushed breaking headline or urgent update into Room immediately for offline reading
                 val articleId = data["articleId"]?.takeIf { it.isNotBlank() }
                     ?: "push_${country.code.lowercase(Locale.US)}_${Math.abs(title.hashCode())}"
                 val offlineBody = data["offlineBody"]?.takeIf { it.isNotBlank() }
                     ?: "$body\n\nCached automatically via TriGlobe real-time push service for instant offline reading."
+                val tagsCsv = if (isUrgentUpdate) {
+                    "UrgentUpdate,PushAlert,${country.code}"
+                } else {
+                    "Breaking,PushAlert,${country.code}"
+                }
                 val article = CachedArticleEntity(
                     id = articleId,
                     countryCode = country.code,
                     title = title,
                     summary = body,
                     offlineBody = offlineBody,
-                    category = data["category"]?.ifBlank { "World" } ?: "World",
-                    tagsCsv = "Breaking,PushAlert,${country.code}",
+                    category = data["category"]?.ifBlank { if (isUrgentUpdate) "Urgent" else "World" }
+                        ?: if (isUrgentUpdate) "Urgent" else "World",
+                    tagsCsv = tagsCsv,
                     imageUrl = data["imageUrl"]?.takeIf { it.isNotBlank() },
                     videoUrl = null,
                     sourceName = data["sourceName"]?.ifBlank { "TriGlobe Push Wire" } ?: "TriGlobe Push Wire",
@@ -173,16 +184,29 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
                 )
                 offlineRepo.cacheWorldNews(listOf(article))
 
-                return AlertNotificationManager.postBreakingNewsAlert(
-                    context = context,
-                    settings = settings,
-                    title = title,
-                    body = body,
-                    bypassQuietHours = false,
-                    severity = severity,
-                    dedupeKey = dedupeKey,
-                    nowMillis = nowMillis
-                )
+                return if (isUrgentUpdate) {
+                    AlertNotificationManager.postUrgentUpdateAlert(
+                        context = context,
+                        settings = settings,
+                        title = title,
+                        body = body,
+                        bypassQuietHours = severity == "CRITICAL",
+                        severity = severity,
+                        dedupeKey = dedupeKey,
+                        nowMillis = nowMillis
+                    )
+                } else {
+                    AlertNotificationManager.postBreakingNewsAlert(
+                        context = context,
+                        settings = settings,
+                        title = title,
+                        body = body,
+                        bypassQuietHours = false,
+                        severity = severity,
+                        dedupeKey = dedupeKey,
+                        nowMillis = nowMillis
+                    )
+                }
             }
         }
 
@@ -200,6 +224,9 @@ class TriGlobeMessagingService : FirebaseMessagingService() {
             regions.forEach { cc ->
                 if (settings.severeWeatherAlerts) {
                     topics.add("triglobe_weather_$cc")
+                }
+                if (settings.urgentUpdatesAlerts) {
+                    topics.add("triglobe_urgent_$cc")
                 }
                 if (settings.breakingNewsAlerts && settings.notificationDeliveryMode != "CRITICAL_ONLY") {
                     topics.add("triglobe_breaking_$cc")

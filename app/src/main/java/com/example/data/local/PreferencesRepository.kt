@@ -32,6 +32,7 @@ data class UserSettingsState(
     val biometricLockEnabled: Boolean = false,
     val severeWeatherAlerts: Boolean = true,
     val breakingNewsAlerts: Boolean = true,
+    val urgentUpdatesAlerts: Boolean = true,
     val dataSaverMode: Boolean = false,
     val temperatureUnit: String = "C",
     val quietHoursStart: Int = 22,
@@ -75,6 +76,7 @@ class PreferencesRepository(private val context: Context) {
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock_enabled")
         val SEVERE_WEATHER_ALERTS = booleanPreferencesKey("severe_weather_alerts")
         val BREAKING_NEWS_ALERTS = booleanPreferencesKey("breaking_news_alerts")
+        val URGENT_UPDATES_ALERTS = booleanPreferencesKey("urgent_updates_alerts")
         val DATA_SAVER = booleanPreferencesKey("data_saver_mode")
         val TEMPERATURE_UNIT = stringPreferencesKey("temperature_unit")
         val QUIET_START = intPreferencesKey("quiet_hours_start")
@@ -117,6 +119,7 @@ class PreferencesRepository(private val context: Context) {
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             severeWeatherAlerts = prefs[Keys.SEVERE_WEATHER_ALERTS] ?: true,
             breakingNewsAlerts = prefs[Keys.BREAKING_NEWS_ALERTS] ?: true,
+            urgentUpdatesAlerts = prefs[Keys.URGENT_UPDATES_ALERTS] ?: true,
             dataSaverMode = prefs[Keys.DATA_SAVER] ?: false,
             temperatureUnit = prefs[Keys.TEMPERATURE_UNIT] ?: "C",
             quietHoursStart = prefs[Keys.QUIET_START] ?: 22,
@@ -165,6 +168,7 @@ class PreferencesRepository(private val context: Context) {
                     biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
                     severeWeatherAlerts = prefs[Keys.SEVERE_WEATHER_ALERTS] ?: true,
                     breakingNewsAlerts = prefs[Keys.BREAKING_NEWS_ALERTS] ?: true,
+                    urgentUpdatesAlerts = prefs[Keys.URGENT_UPDATES_ALERTS] ?: true,
                     dataSaverMode = prefs[Keys.DATA_SAVER] ?: false,
                     temperatureUnit = prefs[Keys.TEMPERATURE_UNIT] ?: "C",
                     quietHoursStart = prefs[Keys.QUIET_START] ?: 22,
@@ -214,6 +218,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BIOMETRIC_LOCK] = updated.biometricLockEnabled
             prefs[Keys.SEVERE_WEATHER_ALERTS] = updated.severeWeatherAlerts
             prefs[Keys.BREAKING_NEWS_ALERTS] = updated.breakingNewsAlerts
+            prefs[Keys.URGENT_UPDATES_ALERTS] = updated.urgentUpdatesAlerts
             prefs[Keys.DATA_SAVER] = updated.dataSaverMode
             prefs[Keys.TEMPERATURE_UNIT] = updated.temperatureUnit
             prefs[Keys.QUIET_START] = updated.quietHoursStart
@@ -269,6 +274,7 @@ class PreferencesRepository(private val context: Context) {
             put("biometricLockEnabled", state.biometricLockEnabled)
             put("severeWeatherAlerts", state.severeWeatherAlerts)
             put("breakingNewsAlerts", state.breakingNewsAlerts)
+            put("urgentUpdatesAlerts", state.urgentUpdatesAlerts)
             put("dataSaverMode", state.dataSaverMode)
             put("temperatureUnit", state.temperatureUnit)
             put("quietHoursStart", state.quietHoursStart)
@@ -305,6 +311,7 @@ class PreferencesRepository(private val context: Context) {
                 biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false),
                 severeWeatherAlerts = obj.optBoolean("severeWeatherAlerts", true),
                 breakingNewsAlerts = obj.optBoolean("breakingNewsAlerts", true),
+                urgentUpdatesAlerts = obj.optBoolean("urgentUpdatesAlerts", true),
                 dataSaverMode = obj.optBoolean("dataSaverMode", false),
                 temperatureUnit = obj.optString("temperatureUnit", "C").ifBlank { "C" },
                 quietHoursStart = obj.optInt("quietHoursStart", 22).coerceIn(0, 23),

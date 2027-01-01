@@ -117,14 +117,16 @@ class TriGlobeWidgetProvider : AppWidgetProvider() {
 
         fun refreshAllWidgets(context: Context) {
             runCatching {
-                val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
+                val appWidgetManager = AppWidgetManager.getInstance(context)
                 val component = ComponentName(context, TriGlobeWidgetProvider::class.java)
-                val ids = appWidgetManager.getAppWidgetIds(component)
-                if (ids.isEmpty()) return
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    updateWidgetsInternal(context, appWidgetManager, ids)
+                val ids = appWidgetManager?.getAppWidgetIds(component) ?: intArrayOf()
+                if (ids.isNotEmpty() && appWidgetManager != null) {
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        updateWidgetsInternal(context, appWidgetManager, ids)
+                    }
                 }
             }
+            TriGlobeSuiteWidgets.refreshAllSuiteWidgets(context)
         }
 
         /**

@@ -344,15 +344,13 @@ class AutomatedDataSyncService : Service() {
                     }
                 },
                 onNewsReceived = { mergedArticles ->
-                    mergedArticles.firstOrNull { it.breaking }?.let { breaking ->
-                        AlertNotificationManager.postBreakingNewsAlert(
-                            context = applicationContext,
-                            settings = settings,
-                            title = "Breaking • ${country.name}",
-                            body = breaking.title,
-                            dedupeKey = "svc_breaking_${breaking.id}"
-                        )
-                    }
+                    AlertNotificationManager.dispatchAlertsForIncomingNews(
+                        context = applicationContext,
+                        settings = settings,
+                        countryName = country.name,
+                        articles = mergedArticles,
+                        dedupePrefix = "svc"
+                    )
                 }
             )
 

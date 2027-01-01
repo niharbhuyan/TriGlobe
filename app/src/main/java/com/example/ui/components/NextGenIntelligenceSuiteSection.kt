@@ -35,9 +35,10 @@ import com.example.util.WorldClockFormatter
 import kotlinx.coroutines.launch
 
 /**
- * Adaptive Next-Gen Intelligence Suite section hosting all 5 new auto-updating modules:
- * Offline Morning Audio Digest, Story Timelines, Earthquake/Smoke/AQI Corridors,
- * Airplane-Mode Country Pocket Cards, and Watch Tile Preview & Live Glance.
+ * Adaptive Next-Gen Intelligence Suite section hosting all auto-updating modules:
+ * Scheduled Morning Audio Digest & Commute Queue, Story Timelines & Entity/Highlight Locker,
+ * Earthquake/Smoke/AQI Corridors, Airplane-Mode Country Pocket Cards, Pre-Flight Forecast Swing
+ * & Auto-Prefetch, Zero-Permission Offline Safety Relay, and Watch Tile Preview & Live Glance.
  *
  * Uses a single column on phones and a 2-column side-by-side split view on tablets/foldables.
  */
@@ -65,6 +66,19 @@ fun NextGenIntelligenceSuiteSection(
     val topHeadline = remember(allArticles, activeCountry.code) {
         allArticles.firstOrNull { it.countryCode.equals(activeCountry.code, true) }?.title
     }
+    val digestTargetCountries = remember(activeCountry.code, pinnedClocks) {
+        (listOf(activeCountry) + pinnedClocks.map { CountryCatalog.byCode(it.countryCode) })
+            .distinctBy { it.code }
+            .take(4)
+    }
+    val commuteTracks = remember(digestTargetCountries, weatherByCode, allArticles, settings.temperatureUnit) {
+        NewFeaturesRepository.buildMorningDigestTracks(
+            countries = digestTargetCountries,
+            weatherByCode = weatherByCode,
+            articles = allArticles,
+            tempUnit = settings.temperatureUnit
+        )
+    }
 
     val refreshSuite: () -> Unit = {
         scope.launch {
@@ -87,11 +101,8 @@ fun NextGenIntelligenceSuiteSection(
             digest = suiteState.audioDigest,
             onRefreshDigest = {
                 scope.launch {
-                    val targetCountries = (listOf(activeCountry) + pinnedClocks.map { CountryCatalog.byCode(it.countryCode) })
-                        .distinctBy { it.code }
-                        .take(4)
                     val (script, summary, segments) = NewFeaturesRepository.buildMorningDigestScript(
-                        countries = targetCountries,
+                        countries = digestTargetCountries,
                         weatherByCode = weatherByCode,
                         articles = allArticles,
                         tempUnit = settings.temperatureUnit
@@ -101,6 +112,13 @@ fun NextGenIntelligenceSuiteSection(
             },
             onUpdatePlaybackPrefs = { rate, sleep ->
                 scope.launch { suiteRepo.saveAudioPlaybackPrefs(rate, sleep) }
+            },
+            commuteTracks = commuteTracks,
+            languageCode = settings.languageCode,
+            onSaveSchedulePrefs = { enabled, hour, minute, commuteQueue ->
+                scope.launch {
+                    suiteRepo.saveAudioSchedulePrefs(enabled, hour, minute, commuteQueue)
+                }
             },
             modifier = mod
         )
@@ -119,6 +137,17 @@ fun NextGenIntelligenceSuiteSection(
                 }
             },
             onOpenArticle = onOpenArticle,
+            followedEntities = suiteState.followedEntities,
+            highlights = suiteState.highlights,
+            onAddEntity = { name, kind ->
+                scope.launch { suiteRepo.addFollowedEntity(name, kind) }
+            },
+            onRemoveEntity = { name ->
+                scope.launch { suiteRepo.removeFollowedEntity(name) }
+            },
+            onRemoveHighlight = { id ->
+                scope.launch { suiteRepo.removeArticleHighlight(id) }
+            },
             modifier = mod
         )
     }
@@ -163,6 +192,37 @@ fun NextGenIntelligenceSuiteSection(
             },
             onRemoveOffline = { code ->
                 scope.launch { suiteRepo.removeSavedPocketCard(code) }
+            },
+            onSelectCountry = onSelectCountry,
+            modifier = mod
+        )
+    }
+
+    val preFlightCard: @Composable (Modifier) -> Unit = { mod ->
+        PreFlightSwingAndPrefetchCard(
+            activeCountry = activeCountry,
+            swings = suiteState.preFlightSwings,
+            settings = settings,
+            onSelectCountry = onSelectCountry,
+            modifier = mod
+        )
+    }
+
+    val safetyRelayCard: @Composable (Modifier) -> Unit = { mod ->
+        OfflineSafetyRelayCard(
+            activeCountry = activeCountry,
+            activeWeather = activeWeather,
+            topHeadline = topHeadline,
+            suiteState = suiteState,
+            settings = settings,
+            onArmNow = { raw, chk ->
+                scope.launch { suiteRepo.saveArmedSafetyPacket(raw, chk) }
+            },
+            onRecordTransfer = { rec ->
+                scope.launch { suiteRepo.recordSafetyRelayTransfer(rec) }
+            },
+            onImportPocketCard = { card ->
+                scope.launch { suiteRepo.upsertSavedPocketCard(card) }
             },
             onSelectCountry = onSelectCountry,
             modifier = mod
@@ -228,6 +288,10 @@ fun NextGenIntelligenceSuiteSection(
                 pocketCard(Modifier.weight(1f))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                preFlightCard(Modifier.weight(1f))
+                safetyRelayCard(Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 watchCard(Modifier.weight(1f))
                 Spacer(modifier = Modifier.weight(1f))
             }
@@ -236,6 +300,8 @@ fun NextGenIntelligenceSuiteSection(
             timelineCard(Modifier.fillMaxWidth())
             hazardCard(Modifier.fillMaxWidth())
             pocketCard(Modifier.fillMaxWidth())
+            preFlightCard(Modifier.fillMaxWidth())
+            safetyRelayCard(Modifier.fillMaxWidth())
             watchCard(Modifier.fillMaxWidth())
         }
     }

@@ -44,6 +44,8 @@
     <string name="settings_severe_weather_title">Severe Weather Alerts</string>
     <string name="settings_severe_weather_subtitle">Urgent alerts for storms, gales, and extreme temperatures</string>
     <string name="settings_breaking_news_title">Breaking News Alerts</string>
+    <string name="settings_urgent_updates_title">Urgent Updates Alerts</string>
+    <string name="settings_urgent_updates_subtitle">Time-sensitive safety notices, regional advisories, and urgent global updates</string>
     <string name="settings_quiet_hours_label">Quiet Hours Window</string>
     <string name="settings_test_notification_action">Send Test Notification</string>
     <string name="settings_storage_heading">Room Database Cache</string>
@@ -147,4 +149,13 @@
     <string name="settings_cooldown_label">Repeat Alert Cooldown</string>
     <string name="settings_weather_severity_label">Weather Alert Minimum Severity</string>
     <string name="settings_deliver_digest_action">Deliver Smart Digest Now</string>
+    <string name="widget_clock_strip_name">TriGlobe World Clock Strip</string>
+    <string name="widget_clock_strip_desc">Compact 3-zone world clock strip with live UTC offsets and DST indicators.</string>
+    <string name="widget_clock_strip_header">WORLD CLOCK STRIP</string>
+    <string name="widget_weather_aqi_name">TriGlobe Weather &amp; AQI</string>
+    <string name="widget_weather_aqi_desc">Live local weather, US AQI smoke risk, severe alerts, and seismic telemetry.</string>
+    <string name="widget_ticker_name">TriGlobe Breaking News Ticker</string>
+    <string name="widget_ticker_desc">Offline-cached breaking headlines ticker with 1-tap story cycling.</string>
+    <string name="widget_ticker_header">WORLD TICKER</string>
+    <string name="widget_ticker_next">NEXT ▸</string>
 </resources>

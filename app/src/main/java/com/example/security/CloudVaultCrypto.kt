@@ -39,6 +39,7 @@ object CloudVaultCrypto {
         val biometricLockEnabled: Boolean,
         val severeWeatherAlerts: Boolean,
         val breakingNewsAlerts: Boolean,
+        val urgentUpdatesAlerts: Boolean = true,
         val dataSaverMode: Boolean,
         val temperatureUnit: String,
         val quietHoursStart: Int,
@@ -131,6 +132,7 @@ object CloudVaultCrypto {
             put("biometricLockEnabled", settings.biometricLockEnabled)
             put("severeWeatherAlerts", settings.severeWeatherAlerts)
             put("breakingNewsAlerts", settings.breakingNewsAlerts)
+            put("urgentUpdatesAlerts", settings.urgentUpdatesAlerts)
             put("dataSaverMode", settings.dataSaverMode)
             put("temperatureUnit", settings.temperatureUnit)
             put("quietHoursStart", settings.quietHoursStart)
@@ -161,6 +163,7 @@ object CloudVaultCrypto {
                 biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false),
                 severeWeatherAlerts = obj.optBoolean("severeWeatherAlerts", true),
                 breakingNewsAlerts = obj.optBoolean("breakingNewsAlerts", true),
+                urgentUpdatesAlerts = obj.optBoolean("urgentUpdatesAlerts", true),
                 dataSaverMode = obj.optBoolean("dataSaverMode", false),
                 temperatureUnit = obj.optString("temperatureUnit", "C").ifBlank { "C" },
                 quietHoursStart = obj.optInt("quietHoursStart", 22).coerceIn(0, 23),

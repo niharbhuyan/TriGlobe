@@ -13,6 +13,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,12 +32,14 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.HowToVote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -85,7 +89,10 @@ import com.example.sync.AlertNotificationManager
 import com.example.ui.theme.MeridianEmeraldAccent
 import com.example.ui.theme.MeridianGoldAccent
 import com.example.util.WorldClockFormatter
+import com.example.widget.BreakingNewsTickerWidgetProvider
+import com.example.widget.SevereWeatherAqiWidgetProvider
 import com.example.widget.TriGlobeWidgetProvider
+import com.example.widget.WorldClockStripWidgetProvider
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -294,6 +301,13 @@ fun SmartMeetingOverlapPlannerCard(
                 referenceEpochMillis = nowMillis
             ).overlapScorePct
         }
+    }
+    val dstWarnings = remember(selectedCities, nowMillis / 3_600_000L) {
+        com.example.util.MeetingIcsAndDstHelper.inspectUpcomingDstShifts(
+            cities = selectedCities,
+            referenceEpochMillis = nowMillis,
+            daysAhead = 30
+        )
     }
 
     Card(
@@ -529,12 +543,80 @@ fun SmartMeetingOverlapPlannerCard(
                 }
             }
 
-            // Export Calendar Invite & Share Overlap Summary Row
+            if (dstWarnings.isNotEmpty()) {
+                Surface(
+                    color = MeridianGoldAccent.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MeridianGoldAccent.copy(alpha = 0.38f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("meeting_dst_shift_warning_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WarningAmber,
+                                contentDescription = "Upcoming DST clock shift warning",
+                                tint = MeridianGoldAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "DST Shift Watch (Next 30 Days)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MeridianGoldAccent
+                            )
+                        }
+                        dstWarnings.take(2).forEach { w ->
+                            Text(
+                                text = w.warningMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Export .ICS, Calendar App Invite & Share Overlap Summary Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
+                    onClick = {
+                        com.example.util.MeetingIcsAndDstHelper.exportIcsCalendarInvite(
+                            context = context,
+                            title = "TriGlobe Sync: ${selectedCities.joinToString(" • ") { it.capitalCity }}",
+                            baseZoneId = activeCountry.zoneId,
+                            baseHour = evaluation.baseHour,
+                            baseMinute = evaluation.baseMinute,
+                            referenceEpochMillis = nowMillis,
+                            evaluation = evaluation,
+                            dstWarnings = dstWarnings
+                        ).onFailure {
+                            Toast.makeText(context, "Unable to export .ICS file on this device.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("meeting_export_ics_button")
+                ) {
+                    Icon(Icons.Filled.EventAvailable, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Export .ICS", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                }
+
+                OutlinedButton(
                     onClick = {
                         val cal = Calendar.getInstance(TimeZone.getTimeZone(activeCountry.zoneId)).apply {
                             timeInMillis = nowMillis
@@ -548,6 +630,11 @@ fun SmartMeetingOverlapPlannerCard(
                             appendLine("TriGlobe Multi-City Meeting (${evaluation.overlapScorePct}% Overlap Score)")
                             evaluation.cityStatuses.forEach { s ->
                                 appendLine("• ${s.flagEmoji} ${s.cityName}: ${s.formattedTime} (${s.tier.label})")
+                            }
+                            if (dstWarnings.isNotEmpty()) {
+                                appendLine()
+                                appendLine("DST Watch:")
+                                dstWarnings.forEach { appendLine("• ${it.warningMessage}") }
                             }
                         }
                         val intent = Intent(Intent.ACTION_INSERT).apply {
@@ -571,14 +658,15 @@ fun SmartMeetingOverlapPlannerCard(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("meeting_calendar_export_button")
                 ) {
                     Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Calendar Invite", maxLines = 1)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Calendar", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 }
 
                 FilledTonalButton(
@@ -587,6 +675,9 @@ fun SmartMeetingOverlapPlannerCard(
                             appendLine("TriGlobe Global Meeting Overlap (${evaluation.overlapScorePct}% Score)")
                             evaluation.cityStatuses.forEach { s ->
                                 appendLine("• ${s.flagEmoji} ${s.cityName}: ${s.formattedTime} (${s.tier.label})")
+                            }
+                            if (dstWarnings.isNotEmpty()) {
+                                appendLine("DST Watch: ${dstWarnings.joinToString("; ") { it.warningMessage }}")
                             }
                         }
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -599,13 +690,14 @@ fun SmartMeetingOverlapPlannerCard(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("meeting_share_summary_button")
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -1135,6 +1227,7 @@ fun PollInsightsAndSentimentTrendsCard(
  * Automatically pushes fresh clock, weather, and offline-cached top headlines to the Android
  * Home Screen Widget whenever live telemetry changes, and lets users pin/refresh with one tap.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreenWidgetAutoUpdateCard(
     activeCountry: CountryInfo,
@@ -1147,7 +1240,7 @@ fun HomeScreenWidgetAutoUpdateCard(
 ) {
     val context = LocalContext.current
     val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
-    var statusText by remember { mutableStateOf("Auto-updating Android Home Screen Widget from offline Room cache") }
+    var statusText by remember { mutableStateOf("Auto-updating 4 Home Screen Widgets from offline Room cache") }
 
     val (primaryTime, _, primaryOffset) = remember(activeCountry.zoneId, nowMillis / 10_000L) {
         WorldClockFormatter.formatClock(activeCountry.zoneId, nowMillis)
@@ -1169,10 +1262,29 @@ fun HomeScreenWidgetAutoUpdateCard(
         articles.firstOrNull()?.title ?: "Offline world clock, weather & top headline ready"
     }
 
-    // Automatically synchronize the Android AppWidget whenever primary weather, headline, or minute changes
+    // Automatically synchronize the Android AppWidget suite whenever primary weather, headline, or minute changes
     LaunchedEffect(activeCountry.code, weather?.fetchedAtMillis, articles.firstOrNull()?.id, nowMillis / 60_000L) {
         if (!isRobolectric) {
             TriGlobeWidgetProvider.refreshAllWidgets(context.applicationContext)
+        }
+    }
+
+    val requestPinWidget: (Class<*>, String) -> Unit = { providerClass, friendlyName ->
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val awm = AppWidgetManager.getInstance(context)
+                val provider = ComponentName(context, providerClass)
+                if (awm != null && awm.isRequestPinAppWidgetSupported) {
+                    awm.requestPinAppWidget(provider, null, null)
+                    statusText = "$friendlyName launcher pin request sent"
+                } else {
+                    TriGlobeWidgetProvider.refreshAllWidgets(context.applicationContext)
+                    statusText = "$friendlyName synced — long-press home screen to add"
+                }
+            } else {
+                TriGlobeWidgetProvider.refreshAllWidgets(context.applicationContext)
+                statusText = "$friendlyName synced to home screen"
+            }
         }
     }
 
@@ -1224,7 +1336,7 @@ fun HomeScreenWidgetAutoUpdateCard(
                     }
                     Column {
                         Text(
-                            text = "Home Screen Widget (Auto-Synced)",
+                            text = "Home Screen Widget Suite (Auto-Synced)",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
@@ -1316,7 +1428,7 @@ fun HomeScreenWidgetAutoUpdateCard(
                 FilledTonalButton(
                     onClick = {
                         TriGlobeWidgetProvider.refreshAllWidgets(context.applicationContext)
-                        statusText = "Home Screen Widget refreshed at ${primaryTime.take(5)}"
+                        statusText = "All 4 widgets refreshed at ${primaryTime.take(5)}"
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1326,24 +1438,12 @@ fun HomeScreenWidgetAutoUpdateCard(
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Sync Widget")
+                    Text("Sync Widgets")
                 }
 
                 Button(
                     onClick = {
-                        runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                val awm = AppWidgetManager.getInstance(context)
-                                val provider = ComponentName(context, TriGlobeWidgetProvider::class.java)
-                                if (awm != null && awm.isRequestPinAppWidgetSupported) {
-                                    awm.requestPinAppWidget(provider, null, null)
-                                    statusText = "Launcher pin request sent"
-                                } else {
-                                    TriGlobeWidgetProvider.refreshAllWidgets(context.applicationContext)
-                                    statusText = "Widget synced — long-press home screen to add"
-                                }
-                            }
-                        }
+                        requestPinWidget(TriGlobeWidgetProvider::class.java, "TriGlobe Pulse Widget")
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1353,8 +1453,48 @@ fun HomeScreenWidgetAutoUpdateCard(
                 ) {
                     Icon(Icons.Filled.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Pin to Home")
+                    Text("Pin Pulse")
                 }
+            }
+
+            Text(
+                text = "DEDICATED WIDGET SUITE",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        requestPinWidget(WorldClockStripWidgetProvider::class.java, "Clock Strip Widget")
+                    },
+                    label = { Text("+ Clock Strip") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pin_clock_widget_button")
+                )
+                AssistChip(
+                    onClick = {
+                        requestPinWidget(SevereWeatherAqiWidgetProvider::class.java, "Weather & AQI Widget")
+                    },
+                    label = { Text("+ Weather & AQI") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pin_weather_aqi_widget_button")
+                )
+                AssistChip(
+                    onClick = {
+                        requestPinWidget(BreakingNewsTickerWidgetProvider::class.java, "Breaking Ticker Widget")
+                    },
+                    label = { Text("+ News Ticker") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pin_news_ticker_widget_button")
+                )
             }
         }
     }

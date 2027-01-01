@@ -64,6 +64,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.FilterChip
 import com.example.data.local.FocusReaderPrefs
 import com.example.data.local.FocusReaderTheme
@@ -623,7 +625,14 @@ fun ArticleReaderContent(
             }
         }
 
+        var bilingualDiffEnabled by remember(article.id) { mutableStateOf(false) }
+
         if (aiState !is AiTextUiState.Idle) {
+            val aiReadyText = when (aiState) {
+                is AiTextUiState.Success -> aiState.text
+                is AiTextUiState.Streaming -> aiState.text
+                else -> ""
+            }
             Spacer(modifier = Modifier.height(12.dp))
             Card(
                 colors = CardDefaults.cardColors(
@@ -633,11 +642,30 @@ fun ArticleReaderContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "TRIGLOBE GEMINI INTELLIGENCE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "TRIGLOBE GEMINI INTELLIGENCE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (aiReadyText.isNotBlank()) {
+                            FilterChip(
+                                selected = bilingualDiffEnabled,
+                                onClick = { bilingualDiffEnabled = !bilingualDiffEnabled },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Translate, contentDescription = null, modifier = Modifier.size(14.dp))
+                                },
+                                label = { Text(if (bilingualDiffEnabled) "Diff On" else "Bilingual Diff") },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("reader_bilingual_diff_toggle")
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     when (aiState) {
                         AiTextUiState.Loading -> {
@@ -702,15 +730,138 @@ fun ArticleReaderContent(
         }
 
         val baseBodyStyle = MaterialTheme.typography.bodyLarge
-        Text(
-            text = article.offlineBody,
-            style = baseBodyStyle.copy(
-                fontFamily = readerFontFamily,
-                fontSize = baseBodyStyle.fontSize * bodyFontScale,
-                lineHeight = baseBodyStyle.lineHeight * bodyFontScale
-            ),
-            color = readerInkColor
-        )
+        val articleParagraphs = remember(article.id, article.offlineBody) {
+            article.offlineBody
+                .split(Regex("\\n+"))
+                .flatMap { block ->
+                    val trimmed = block.trim()
+                    if (trimmed.length > 260) {
+                        trimmed.split(Regex("(?<=[.!?])\\s+(?=[A-Z0-9])")).chunked(2).map { it.joinToString(" ") }
+                    } else if (trimmed.isNotEmpty()) {
+                        listOf(trimmed)
+                    } else emptyList()
+                }
+        }
+        val articleHighlights = remember(suiteState.highlights, article.id) {
+            suiteState.highlights.filter { it.articleId == article.id }
+        }
+        val highlightedQuotes = remember(articleHighlights) {
+            articleHighlights.map { it.quoteText }.toSet()
+        }
+        val translatedChunks = remember(aiState, articleParagraphs.size) {
+            val txt = when (aiState) {
+                is AiTextUiState.Success -> aiState.text
+                is AiTextUiState.Streaming -> aiState.text
+                else -> ""
+            }
+            if (txt.isBlank()) emptyList()
+            else txt.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FormatQuote,
+                    contentDescription = null,
+                    tint = MeridianEmeraldAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (articleHighlights.isEmpty()) {
+                        "Tap any paragraph to highlight"
+                    } else {
+                        "${articleHighlights.size} highlight(s) saved offline"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (articleHighlights.isEmpty()) readerMutedColor else MeridianEmeraldAccent
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            articleParagraphs.forEachIndexed { idx, para ->
+                val isHighlighted = para in highlightedQuotes
+                val pairedTranslation = if (bilingualDiffEnabled && translatedChunks.isNotEmpty()) {
+                    translatedChunks.getOrNull(idx % translatedChunks.size)
+                } else null
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isHighlighted) {
+                        Color(0xFFF59E0B).copy(alpha = 0.16f)
+                    } else {
+                        Color.Transparent
+                    },
+                    border = if (isHighlighted) {
+                        BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.48f))
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            readerScope.launch {
+                                suiteRepo.toggleArticleHighlight(
+                                    articleId = article.id,
+                                    articleTitle = article.title,
+                                    countryCode = article.countryCode,
+                                    quoteText = para
+                                )
+                            }
+                        }
+                        .testTag("reader_paragraph_$idx")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            horizontal = if (isHighlighted || pairedTranslation != null) 10.dp else 2.dp,
+                            vertical = if (isHighlighted || pairedTranslation != null) 8.dp else 2.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = para,
+                            style = baseBodyStyle.copy(
+                                fontFamily = readerFontFamily,
+                                fontSize = baseBodyStyle.fontSize * bodyFontScale,
+                                lineHeight = baseBodyStyle.lineHeight * bodyFontScale
+                            ),
+                            color = readerInkColor
+                        )
+                        if (isHighlighted) {
+                            Text(
+                                text = "★ Highlighted & saved to Story Tracker",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD97706)
+                            )
+                        }
+                        if (!pairedTranslation.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = pairedTranslation,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = readerFontFamily,
+                                        fontSize = MaterialTheme.typography.bodyMedium.fontSize * bodyFontScale
+                                    ),
+                                    color = readerInkColor,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         val tags = article.tagList()
         if (tags.isNotEmpty()) {
